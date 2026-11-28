@@ -98,6 +98,26 @@
                                                                      mod_alias->type_params,
                                                                      mod_alias->type_param_count)) {
                                 alias_expanded_via_module = 1;
+                                // ★ 2026-11-28（压测续）：别名体写的是**本模块内的裸名**时
+                                //   （`export alias UserAlias = User`），展开后得到裸 `User`，
+                                //   再回**调用方**作用域解析就找不到（调用方没 `use m.User`）
+                                //   ⇒ 报「未定义的 struct 类型 'User'」，与「别名本身是导出、应该可用」矛盾。
+                                //   这里按别名所在模块补上 `m.` 前缀，重走解析即可命中真实 struct。
+                                const char* enm = ast->u.struct_init.struct_name;
+                                if (enm && !strchr(enm, '.')) {
+                                    int in_mod =
+                                        module_symbol_table_find_struct(module_info->sym_table, enm) != NULL ||
+                                        module_symbol_table_find_alias(module_info->sym_table, enm) != NULL;
+                                    if (in_mod) {
+                                        size_t need = strlen(module_name) + 1 + strlen(enm) + 1;
+                                        char* q = (char*)malloc(need);
+                                        if (q) {
+                                            snprintf(q, need, "%s.%s", module_name, enm);
+                                            free(ast->u.struct_init.struct_name);
+                                            ast->u.struct_init.struct_name = q;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -31,6 +31,7 @@ export enum Color {
 alias SecretAlias = Secret
 alias SecretPubAlias = Public
 export alias PublicAlias = Public
+export alias LeakAlias = Secret
 ")
 
     // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
@@ -179,6 +180,29 @@ main() {
 ")
     ce.expect_warning_check(d12, "⑫ import-as 形态漏成员应警告",
         "switch 的主题是 enum", 3)
+
+    // ⑬ 导出 alias 经**限定名** new 直接可用（别名体是**本模块裸名** `PublicAlias = Public`）
+    //   此前展开得到裸 `Public`，回调用方作用域解析不到 ⇒ 报「未定义的 struct 类型 'Public'」误导，
+    //   2026-11-28 修：按别名所在模块补 `m.` 前缀
+    var d13 = dirs.join(work, "alias_qualified_ok.leno")
+    files.write(d13, @"import ""mdef.leno"" as m
+main() {
+    var p = new m.PublicAlias(id = 2)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d13, "⑬ 导出 alias 限定名 new 应可用", "2")
+
+    // ⑭ 导出 alias 但指向**私有 struct** ⇒ 仍拦得住（报目标是 struct 没 export，而非误导的"未定义"）
+    var d14 = dirs.join(work, "alias_leak.leno")
+    files.write(d14, @"import ""mdef.leno"" as m
+main() {
+    var s = new m.LeakAlias(k = 1)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d14, "⑭ 导出 alias 指向私有 struct 应报错",
+        "没有 **export**", 3)
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
