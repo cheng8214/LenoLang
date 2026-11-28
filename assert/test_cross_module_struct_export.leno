@@ -1,0 +1,52 @@
+// test_cross_module_struct_export.leno —— 非导出 struct 不得跨模块 `new`（2026-11-28 修）
+//
+// 现场：跨模块函数/变量有可见性校验，但 `new m.Secret()` 只查符号表（含**未导出** struct）
+//   ⇒ 能编译并运行（实测 got=5），绕过了模块封装。
+//   修复：符号表给 struct 加 `is_exported`（.lenosymc v47 持久化），实例化时校验它，
+//   与函数/变量同口径，且不会误伤 `use` 再导出（export 名单只收顶层 export）。
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_struct_export_gate")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    var mdef = dirs.join(work, "mdef.leno")
+    files.write(mdef, @"export struct Public {
+    int id = 0
+}
+struct Secret {
+    int k = 0
+}
+export enum Color {
+    RED = 0
+    BLUE = 1
+}
+")
+
+    // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
+    var d1 = dirs.join(work, "use_secret.leno")
+    files.write(d1, @"import ""mdef.leno"" as m
+main() {
+    var s = new m.Secret(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d1, "① 非导出 struct 跨模块 new 应报错",
+        "存在，但没有 **export**", 3)
+
+    // ② 导出 struct 正常可用（不能误伤）
+    var d2 = dirs.join(work, "use_public.leno")
+    files.write(d2, @"import ""mdef.leno"" as m
+main() {
+    var p = new m.Public(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d2, "② 导出 struct 跨模块 new 应通过", "")
+
+    dirs.delete(work)
+    print("test_cross_module_struct_export passed")
+}

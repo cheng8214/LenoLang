@@ -44,7 +44,7 @@ void module_symbol_table_add_func(ModuleSymbolTable* table, const char* name, Ty
 }
 
 // 添加 struct 符号
-void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, int field_count, ModuleStructField* fields, int method_count, ModuleStructMethod* methods, int is_cstruct, int type_param_count, char** type_param_names) {
+void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, int field_count, ModuleStructField* fields, int method_count, ModuleStructMethod* methods, int is_cstruct, int type_param_count, char** type_param_names, int is_exported) {
     if (!table || !name) return;
 
     // 扩容
@@ -72,6 +72,7 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
     st->const_value_strs = NULL;
     st->const_count = 0;
     st->def_line = 0;  // 默认值，由 scan_struct.inc 设置
+    st->is_exported = is_exported;   // ★ 2026-11-28：跨模块可见性（export / use 再导出）
     if (type_param_count > 0 && type_param_names) {
         st->type_param_names = (char**)malloc(sizeof(char*) * type_param_count);
         for (int i = 0; i < type_param_count; i++) {

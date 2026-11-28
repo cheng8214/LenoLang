@@ -137,6 +137,11 @@ typedef struct {
     char** const_value_strs;    // 关联常量值字符串（原始文本，导入时解析）
     int const_count;            // 关联常量数量
     int def_line;               // struct 定义所在行号（1-based，0 表示未知）
+    // ★ 2026-11-28：该 struct 是否对外可见（顶层 `export struct` 或经 `use` 再导出）。
+    //   用途：跨模块 `new m.X()` 的导出校验 —— 符号表收录了**未导出**的 struct，
+    //   没有这个标记就无法区分 `Secret`（私有）与 `Vec3`（再导出）。序列化同步（见
+    //   sym_table_cache.inc，LENOSYMC 版本随之 +1）。0 = 私有/未知，1 = 可见。
+    int is_exported;
 } ModuleStructSymbol;
 
 // 模块 enum 符号
@@ -310,7 +315,7 @@ void module_symbol_table_set_func_optkeys(ModuleSymbolTable* table, const char* 
                                           const char* keys_csv);
 
 // 添加 struct 符号
-void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, int field_count, ModuleStructField* fields, int method_count, ModuleStructMethod* methods, int is_cstruct, int type_param_count, char** type_param_names);
+void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, int field_count, ModuleStructField* fields, int method_count, ModuleStructMethod* methods, int is_cstruct, int type_param_count, char** type_param_names, int is_exported);
 // ★ 2026-11-07：设置泛型 struct 的约束名数组（与 type_param_names 按下标对齐；NULL 项 = 无约束）
 void module_symbol_table_set_struct_constraints(ModuleSymbolTable* table, const char* name,
                                                 int count, char** constraints);

@@ -1110,7 +1110,7 @@ static void ast_transmit_type_deps(ModuleSymbolTable* table, ModuleSymbolTable* 
     if (ss) {
         module_symbol_table_add_struct(table, nm, ss->field_count, ss->fields, ss->method_count,
                                        ss->methods, ss->is_cstruct, ss->type_param_count,
-                                       ss->type_param_names);
+                                       ss->type_param_names, /*is_exported=*/1);
         module_symbol_table_set_struct_constraints(table, nm, ss->type_param_count,
                                                    ss->type_param_constraints);
         module_symbol_table_set_struct_impls(table, nm, ss->impl_count, ss->impl_names);
@@ -1170,7 +1170,8 @@ static void ast_fill_one_use(ModuleSymbolTable* table, Ast* us) {
         if (!module_symbol_table_find_struct(table, sname)) {
             module_symbol_table_add_struct(table, sname, ss->field_count, ss->fields,
                                            ss->method_count, ss->methods, ss->is_cstruct,
-                                           ss->type_param_count, ss->type_param_names);
+                                           ss->type_param_count, ss->type_param_names,
+                                           /*is_exported=*/1);
             module_symbol_table_set_struct_impls(table, sname, ss->impl_count, ss->impl_names);
             module_symbol_table_set_struct_consts(table, sname, ss->const_count, ss->const_names,
                                                   ss->const_value_strs);
@@ -1609,7 +1610,7 @@ static const char* ast_type_param_name(Ast* sd, Ast* fn, TypeInfo* ti) {
 //   其中含 TypeInfo* ⇒ 触碰表示层（见 var 那段结论）✗；
 //   而泛型形参名、impl 名这些是**纯字符串数组 + 计数**，与 AST 同一节点 ⇒ 天然同源，
 //   可以安全接管 ✓（计数必须与它的平行数组一起换 —— 本迁移反复验证的规律 ✓）
-static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd) {
+static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_exported) {
     if (!sd || !sd->u.struct_def.name) return;
     ModuleStructSymbol* sym = module_symbol_table_find_struct(table, sd->u.struct_def.name);
 
@@ -1799,6 +1800,7 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd) {
             sym->fields = fields;
             sym->method_count = mc;
             sym->methods = methods;
+            sym->is_exported = is_exported;   // ★ 2026-11-28：覆盖导出标记
             int tpc2 = sd->u.struct_def.type_param_count;
             sym->type_param_count = tpc2;
             if (sd->u.struct_def.type_params && tpc2 >= 0) {
@@ -1827,7 +1829,8 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd) {
         }
         // 建表（条目不存在）：add_struct 内部复制 ⇒ 随后释放本地构造 ✓
         module_symbol_table_add_struct(table, sd->u.struct_def.name, fc, fields, mc, methods, 0,
-                                       sd->u.struct_def.type_param_count, sd->u.struct_def.type_params);
+                                       sd->u.struct_def.type_param_count, sd->u.struct_def.type_params,
+                                       is_exported);
         // ★ 2026-11-07：泛型约束名也要进符号表（跨模块 new 校验用）
         module_symbol_table_set_struct_constraints(table, sd->u.struct_def.name,
                                                    sd->u.struct_def.type_param_count,
@@ -2064,7 +2067,7 @@ static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd) {
 // ---- cstruct：**建表**（scan_cstruct.inc 退役的前提）----
 //   为什么现在要建表而不是覆盖：AST 填充器只做覆盖时，删掉 scan_cstruct.inc 那张表就没人建了 ✗
 //   字段映射：AST 的 field_types[i] 一个 TypeInfo 同时给出 kind、聚合名与元素类型 ✓
-static void ast_fill_one_cstruct(ModuleSymbolTable* table, Ast* cd) {
+static void ast_fill_one_cstruct(ModuleSymbolTable* table, Ast* cd, int is_exported) {
     if (!cd || !cd->u.cstruct_def.name) return;
     if (module_symbol_table_find_struct(table, cd->u.cstruct_def.name)) return;  // 已有条目 ⇒ 交给覆盖路径
     int fc = cd->u.cstruct_def.field_count;
@@ -2104,7 +2107,7 @@ static void ast_fill_one_cstruct(ModuleSymbolTable* table, Ast* cd) {
     }
     // add_struct 内部复制字段（与扫描链同一约定 ✓）⇒ 随后释放我们造的临时名字
     module_symbol_table_add_struct(table, cd->u.cstruct_def.name, fc, fields,
-                                   0, NULL, /*is_cstruct=*/1, 0, NULL);
+                                   0, NULL, /*is_cstruct=*/1, 0, NULL, is_exported);
     for (int i = 0; i < fc; i++) {
         free(fields[i].name);
         free(fields[i].struct_name);
@@ -2331,11 +2334,11 @@ static void ast_symbol_fill_provider(ModuleSymbolTable* table, const char* src) 
             else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d);
             else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
             else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
-            else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d);
+            else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_EXTEND_DEF) ast_fill_one_extend(table, d);   // 跨模块 extend（2026-11-02）
             else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
             else if (d->kind == AST_CLIB_DEF) ast_fill_one_clib(table, d);
-            else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d);
+            else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_VAR_DECL) ast_fill_one_var(table, d);
             else if (d->kind == AST_DESTRUCT_DECL) ast_fill_one_destruct(table, d);
             else if (d->kind == AST_USE) ast_fill_one_use(table, d);   // ★ 跨模块传导（S10 收尾）
@@ -2376,10 +2379,10 @@ void module_ast_symbols_fill_from_ast(void* table_v, void* ast_root) {
         else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d);
         else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
         else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
-        else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d);
+        else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
         else if (d->kind == AST_CLIB_DEF) ast_fill_one_clib(table, d);
-        else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d);
+        else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_VAR_DECL) ast_fill_one_var(table, d);
     }
     g_fold_program = saved_fold_program;

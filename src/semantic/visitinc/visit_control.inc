@@ -1000,6 +1000,19 @@
                     if (esym && esym->type && esym->type->kind == TYPE_ENUM &&
                         esym->type->struct_name) {
                         sw_enum_name = esym->type->struct_name;
+                    } else {
+                        // ★ 2026-11-28（压测续）：`var c = m.Color.RED`（import as m、不经 use）
+                        //   本地作用域里**没有**枚举符号 ⇒ scope_resolve 失败。此时 enum_origin
+                        //   本身就是枚举名；仅在"某个导入模块确实导出了同名 enum"时才采信，
+                        //   避免把偶然的 int 变量误判成枚举（宁漏勿误报）。
+                        for (int mi = 0; mi < s->imported_module_count; mi++) {
+                            ImportedModuleInfo* im = &s->imported_modules[mi];
+                            if (im->sym_table &&
+                                module_symbol_table_find_enum(im->sym_table, vs->enum_origin)) {
+                                sw_enum_name = vs->enum_origin;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1008,18 +1021,41 @@
                     AstList* cvl = &ast->u.switch_.cases[ci].values;
                     for (int j = 0; j < cvl->count; j++) {
                         Ast* cv0 = cvl->items[j];
-                        if (!cv0 || cv0->kind != AST_MODULE_ACCESS) continue;
-                        const char* oname = cv0->u.module_access.module_name;
-                        if (!oname || !cv0->u.module_access.member_name) continue;
-                        Symbol* osym = scope_resolve(s->current, oname);
-                        if (!osym || !osym->type || osym->type->kind != TYPE_ENUM) continue;
-                        if (!osym->type->struct_name) continue;
-                        if (strcmp(osym->type->struct_name, sw_enum_name) != 0) {
+                        if (!cv0) continue;
+                        // 这个 case 值属于哪个 enum（两种 AST 形状都要认）：
+                        //   ① `Other.BLUE`            ⇒ AST_MODULE_ACCESS（本地/use 枚举）
+                        //   ② `m.Color.RED`（import as）⇒ AST_FIELD_ACCESS(obj = `m.Color`)
+                        const char* case_enum_name = NULL;
+                        if (cv0->kind == AST_MODULE_ACCESS) {
+                            const char* oname = cv0->u.module_access.module_name;
+                            if (!oname || !cv0->u.module_access.member_name) continue;
+                            Symbol* osym = scope_resolve(s->current, oname);
+                            if (!osym || !osym->type || osym->type->kind != TYPE_ENUM ||
+                                !osym->type->struct_name) continue;
+                            case_enum_name = osym->type->struct_name;
+                        } else if ((cv0->kind == AST_FIELD_ACCESS || cv0->kind == AST_INDEX)) {
+                            // `m.Color.RED`（import as）两种 AST 形状：
+                            //   AST_FIELD_ACCESS(obj=`m.Color`)  或 AST_INDEX(obj=`m.Color`, "RED")
+                            // obj 是 module_access(module=m, member=Color) ⇒ m 导出 enum Color 才算
+                            Ast* ob = (cv0->kind == AST_INDEX) ? cv0->u.index.obj
+                                                               : cv0->u.field_access.obj;
+                            if (!ob || ob->kind != AST_MODULE_ACCESS) continue;
+                            const char* mname = ob->u.module_access.module_name;
+                            const char* ename = ob->u.module_access.member_name;
+                            if (!mname || !ename) continue;
+                            ImportedModuleInfo* obmi = find_imported_module(s, mname);
+                            if (!obmi || !obmi->sym_table ||
+                                !module_symbol_table_find_enum(obmi->sym_table, ename)) continue;
+                            case_enum_name = ename;
+                        } else {
+                            continue;
+                        }
+                        if (strcmp(case_enum_name, sw_enum_name) != 0) {
                             error_add_at_fmt(ERR_SEMANTIC, cv0->line, cv0->column,
                                 "case 用的是 enum '%s' 的成员，而 switch 的主题是 enum '%s' —— "
                                 "两个 enum 的成员都是整数、数值撞上就会**静默命中错误分支**；"
                                 "请改成 `%s` 的成员（要按类型分支请写 `case is`）",
-                                osym->type->struct_name, sw_enum_name, sw_enum_name);
+                                case_enum_name, sw_enum_name, sw_enum_name);
                         }
                     }
                 }

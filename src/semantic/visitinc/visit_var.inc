@@ -385,6 +385,28 @@
                     ast->u.var_decl.init->u.num.enum_owner && !sym->enum_origin) {
                     sym->enum_origin = strdup(ast->u.var_decl.init->u.num.enum_owner);
                 }
+                // ★ 2026-11-28（压测续）：`var c = m.Color.RED`（**import as m、不经 use**）
+                //   有两种 AST 形状：
+                //     · `m.Color.RED` ⇒ AST_INDEX(obj = `m.Color`(module_access), "RED")
+                //       （parse_dot：left 非 AST_VAR 时走 AST_INDEX）
+                //     · 其 obj `m.Color` 的 cached_type 为 TYPE_ENUM（struct_name = "Color"）
+                //   这条路径没有像 `!is_module` 折叠分支那样记 enum_owner ⇒ enum_origin 丢失
+                //   ⇒ switch 的 foreign/穷尽性检查看不到来源枚举（实测静默命中错误分支）。
+                //   这里从 obj 的 TYPE_ENUM 名补记来源枚举（同样**只用于诊断**，不动类型语义）。
+                if (sym && !sym->enum_origin) {
+                    Ast* _ei = ast->u.var_decl.init;
+                    Ast* _eobj = NULL;
+                    if (_ei->kind == AST_INDEX) {
+                        _eobj = _ei->u.index.obj;
+                    } else if (_ei->kind == AST_FIELD_ACCESS) {
+                        _eobj = _ei->u.field_access.obj;
+                    }
+                    if (_eobj && _eobj->kind == AST_MODULE_ACCESS && _eobj->cached_type &&
+                        _eobj->cached_type->kind == TYPE_ENUM &&
+                        _eobj->cached_type->struct_name) {
+                        sym->enum_origin = strdup(_eobj->cached_type->struct_name);
+                    }
+                }
 
                 if (ast->u.var_decl.init->kind == AST_DICT && sym) {
                     for (int i = 0; i < ast->u.var_decl.init->u.dict.count; i++) {

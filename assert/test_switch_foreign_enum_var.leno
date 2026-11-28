@@ -106,6 +106,47 @@ main() {
     ce.expect_error(d4, "④ 显式 enum 类型的原路径仍应报错",
         "case 用的是 enum 'B' 的成员", 13)
 
+    // ⑤ 跨模块 **import as m（不经 use）** + var 推断 + 外来成员 ⇒ 必须报错
+    //    这类 init 是 AST_INDEX(`m.Color.RED`)，是本轮补的第二种形状
+    var mdef2 = dirs.join(work, "m_color2.leno")
+    files.write(mdef2, @"export enum Color2 {
+    RED = 0
+    BLUE = 1
+}
+")
+    var d5 = dirs.join(work, "importas_foreign.leno")
+    files.write(d5, @"import ""m_color2.leno"" as mc
+enum Other2 {
+    RED = 0
+    GREEN = 2
+}
+
+main() {
+    var c = mc.Color2.RED
+    switch c {
+        case mc.Color2.RED { print(""ok"") }
+        case Other2.RED { print(""wrong"") }
+    }
+}
+")
+    ce.expect_error(d5, "⑤ import as 形式 + var + 外来成员应报错",
+        "case 用的是 enum 'Other2' 的成员", 11)
+
+    // ⑥ 对照：import as 形式 + var + 同一 enum 成员 ⇒ 不该报
+    var d6 = dirs.join(work, "importas_same.leno")
+    files.write(d6, @"import ""m_color2.leno"" as mc
+
+main() {
+    var c = mc.Color2.RED
+    switch c {
+        case mc.Color2.RED { print(""red"") }
+        case mc.Color2.BLUE { print(""blue"") }
+    }
+}
+")
+    var o6 = ce.expect_ok(d6, "⑥ import as 同一 enum 成员不该报错", "")
+    ce.expect_no_warning(o6, "⑥ import as 同一 enum 不该报外来成员", "case 用的是 enum")
+
     dirs.delete(work)
     print("test_switch_foreign_enum_var passed")
 }

@@ -6,7 +6,7 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x0000002E  // v46 (2026-11-27): TypeInfo 段在 `nullable` 后追加
+#define LENOSYMC_VERSION 0x0000002F  // v47 (2026-11-28): struct 段在 `def_line` 后追加「可见性 is_exported」（跨模块 new 导出校验）
                                      //   **`frozen` 位**（`Frozen[T]`，大对象零拷贝共享）。
                                      //   kind 相同、只有这位能区分 ⇒ 旧缓存读会把 subtype 段
                                      //   整体错位一字节（静默错类型），必须作废。
@@ -476,6 +476,9 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
         // v15: 序列化 struct 定义行号
         uint32_t sdl = (uint32_t)ss->def_line;
         fwrite(&sdl, 4, 1, f);
+        // v47（2026-11-28）: struct 可见性（export / use 再导出）
+        uint8_t is_exp = (uint8_t)ss->is_exported;
+        fwrite(&is_exp, 1, 1, f);
     }
 
     // 跨模块 extend 登记（2026-11-02，LENOSYMC_VERSION v40）
@@ -1018,6 +1021,10 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
         // v15: 反序列化 struct 定义行号
         uint32_t sdl; if (fread(&sdl, 4, 1, f) != 1) goto fail;
         ss->def_line = (int)sdl;
+        // v47（2026-11-28）: struct 可见性
+        uint8_t is_exp = 0;
+        if (fread(&is_exp, 1, 1, f) != 1) goto fail;
+        ss->is_exported = (int)is_exp;
         table->struct_count++;
     }
 

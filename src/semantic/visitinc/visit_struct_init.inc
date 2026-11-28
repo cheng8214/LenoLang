@@ -41,6 +41,23 @@
                     ImportedModuleInfo* module_info = find_imported_module(s, module_name);
                     if (module_info && module_info->sym_table) {
                         ModuleStructSymbol* mod_struct = module_symbol_table_find_struct(module_info->sym_table, struct_name_part);
+                        // ★ 2026-11-28（编译期压测）：**struct 也要像函数/变量一样校验 export**。
+                        //   此前这里只查符号表（`module_symbol_table` 收录了**未导出**的 struct），
+                        //   ⇒ `new m.Secret()`（Secret 没 export）能跨模块编译并运行（实测 got=5），
+                        //   绕过了模块封装。函数 `m.hidden()` / 变量 `m.SECRET` 都拦得住，唯独 struct 漏了。
+                        //   判据用符号表里自带的 `is_exported`（`.lenosymc` v47 起持久化）：
+                        //     • `struct X`                 ⇒ 0（文件私有）
+                        //     • `export struct X`          ⇒ 1
+                        //     • `use m.X` 再导出 / 依赖传导 ⇒ 1
+                        //   ⚠ 不能用 `module_has_export`：它的名单只收**顶层 export**、不收
+                        //     `use` 再导出 ⇒ 误伤 test_use_chain / test_alias_same_name（实测）。
+                        //   只用符号表这一份数据，跨缓存/重建两条路径都一致 ✓
+                        if (mod_struct && !mod_struct->is_exported) {
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                "'%s.%s' 存在，但没有 **export** —— Leno 模块默认文件私有，"
+                                "跨模块不能实例化；请在模块里写成 `export struct %s`",
+                                module_name, struct_name_part, struct_name_part);
+                        }
                         if (mod_struct) {
                             // 从模块符号表创建虚拟符号用于字段检查
                             sym = (Symbol*)calloc(1, sizeof(Symbol));
