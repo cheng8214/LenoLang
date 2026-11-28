@@ -668,7 +668,12 @@ static Token read_number(Lexer* lex) {
         //   运行期的算术溢出（`1e308 * 10`）仍走 IEEE —— 那是数据驱动，拦了会误伤 ✓
         errno = 0;
         tok.num_val = strtod(numtext, NULL);
-        if (errno == ERANGE || isinf(tok.num_val) || isnan(tok.num_val)) {
+        // ⚠ ERANGE **不等于**溢出：glibc 对"下溢到次正规数"也置 ERANGE（POSIX 允许）。
+        //   实测 `4.9406564584124654e-324`（double 最小次正规数）在 Linux 上被误判成超范围，
+        //   而它是**可精确表示**的字面量（LenoXLSX 用它解 IEEE754 次正规数）⇒ 只看 ERANGE
+        //   会让跨平台模块在 Linux 编译不过。真正要拦的是 inf/nan 溢出，以及下溢成 0 的笔误。
+        int underflow_to_zero = (errno == ERANGE && tok.num_val == 0.0);
+        if (isinf(tok.num_val) || isnan(tok.num_val) || underflow_to_zero) {
             // ⚠ 别用 `%.20s`：token 的 text 指向源码、**没有 NUL 结尾**（长度在 tok.len），
             //   直接按字符串打会把后面的源码一起吞进来（实测打出 `1.0e400\n    print(_` ✗）
             // ⚠ numtext 可能直接指向**源码**（没有 NUL 结尾，长度在 tok.len）⇒ 不能用 strlen
@@ -676,8 +681,8 @@ static Token read_number(Lexer* lex) {
             if (show_len > 24) show_len = 24;
             if (show_len < 0) show_len = 0;
             error_add_at_fmt(ERR_SYNTAX, lex->line, lex->pos - lex->line_start + 1,
-                             "浮点字面量超出范围：`%.*s` —— double 最大约 1.8e308；"
-                             "这个字面量要么多写了一位，要么应该拆成「数量 × 量级」两步算",
+                             "浮点字面量超出范围：`%.*s` —— double 约 4.9e-324 ~ 1.8e308；"
+                             "这个字面量要么多写/少写了一位，要么应该拆成「数量 × 量级」两步算",
                              show_len, numtext);
             tok.num_val = 0;
         }
