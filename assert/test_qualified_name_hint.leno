@@ -1,0 +1,40 @@
+// test_qualified_name_hint.leno —— `impl m.Face` / `[T: m.Face]` 的定向报错（2026-11-28 钉住）
+//
+// 背景：`impl` 后面只接**单一** face 名、泛型约束 `[T: X]` 也只接单一名字。跨模块写
+//   `impl m.Animal` / `[T: m.Animal]` 时，旧解析器会在 '.' 处报一串级联语法错
+//   （「期望 '{' 开始 struct 定义」「期望 ']'」等），完全看不出"要先 use"。
+//   现在直接在**限定名**处报定向错误：「`impl m.Animal` 不支持限定名 —— 请先 `use m.Animal`…」。
+//
+// 判据：编译失败 + 文案包含「不支持限定名」。子进程与判据机器复用 helpers/compiler.leno。
+
+import dirs
+import files
+
+import "helpers/compiler.leno" as ce
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_qualified_name_hint")
+    dirs.delete(work)
+    dirs.mkdir_p(dirs.join(work, "lib"))
+    files.write(dirs.join(work, "lib/m.leno"),
+        "export face Animal {\n    func speak(): string\n}\n")
+
+    // A. `struct Dog impl m.Animal` ⇒ 定向提示改用 use
+    var p1 = dirs.join(work, "impl_main.leno")
+    files.write(p1,
+        "import \"lib/m.leno\" as m\n\n"
+        + "struct Dog impl m.Animal {\n    func speak(): string {\n        return \"woof\"\n    }\n}\n\n"
+        + "main() {\n    print(1)\n}\n")
+    ce.expect_error(p1, "impl 限定名定向报错", "impl m.Animal", 0)
+
+    // B. `struct Box[T: m.Animal]` ⇒ 定向提示改用 use（约束只接单一名字）
+    var p2 = dirs.join(work, "constraint_main.leno")
+    files.write(p2,
+        "import \"lib/m.leno\" as m\n\n"
+        + "struct Box[T: m.Animal] {\n    T v\n}\n\n"
+        + "main() {\n    print(1)\n}\n")
+    ce.expect_error(p2, "泛型约束限定名定向报错", "泛型约束", 0)
+
+    dirs.delete(work)
+    print("test_qualified_name_hint passed")
+}

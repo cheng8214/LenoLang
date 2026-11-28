@@ -17,8 +17,10 @@
 //    语料里 `use_mod_a.leno` / `use_mod_c.leno` 各自独立声明了同形的 `Point{x,y}`（见
 //    assert/test_use_batch_mixed.leno 的导入闭包），报错会误伤；此时覆盖在行为上是空操作。
 //
-// 报错走的是运行时错误收集（模块 init 阶段，`OP_DEFINE_*`），落点是第 0 行 ⇒ expect_line 传 0。
-// 子进程与判据机器复用 assert/helpers/compiler.leno（S7），本文件只负责"造源码"。
+// 报错落点：形状差异（字段数/类型/方法签名/impl/常量）现在在**编译期**就被拦住
+//   （semantic_check_cross_module_type_collisions，2026-11-28）；只有"默认值不同"
+//   "方法体不同"这类**符号表比不出来**的差异仍落到运行时（模块 init 的 `OP_DEFINE_*`）。
+//   两种入口都产出同一句「跨模块同名struct 'X'」，落点行传 0（不校验行）。
 
 import dirs
 import files
@@ -46,13 +48,29 @@ main() {
     dirs.delete(work)
     dirs.mkdir_p(work)
 
-    // A. 形状不同：A 是 {int x}、B 是 {int p, int y}
+    // A. 形状不同：A 是 {int x}、B 是 {int p, int y}（字段数不同 ⇒ 编译期即拦截）
     var path = make_case(work, "shape_diff",
         "export struct Point {\n    int x = 11\n}\n",
         "export struct Point {\n    int p = 111\n    int y = 222\n}\n",
         "    var pa = new a.Point()\n    print(pa.x)\n")
     ce.expect_error(path, "S2 同名异源形状不同",
         "跨模块同名struct 'Point'", 0)
+
+    // A2. 同名 enum + 成员不同 ⇒ 编译期拦截（新增的 enum 分支）
+    path = make_case(work, "enum_diff",
+        "export enum Color {\n    Red = 0\n    Green = 1\n}\n",
+        "export enum Color {\n    Red = 0\n    Blue = 2\n}\n",
+        "    print(1)\n")
+    ce.expect_error(path, "S2 同名 enum 形状不同（编译期）",
+        "跨模块同名enum 'Color'", 0)
+
+    // A3. 同名 face + 方法签名不同 ⇒ 编译期拦截（新增的 face 分支）
+    path = make_case(work, "face_diff",
+        "export face Shape {\n    func area(): int\n}\n",
+        "export face Shape {\n    func area(): float\n}\n",
+        "    print(1)\n")
+    ce.expect_error(path, "S2 同名 face 形状不同（编译期）",
+        "跨模块同名face 'Shape'", 0)
 
     // B. 字段相同、只有方法体不同（2a+ 的那个洞）
     path = make_case(work, "body_diff",

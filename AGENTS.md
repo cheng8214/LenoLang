@@ -702,6 +702,12 @@ http.mount(app, [ new Route(method="GET", path="/api/search", auth=true, handler
 它不是"重名了改一下"那么轻：报错只在**同时加载两者**时出现，很容易先跑通一半测试、上线后
 在某个组合路径上炸，而且症状是"读到错字段"，不是崩溃。
 
+> **2026-11-28 起**：直接 `import` 同一批模块、且两者都有同名 `export struct/enum/face`
+> **形状不同**（字段/方法签名/impl/常量/成员值）时，**编译期**就报同一句
+> 「跨模块同名struct 'X'」（`semantic_check_cross_module_type_collisions`）——不再等跑起来。
+> 形状完全相同的（等价再导出 / 同形纯数据）照常放行；只有"默认值不同""方法体不同"这类
+> **符号表比不出来**的差异仍落到运行期。
+
 真实案例：新写的过渡动画内核叫 `Anim`，和框架原有的帧动画播放器（`sdl_anim.leno`，
 `SDL3.loadAnim()` 返回它）撞了。改叫 `Tween` 才解决。
 

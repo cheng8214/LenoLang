@@ -1654,8 +1654,27 @@ Ast* parse_func_body_and_create(Parser* p, char* name, int line, int column) {
                     error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
                                  "期望约束类型名（face 名或具体类型名，如 string / int / float / bool）");
                 } else {
-                    type_param_constraints[type_param_count] = copy_string(p->lex.current.text, p->lex.current.len);
+                    int c_line = p->lex.current.line;
+                    int c_col = p->lex.current.column;
+                    char* cname = copy_string(p->lex.current.text, p->lex.current.len);
                     lexer_next(&p->lex);
+                    // `[T: m.Face]`：约束只接单一名字。此前会在 '.' 处报「期望 ']'」，
+                    //   一串级联错看不出原因 ⇒ 定向提示改用 use。
+                    if (p->lex.current.type == TOK_DOT) {
+                        lexer_next(&p->lex);   // 吃掉 '.'
+                        char* face2 = NULL;
+                        if (p->lex.current.type == TOK_IDENT) {
+                            face2 = copy_string(p->lex.current.text, p->lex.current.len);
+                            lexer_next(&p->lex);
+                        }
+                        error_add_at_fmt(ERR_SYNTAX, c_line, c_col,
+                            "泛型约束 `%s.%s` 不支持限定名 —— 请先 `use %s.%s`，再写 `[T: %s]`"
+                            "（约束只接单一名字）",
+                            cname, face2 ? face2 : "Face", cname, face2 ? face2 : "Face",
+                            face2 ? face2 : "Face");
+                        if (face2) { free(cname); cname = face2; }
+                    }
+                    type_param_constraints[type_param_count] = cname;
                 }
             }
             // 解析可选的默认值: T = int
@@ -2409,8 +2428,27 @@ Ast* parse_struct_stmt(Parser* p) {
                     error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
                                  "期望约束类型名（face 名或具体类型名，如 string / int / float / bool）");
                 } else {
-                    type_param_constraints[type_param_count] = copy_string(p->lex.current.text, p->lex.current.len);
+                    int c_line = p->lex.current.line;
+                    int c_col = p->lex.current.column;
+                    char* cname = copy_string(p->lex.current.text, p->lex.current.len);
                     lexer_next(&p->lex);
+                    // `[T: m.Face]`：约束只接单一名字。此前会在 '.' 处报「期望 ']'」，
+                    //   一串级联错看不出原因 ⇒ 定向提示改用 use。
+                    if (p->lex.current.type == TOK_DOT) {
+                        lexer_next(&p->lex);   // 吃掉 '.'
+                        char* face2 = NULL;
+                        if (p->lex.current.type == TOK_IDENT) {
+                            face2 = copy_string(p->lex.current.text, p->lex.current.len);
+                            lexer_next(&p->lex);
+                        }
+                        error_add_at_fmt(ERR_SYNTAX, c_line, c_col,
+                            "泛型约束 `%s.%s` 不支持限定名 —— 请先 `use %s.%s`，再写 `[T: %s]`"
+                            "（约束只接单一名字）",
+                            cname, face2 ? face2 : "Face", cname, face2 ? face2 : "Face",
+                            face2 ? face2 : "Face");
+                        if (face2) { free(cname); cname = face2; }
+                    }
+                    type_param_constraints[type_param_count] = cname;
                 }
             }
             // 解析可选的默认值: T = int
@@ -2451,8 +2489,27 @@ Ast* parse_struct_stmt(Parser* p) {
                 error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column, "期望 face 名称");
                 break;
             }
+            int impl_name_line = p->lex.current.line;
+            int impl_name_col = p->lex.current.column;
             char* iface_name = copy_string(p->lex.current.text, p->lex.current.len);
             lexer_next(&p->lex);
+            // 跨模块写 `impl m.Animal`：impl 只接单一 face 名。此前会在 '.' 处一路报
+            //   「期望 '{' 开始 struct 定义」，看不出该怎么改 ⇒ 定向提示改用 use。
+            if (p->lex.current.type == TOK_DOT) {
+                char* mod_alias = iface_name;   // 例如 'm'
+                lexer_next(&p->lex);            // 吃掉 '.'
+                char* face2 = NULL;
+                if (p->lex.current.type == TOK_IDENT) {
+                    face2 = copy_string(p->lex.current.text, p->lex.current.len);
+                    lexer_next(&p->lex);
+                }
+                error_add_at_fmt(ERR_SYNTAX, impl_name_line, impl_name_col,
+                    "`impl %s.%s` 不支持限定名 —— 请先 `use %s.%s`，再写 `impl %s`"
+                    "（impl 后面只接单一 face 名）",
+                    mod_alias, face2 ? face2 : "Face", mod_alias, face2 ? face2 : "Face",
+                    face2 ? face2 : "Face");
+                if (face2) { free(mod_alias); iface_name = face2; }
+            }
 
             // 解析可选的泛型参数: impl Comparable[int]
             TypeInfo** type_args = NULL;

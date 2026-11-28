@@ -1391,6 +1391,165 @@ void semantic_check_export_private_types(Semantic* s, Ast* block) {
     elts_free(&t);
 }
 
+// ============================================================================
+// 跨模块同名类型（struct / enum / face）的**编译期**冲突检测（2026-11-28）
+// ----------------------------------------------------------------------------
+// 背景：struct/cstruct/face/enum 四张类型表在**运行期**全局只按名字索引，同名即"后注册覆盖
+//   先注册"。两个模块各定义一份同名类型且形状不同时，运行期 `def_owner_conflict`
+//   （src/object/object_struct.c）会响亮报错 —— 但那要等程序**跑起来**才触发，
+//   `--check` / 编译阶段一声不吭（见 AGENTS.md 第 13 条的真实案例：过渡动画内核 `Anim`
+//   撞了框架播放器 `Anim`）。
+//
+// 本函数把该判定前移到**编译期**，口径与运行期对齐、且更保守（只认"形状确实不同"才报）：
+//   对当前编译单元**直接 import** 的每一对模块，逐一比对同名导出类型的"形状指纹"：
+//     · 形状完全相同 ⇒ 放行（等价再导出 / 恰好同形的纯数据 struct，覆盖是空操作）；
+//     · 形状不同     ⇒ 编译期报错（运行期同样会报，这里提前到写代码时）。
+//   为什么用"形状指纹"而不是"来源追踪"：符号表**没有**记录每个类型由哪个模块定义
+//   （`use` 再导出与本地定义在表里长得一样）⇒ 按名判重会把"再导出"误报。而两个模块
+//   再导出**同一来源**时形状必然相同、不同来源时形状几乎必不同 —— 用形状比对既能放过
+//   合法的再导出，又能抓住真实冲突，且**不会**比运行期更激进（形状相同的一律放行）。
+//
+// 局限（运行期仍是兜底）：只看当前单元**直接** import 的模块两两之间；不覆盖"当前文件
+//   自己定义的类型 vs 导入类型"以及"经多层传递才共同加载"的情形 —— 那些情况若真冲突，
+//   运行期 `def_owner_conflict` 仍会响亮报错。
+// ============================================================================
+
+static int xsym_str_eq(const char* a, const char* b) {
+    if (!a || !b) return a == b;
+    return strcmp(a, b) == 0;
+}
+
+// struct 形状指纹一致？（字段 / 方法签名 / impl / 关联常量 / 泛型参数全同）
+static int xsym_struct_same_shape(const ModuleStructSymbol* a, const ModuleStructSymbol* b) {
+    if (a->field_count != b->field_count) return 0;
+    if (a->method_count != b->method_count) return 0;
+    if (a->impl_count != b->impl_count) return 0;
+    if (a->const_count != b->const_count) return 0;
+    if (a->type_param_count != b->type_param_count) return 0;
+    for (int i = 0; i < a->field_count; i++) {
+        const ModuleStructField* fa = &a->fields[i];
+        const ModuleStructField* fb = &b->fields[i];
+        if (fa->type != fb->type || fa->element_type != fb->element_type) return 0;
+        if (fa->nullable != fb->nullable) return 0;
+        if (!xsym_str_eq(fa->name, fb->name)) return 0;
+        if (!xsym_str_eq(fa->struct_name, fb->struct_name)) return 0;
+        if (!xsym_str_eq(fa->element_struct_name, fb->element_struct_name)) return 0;
+    }
+    for (int i = 0; i < a->method_count; i++) {
+        const ModuleStructMethod* ma = &a->methods[i];
+        const ModuleStructMethod* mb = &b->methods[i];
+        if (!xsym_str_eq(ma->name, mb->name)) return 0;
+        if (ma->return_type != mb->return_type) return 0;
+        if (!xsym_str_eq(ma->return_struct_name, mb->return_struct_name)) return 0;
+        if (ma->param_count != mb->param_count) return 0;
+    }
+    for (int i = 0; i < a->impl_count; i++) {
+        if (!xsym_str_eq(a->impl_names ? a->impl_names[i] : NULL,
+                         b->impl_names ? b->impl_names[i] : NULL)) return 0;
+    }
+    for (int i = 0; i < a->const_count; i++) {
+        if (!xsym_str_eq(a->const_names ? a->const_names[i] : NULL,
+                         b->const_names ? b->const_names[i] : NULL)) return 0;
+        if (!xsym_str_eq(a->const_value_strs ? a->const_value_strs[i] : NULL,
+                         b->const_value_strs ? b->const_value_strs[i] : NULL)) return 0;
+    }
+    return 1;
+}
+
+// enum 形状指纹一致？（成员名 + 成员值 + 载荷参数个数）
+static int xsym_enum_same_shape(const ModuleEnumSymbol* a, const ModuleEnumSymbol* b) {
+    if (a->member_count != b->member_count) return 0;
+    for (int i = 0; i < a->member_count; i++) {
+        if (a->member_values[i] != b->member_values[i]) return 0;
+        if (!xsym_str_eq(a->member_names[i], b->member_names[i])) return 0;
+        int ca = a->member_param_counts ? a->member_param_counts[i] : 0;
+        int cb = b->member_param_counts ? b->member_param_counts[i] : 0;
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+// face 形状指纹一致？（方法名 + 返回类型 + 参数个数 + 泛型参数个数）
+static int xsym_face_same_shape(const ModuleFaceSymbol* a, const ModuleFaceSymbol* b) {
+    if (a->method_count != b->method_count) return 0;
+    if (a->type_param_count != b->type_param_count) return 0;
+    for (int i = 0; i < a->method_count; i++) {
+        const ModuleFaceMethodSymbol* ma = &a->methods[i];
+        const ModuleFaceMethodSymbol* mb = &b->methods[i];
+        if (!xsym_str_eq(ma->name, mb->name)) return 0;
+        if (ma->return_type != mb->return_type) return 0;
+        if (ma->param_count != mb->param_count) return 0;
+    }
+    return 1;
+}
+
+static const char* xsym_mod_label(const ImportedModuleInfo* im) {
+    if (im->file_path) return im->file_path;
+    if (im->real_name) return im->real_name;
+    return im->alias ? im->alias : "?";
+}
+
+// 供 semantic.c 的两个入口调用（在 import 全部登记之后）
+void semantic_check_cross_module_type_collisions(Semantic* s) {
+    if (!s || s->imported_module_count < 2) return;
+    int n = s->imported_module_count;
+    for (int i = 0; i < n; i++) {
+        const ImportedModuleInfo* mi = &s->imported_modules[i];
+        ModuleSymbolTable* ti = mi->sym_table;
+        if (!ti || mi->load_failed) continue;
+        for (int j = i + 1; j < n; j++) {
+            const ImportedModuleInfo* mj = &s->imported_modules[j];
+            ModuleSymbolTable* tj = mj->sym_table;
+            if (!tj || mj->load_failed) continue;
+            if (ti == tj) continue;   // 同一物理文件（两个别名）⇒ 必然同形，跳过
+
+            const char* li = xsym_mod_label(mi);
+            const char* lj = xsym_mod_label(mj);
+
+            // struct（跳过 cstruct：C 布局形状另算，运行期仍兜底）
+            for (int k = 0; k < ti->struct_count; k++) {
+                ModuleStructSymbol* a = &ti->structs[k];
+                if (a->is_cstruct || !a->is_exported) continue;
+                ModuleStructSymbol* b = module_symbol_table_find_struct(tj, a->name);
+                if (!b || b->is_cstruct || !b->is_exported) continue;
+                if (!xsym_struct_same_shape(a, b)) {
+                    error_add_at_fmt(ERR_SEMANTIC, 0, 0,
+                        "跨模块同名struct '%s'：%s 与 %s 各定义了一份且成员不完全相同 —— "
+                        "类型表全局只按名字索引、运行期只能保留一份，混用会静默读到错误字段、"
+                        "或跑到另一份的方法体。请给其中一个改名（export struct 名建议带模块语义前缀）",
+                        a->name, li, lj);
+                }
+            }
+            // enum
+            for (int k = 0; k < ti->enum_count; k++) {
+                ModuleEnumSymbol* a = &ti->enums[k];
+                if (!a->is_exported) continue;
+                ModuleEnumSymbol* b = module_symbol_table_find_enum(tj, a->name);
+                if (!b || !b->is_exported) continue;
+                if (!xsym_enum_same_shape(a, b)) {
+                    error_add_at_fmt(ERR_SEMANTIC, 0, 0,
+                        "跨模块同名enum '%s'：%s 与 %s 各定义了一份且成员/值不完全相同 —— "
+                        "运行期 enum 表只按名字索引，同名会互相覆盖。请给其中一个改名",
+                        a->name, li, lj);
+                }
+            }
+            // face
+            for (int k = 0; k < ti->face_count; k++) {
+                ModuleFaceSymbol* a = &ti->faces[k];
+                if (!a->is_exported) continue;
+                ModuleFaceSymbol* b = module_symbol_table_find_face(tj, a->name);
+                if (!b || !b->is_exported) continue;
+                if (!xsym_face_same_shape(a, b)) {
+                    error_add_at_fmt(ERR_SEMANTIC, 0, 0,
+                        "跨模块同名face '%s'：%s 与 %s 各定义了一份且方法签名不完全相同 —— "
+                        "运行期 face 表只按名字索引，同名会互相覆盖。请给其中一个改名",
+                        a->name, li, lj);
+                }
+            }
+        }
+    }
+}
+
 // 供 semantic.c 的两个入口调用（它们直接 visit_list 顶层块，不走 AST_BLOCK 分支）
 void mv_check_top(Semantic* s, Ast* block) {
     int total = (int)block->u.block.count;
