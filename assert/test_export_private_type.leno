@@ -1,0 +1,132 @@
+// test_export_private_type.leno —— 导出签名/公有字段不得引用本模块未导出类型（2026-11-28）
+//
+// 现象：`struct Hidden` + `export func make(): Hidden` 能编过；消费端 `var h = m.make()`
+//   后 `h.a` 直接读到私有字段（`type(h)` 还带出私有类型名）。
+//   根因：所有模块的类型定义共享同一个根作用域，字段访问只按 struct 名查、不区分归属。
+//   修复：生产侧在"导出声明"的签名/公有字段引用**本文件声明但未 export** 的类型时编译期报错。
+//
+// 口径（保守，宁漏勿误报）：
+//   · 只查本文件声明的类型（struct/cstruct/enum/face）；
+//   · 只查 export 声明（func 参数/返回、struct 公有字段/公有方法、enum 载荷、face 方法）；
+//   · pri 字段跳过（外部访问本就被私有成员检查拦住，不算泄漏）；
+//   · 引用"别的模块导出的类型"（本文件没声明）一律放行。
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_export_private_type")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ① 导出函数返回私有 struct ⇒ 报错
+    var badRet = dirs.join(work, "bad_ret.leno")
+    files.write(badRet, @"struct Hidden { int a = 0 }
+export func make(): Hidden {
+    return new Hidden(a = 5)
+}
+")
+    ce.expect_error(badRet, "① 导出函数返回私有 struct 应报错",
+        "未导出的类型 'Hidden'", 2)
+
+    // ② 导出函数参数是私有 struct ⇒ 报错
+    var badParam = dirs.join(work, "bad_param.leno")
+    files.write(badParam, @"struct Hidden { int a = 0 }
+export func take(Hidden h): int {
+    return h.a
+}
+")
+    ce.expect_error(badParam, "② 导出函数参数为私有 struct 应报错",
+        "未导出的类型 'Hidden'", 2)
+
+    // ③ 导出 struct 的公有字段是私有类型 ⇒ 报错
+    var badField = dirs.join(work, "bad_field.leno")
+    files.write(badField, @"struct Hidden { int a = 0 }
+export struct Box {
+    Hidden h = new Hidden()
+}
+")
+    ce.expect_error(badField, "③ 公有字段引用私有类型应报错",
+        "未导出的类型 'Hidden'", 3)
+
+    // ④ 容器内的私有类型也查（Array[Hidden]）
+    var badArr = dirs.join(work, "bad_arr.leno")
+    files.write(badArr, @"struct Hidden { int a = 0 }
+export func all(): Array[Hidden] {
+    return []
+}
+")
+    ce.expect_error(badArr, "④ 容器内的私有类型应报错",
+        "未导出的类型 'Hidden'", 2)
+
+    // ⑤ 导出 struct 的公有方法返回私有类型 ⇒ 报错
+    var badMethod = dirs.join(work, "bad_method.leno")
+    files.write(badMethod, @"struct Hidden { int a = 0 }
+export struct Box {
+    int n = 1
+    func leak(): Hidden {
+        return new Hidden(a = 9)
+    }
+}
+")
+    ce.expect_error(badMethod, "⑤ 公有方法返回私有类型应报错",
+        "未导出的类型 'Hidden'", 4)
+
+    // ⑥ 导出 enum 的载荷参数是私有类型 ⇒ 报错
+    var badEnum = dirs.join(work, "bad_enum.leno")
+    files.write(badEnum, @"struct Secret { int a = 0 }
+export enum Wrap {
+    with(Secret s)
+    empty()
+}
+")
+    ce.expect_error(badEnum, "⑥ 导出 enum 载荷引用私有类型应报错",
+        "未导出的类型 'Secret'", 2)
+
+    // ⑦ 导出 face 的方法签名引用私有类型 ⇒ 报错
+    var badFace = dirs.join(work, "bad_face.leno")
+    files.write(badFace, @"struct Secret { int a = 0 }
+export face Runner {
+    func run(): Secret
+}
+")
+    ce.expect_error(badFace, "⑦ 导出 face 方法引用私有类型应报错",
+        "未导出的类型 'Secret'", 2)
+
+    // ⑧ 不能误伤：pri 字段 + 私有类型、非导出函数用私有类型、公有类型 ⇒ 正常
+    var good = dirs.join(work, "good.leno")
+    files.write(good, @"struct Hidden { int a = 0 }
+export struct Pub { int a = 0 }
+export struct Holder {
+    pri Hidden? h = null
+    int n = 0
+}
+func internal(): Hidden { return new Hidden(a = 1) }
+export func makePub(): Pub { return new Pub(a = 11) }
+")
+    var useGood = dirs.join(work, "use_good.leno")
+    files.write(useGood, @"import ""good.leno"" as m
+main() {
+    print(""PUB="" + _str(m.makePub().a))
+}
+")
+    ce.expect_ok(useGood, "⑧ pri 字段/内部函数/公有类型不应误伤", "PUB=11")
+
+    // ⑨ 不能误伤：签名引用的是**别的模块导出**的类型（本文件没声明）⇒ 正常
+    var leaf = dirs.join(work, "leaf.leno")
+    files.write(leaf, @"export struct Leaf { int v = 0 }
+")
+    var mid = dirs.join(work, "mid.leno")
+    files.write(mid, @"import ""leaf.leno"" as leaf
+export func makeLeaf(): leaf.Leaf { return new leaf.Leaf(v = 7) }
+")
+    var useMid = dirs.join(work, "use_mid.leno")
+    files.write(useMid, @"import ""mid.leno"" as mid
+main() {
+    print(""LEAF="" + _str(mid.makeLeaf().v))
+}
+")
+    ce.expect_ok(useMid, "⑨ 引用已导入模块的类型不应误伤", "LEAF=7")
+
+    print("test_export_private_type passed")
+}

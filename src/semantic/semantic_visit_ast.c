@@ -1155,6 +1155,237 @@ void semantic_check_dup_funcs(Ast* block) {
     }
 }
 
+// ============================================================================
+// 导出签名不得引用本模块**未导出**的类型（2026-11-28）
+// ----------------------------------------------------------------------------
+// 现象：`struct Hidden { int a }` + `export func make(): Hidden` 能编过，
+//   消费端 `var h = m.make()` 后 `h.a` 直接读到私有字段（`type(h)` 还带出类型名）。
+//   根因：所有模块的结构定义共享同一个根作用域，字段访问只按 struct 名查，
+//   不区分"这个名字是不是本模块私有的" ⇒ 隐私只能靠**生产侧**不把私有类型写进导出签名。
+// 口径（保守，宁漏勿误报）：
+//   · 只收集**本文件顶层声明**的类型（struct/cstruct/enum/face）及其是否 export；
+//   · 只有当一个类型名既在本文件声明、又**没有 export**，且出现在导出声明的签名/字段里才报；
+//   · 引用了"从别的模块 import 来的类型"（本文件没声明）一律放行 —— 那属于对方模块的可见性；
+//   · 未导出声明内部随便用私有类型 ✓（只有 export 才检查）；
+//   · 返回值/参数/字段/载荷/method 签名都查；容器（Array/Dict/Ptr/generic）递归进去查。
+// ============================================================================
+typedef struct {
+    char** names;
+    int* exported;
+    int count;
+    int cap;
+} ExportLocalTypeSet;
+
+static void elts_add(ExportLocalTypeSet* t, const char* name, int exported) {
+    if (!t || !name || !name[0]) return;
+    for (int i = 0; i < t->count; i++) {
+        if (strcmp(t->names[i], name) == 0) {
+            if (exported) t->exported[i] = 1;   // 同名只要有一次 export 就算可见
+            return;
+        }
+    }
+    if (t->count >= t->cap) {
+        int nc = t->cap ? t->cap * 2 : 16;
+        char** nn = (char**)realloc(t->names, sizeof(char*) * (size_t)nc);
+        if (!nn) return;
+        t->names = nn;
+        int* ne = (int*)realloc(t->exported, sizeof(int) * (size_t)nc);
+        if (!ne) return;
+        t->exported = ne;
+        t->cap = nc;
+    }
+    t->names[t->count] = strdup(name);
+    t->exported[t->count] = exported;
+    t->count++;
+}
+
+static void elts_free(ExportLocalTypeSet* t) {
+    if (!t) return;
+    for (int i = 0; i < t->count; i++) free(t->names[i]);
+    free(t->names);
+    free(t->exported);
+    t->names = NULL;
+    t->exported = NULL;
+    t->count = 0;
+    t->cap = 0;
+}
+
+// 取"本文件声明的类型名"：只认会进入类型系统的四种
+static int elts_decl_name(Ast* d, const char** name) {
+    if (!d) return 0;
+    switch (d->kind) {
+        case AST_STRUCT_DEF:  *name = d->u.struct_def.name;  return 1;
+        case AST_CSTRUCT_DEF: *name = d->u.cstruct_def.name; return 1;
+        case AST_ENUM_DEF:    *name = d->u.enum_def.name;    return 1;
+        case AST_FACE_DEF:    *name = d->u.face_def.name;    return 1;
+        default: return 0;
+    }
+}
+
+static const char* elt_type_kind_word(TypeKind k) {
+    switch (k) {
+        case TYPE_FACE:    return "face";
+        case TYPE_ENUM:    return "enum";
+        case TYPE_CSTRUCT: return "cstruct";
+        default:           return "struct";
+    }
+}
+
+// 递归检查一个 TypeInfo 里出现的类型名是否命中"本文件私有类型"
+static void elt_walk_type(ExportLocalTypeSet* t, TypeInfo* ty, int line, int col,
+                          const char* decl_kind, const char* decl_name, const char* where) {
+    if (!t || !ty) return;
+    if ((ty->kind == TYPE_STRUCT || ty->kind == TYPE_FACE ||
+         ty->kind == TYPE_ENUM || ty->kind == TYPE_CSTRUCT) &&
+        ty->struct_name && ty->struct_name[0]) {
+        for (int i = 0; i < t->count; i++) {
+            if (strcmp(t->names[i], ty->struct_name) == 0) {
+                if (!t->exported[i]) {
+                    error_add_at_fmt(ERR_SEMANTIC, line, col,
+                        "导出%s '%s' 的%s引用了本模块未导出的类型 '%s' —— "
+                        "别的模块拿到这个值就能直接读它的字段/调用它的方法，等于把私有类型泄漏出去；"
+                        "请写 `export %s %s`，或改用公有类型",
+                        decl_kind, decl_name, where, ty->struct_name,
+                        elt_type_kind_word(ty->kind), ty->struct_name);
+                }
+                break;
+            }
+        }
+    }
+    if (ty->element_type) elt_walk_type(t, ty->element_type, line, col, decl_kind, decl_name, where);
+    if (ty->key_type)     elt_walk_type(t, ty->key_type,     line, col, decl_kind, decl_name, where);
+    if (ty->value_type)   elt_walk_type(t, ty->value_type,   line, col, decl_kind, decl_name, where);
+    if (ty->return_type)  elt_walk_type(t, ty->return_type,  line, col, decl_kind, decl_name, where);
+    for (int i = 0; i < ty->param_count; i++)
+        elt_walk_type(t, ty->param_types[i], line, col, decl_kind, decl_name, where);
+    for (int i = 0; i < ty->generic_count; i++)
+        elt_walk_type(t, ty->generic_args[i], line, col, decl_kind, decl_name, where);
+}
+
+// 检查一个导出 func 的签名（参数 + 返回）
+static void elt_check_func(ExportLocalTypeSet* t, Ast* f, const char* decl_kind, const char* decl_name) {
+    if (!f || f->kind != AST_FUNC_DEF) return;
+    char where[192];
+    for (int k = 0; k < f->u.func.pcnt; k++) {
+        const char* pn = (f->u.func.params && f->u.func.params[k]) ? f->u.func.params[k] : "?";
+        snprintf(where, sizeof(where), "参数 '%s' 的类型", pn);
+        elt_walk_type(t, (f->u.func.param_types ? f->u.func.param_types[k] : NULL),
+                      f->line, f->column, decl_kind, decl_name, where);
+    }
+    elt_walk_type(t, f->u.func.return_type, f->line, f->column, decl_kind, decl_name, "返回类型");
+}
+
+// 供 semantic.c 的两个入口调用（顶层不走 AST_BLOCK 分支 ⇒ 挂在这里）
+void semantic_check_export_private_types(Semantic* s, Ast* block) {
+    (void)s;
+    if (!block || block->kind != AST_BLOCK || block->u.block.count <= 0) return;
+
+    // 第一遍：本文件顶层声明的类型名 + 是否 export
+    ExportLocalTypeSet t;
+    memset(&t, 0, sizeof(t));
+    for (int i = 0; i < block->u.block.count; i++) {
+        Ast* st = block->u.block.items[i];
+        if (!st) continue;
+        int is_exp = (st->kind == AST_EXPORT && st->u.export.decl) ? 1 : 0;
+        Ast* d = is_exp ? st->u.export.decl : st;
+        const char* nm = NULL;
+        if (elts_decl_name(d, &nm)) elts_add(&t, nm, is_exp);
+    }
+    if (t.count == 0) { elts_free(&t); return; }   // 本文件没有类型声明 ⇒ 无从泄漏
+
+    // 第二遍：只看导出声明，检查其签名/字段/载荷/方法
+    char qual[192];
+    char where[192];
+    for (int i = 0; i < block->u.block.count; i++) {
+        Ast* st = block->u.block.items[i];
+        if (!st || st->kind != AST_EXPORT || !st->u.export.decl) continue;
+        Ast* d = st->u.export.decl;
+        switch (d->kind) {
+            case AST_FUNC_DEF:
+                elt_check_func(&t, d, "函数", d->u.func.name ? d->u.func.name : "?");
+                break;
+            case AST_STRUCT_DEF: {
+                const char* sn = d->u.struct_def.name ? d->u.struct_def.name : "?";
+                for (int k = 0; k < d->u.struct_def.field_count; k++) {
+                    // `pri` 字段外部访问会被私有成员检查拦住 ⇒ 不构成"私有类型外泄"，跳过
+                    if (d->u.struct_def.field_private && d->u.struct_def.field_private[k]) continue;
+                    const char* fname = (d->u.struct_def.field_names && d->u.struct_def.field_names[k])
+                                        ? d->u.struct_def.field_names[k] : "?";
+                    int fline = (d->u.struct_def.field_lines && d->u.struct_def.field_lines[k] > 0)
+                                ? d->u.struct_def.field_lines[k] : d->line;
+                    snprintf(where, sizeof(where), "字段 '%s' 的类型", fname);
+                    elt_walk_type(&t,
+                        (d->u.struct_def.field_types ? d->u.struct_def.field_types[k] : NULL),
+                        fline, d->column, "struct", sn, where);
+                }
+                // 公有方法也属于导出 API：其签名同样不能泄漏私有类型
+                for (int k = 0; k < d->u.struct_def.method_count; k++) {
+                    Ast* m = d->u.struct_def.methods[k];
+                    if (!m || m->kind != AST_FUNC_DEF || m->u.func.is_private) continue;
+                    snprintf(qual, sizeof(qual), "%s.%s", sn,
+                             m->u.func.name ? m->u.func.name : "?");
+                    elt_check_func(&t, m, "方法", qual);
+                }
+            } break;
+            case AST_CSTRUCT_DEF: {
+                const char* sn = d->u.cstruct_def.name ? d->u.cstruct_def.name : "?";
+                for (int k = 0; k < d->u.cstruct_def.field_count; k++) {
+                    const char* fname = (d->u.cstruct_def.field_names && d->u.cstruct_def.field_names[k])
+                                        ? d->u.cstruct_def.field_names[k] : "?";
+                    snprintf(where, sizeof(where), "字段 '%s' 的类型", fname);
+                    elt_walk_type(&t,
+                        (d->u.cstruct_def.field_types ? d->u.cstruct_def.field_types[k] : NULL),
+                        d->line, d->column, "cstruct", sn, where);
+                }
+            } break;
+            case AST_ENUM_DEF: {
+                const char* en = d->u.enum_def.name ? d->u.enum_def.name : "?";
+                for (int m = 0; m < d->u.enum_def.member_count; m++) {
+                    int pc = d->u.enum_def.member_param_counts ? d->u.enum_def.member_param_counts[m] : 0;
+                    const char* mname = (d->u.enum_def.member_names && d->u.enum_def.member_names[m])
+                                        ? d->u.enum_def.member_names[m] : "?";
+                    for (int k = 0; k < pc; k++) {
+                        const char* pn = (d->u.enum_def.member_param_names &&
+                                          d->u.enum_def.member_param_names[m] &&
+                                          d->u.enum_def.member_param_names[m][k])
+                                         ? d->u.enum_def.member_param_names[m][k] : "?";
+                        snprintf(where, sizeof(where), "成员 '%s' 的参数 '%s' 的类型", mname, pn);
+                        elt_walk_type(&t,
+                            (d->u.enum_def.member_param_types && d->u.enum_def.member_param_types[m])
+                                ? d->u.enum_def.member_param_types[m][k] : NULL,
+                            d->line, d->column, "enum", en, where);
+                    }
+                }
+            } break;
+            case AST_FACE_DEF: {
+                const char* fn = d->u.face_def.name ? d->u.face_def.name : "?";
+                for (int m = 0; m < d->u.face_def.method_count; m++) {
+                    const char* mname = (d->u.face_def.method_names && d->u.face_def.method_names[m])
+                                        ? d->u.face_def.method_names[m] : "?";
+                    int pc = d->u.face_def.method_param_counts ? d->u.face_def.method_param_counts[m] : 0;
+                    for (int k = 0; k < pc; k++) {
+                        snprintf(where, sizeof(where), "方法 '%s' 的参数 #%d 的类型", mname, k + 1);
+                        elt_walk_type(&t,
+                            (d->u.face_def.method_param_types && d->u.face_def.method_param_types[m])
+                                ? d->u.face_def.method_param_types[m][k] : NULL,
+                            d->line, d->column, "face", fn, where);
+                    }
+                    snprintf(where, sizeof(where), "方法 '%s' 的返回类型", mname);
+                    elt_walk_type(&t,
+                        d->u.face_def.method_return_types ? d->u.face_def.method_return_types[m] : NULL,
+                        d->line, d->column, "face", fn, where);
+                }
+            } break;
+            // 注：`export alias Pub = Hidden` **不在这里**报 —— 消费端 `new m.Pub()` 已有
+            //   "目标是未导出 struct" 的拦截（见 test_cross_module_struct_export ⑭），
+            //   生产侧的签名检查只管 func/struct/enum/face 的签名与公有字段。
+            default:
+                break;
+        }
+    }
+    elts_free(&t);
+}
+
 // 供 semantic.c 的两个入口调用（它们直接 visit_list 顶层块，不走 AST_BLOCK 分支）
 void mv_check_top(Semantic* s, Ast* block) {
     int total = (int)block->u.block.count;

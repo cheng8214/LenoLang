@@ -5,6 +5,8 @@
 void mv_check_top(Semantic* s, Ast* block);
 // 同一语句列表里的重名函数 / 函数与类型同名（2026-11-05，实现见 semantic_visit_ast.c）
 void semantic_check_dup_funcs(Ast* block);
+// 导出签名不得引用本模块未导出的类型（2026-11-28，实现见 semantic_visit_ast.c）
+void semantic_check_export_private_types(Semantic* s, Ast* block);
 
 // 注解表清空（定义在 semantic_annotations.c，2026-10-31）
 //   ⚠ 表是**进程级**的静态数组 ⇒ 这次分析不清，上一个文件的 @optkeys 会串到下一个 ✗
@@ -1077,6 +1079,8 @@ void semantic_analyze(Semantic* s, Ast* ast) {
         //   ⚠ 顶层**不会**进 visit_block.inc 的 AST_BLOCK 分支（这里直接 visit_list），
         //     所以必须挂在这个入口上；且要在 visit_list **之后**（ref 才绑定好）
         mv_check_top(s, ast);
+        // ★ 2026-11-28：导出签名/字段引用了本模块未导出类型 ⇒ 编译期报错（防私有类型外泄）
+        semantic_check_export_private_types(s, ast);
     } else {
         visit(s, ast);
     }
@@ -1466,6 +1470,8 @@ void semantic_analyze_module(Semantic* s, Ast* ast) {
         //   ⚠ 顶层**不会**进 visit_block.inc 的 AST_BLOCK 分支（这里直接 visit_list），
         //     所以必须挂在这个入口上；且要在 visit_list **之后**（ref 才绑定好）
         mv_check_top(s, ast);
+        // ★ 2026-11-28：导出签名/字段引用了本模块未导出类型 ⇒ 编译期报错（防私有类型外泄）
+        semantic_check_export_private_types(s, ast);
     } else {
         visit(s, ast);
     }

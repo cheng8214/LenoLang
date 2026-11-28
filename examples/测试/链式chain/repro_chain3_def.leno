@@ -1,4 +1,6 @@
-// 模块 A: 定义 struct（不导出）
-struct Inner { float a = 0; float b = 0 }
+// 模块 A: 定义 struct
+// ⚠ Inner 必须 export：Outer.pos 是公有字段，若 Inner 私有，别的模块能经
+//   `outer.pos.a` 读到私有类型的字段（导出签名/字段泄漏私有类型，编译期报错）
+export struct Inner { float a = 0; float b = 0 }
 export struct Outer { string tag = ""; Inner pos }
 export enum Mode { fast; slow }
