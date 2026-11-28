@@ -1121,7 +1121,7 @@ static void ast_transmit_type_deps(ModuleSymbolTable* table, ModuleSymbolTable* 
     }
     ModuleFaceSymbol* fs = module_symbol_table_find_face(dep, nm);
     if (fs) {
-        module_symbol_table_add_face(table, nm, fs->method_count, fs->methods, fs->type_param_count);
+        module_symbol_table_add_face(table, nm, fs->method_count, fs->methods, fs->type_param_count, fs->is_exported);
         return;
     }
     ModuleEnumSymbol* es = module_symbol_table_find_enum(dep, nm);
@@ -1184,7 +1184,7 @@ static void ast_fill_one_use(ModuleSymbolTable* table, Ast* us) {
     if (fs) {
         if (!module_symbol_table_find_face(table, sname)) {
             module_symbol_table_add_face(table, sname, fs->method_count, fs->methods,
-                                         fs->type_param_count);
+                                         fs->type_param_count, fs->is_exported);
         }
         return;
     }
@@ -1985,11 +1985,12 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
     free(ms);
 }
 
-static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd) {
+static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd, int is_exported) {
     if (!fd || !fd->u.face_def.name) return;
     ModuleFaceSymbol* sym = module_symbol_table_find_face(table, fd->u.face_def.name);
     if (sym) {
         sym->type_param_count = fd->u.face_def.type_param_count;   // 已有条目 ⇒ 只覆盖这项（无平行数组 ✓）
+        sym->is_exported = is_exported;   // ★ 2026-11-28：多轮填充时同样刷新可见性
         return;
     }
     // ★ 建表路径（scan_face.inc 退役的前提）：把 methods 数组整体建出来 ✓
@@ -2054,7 +2055,7 @@ static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd) {
     }
     // add_face 内部复制（与扫描链同一约定）⇒ 随后释放临时结构 ✓
     module_symbol_table_add_face(table, fd->u.face_def.name, mc, methods,
-                                 fd->u.face_def.type_param_count);
+                                 fd->u.face_def.type_param_count, is_exported);
     for (int i = 0; i < mc; i++) {
         free(methods[i].name);
         free(methods[i].return_struct_name);
@@ -2340,7 +2341,7 @@ static void ast_symbol_fill_provider(ModuleSymbolTable* table, const char* src) 
             else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_EXTEND_DEF) ast_fill_one_extend(table, d);   // 跨模块 extend（2026-11-02）
-            else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
+            else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_CLIB_DEF) ast_fill_one_clib(table, d);
             else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_VAR_DECL) ast_fill_one_var(table, d);
@@ -2384,7 +2385,7 @@ void module_ast_symbols_fill_from_ast(void* table_v, void* ast_root) {
         else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
         else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
-        else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
+        else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_CLIB_DEF) ast_fill_one_clib(table, d);
         else if (d->kind == AST_CSTRUCT_DEF) ast_fill_one_cstruct(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_VAR_DECL) ast_fill_one_var(table, d);

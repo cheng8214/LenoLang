@@ -219,6 +219,11 @@ typedef struct {
     int method_count;           // 方法数量
     ModuleFaceMethodSymbol* methods; // 方法数组
     int type_param_count;       // 泛型类型参数数量（如 Comparable[T] 的 type_param_count=1）
+    // ★ 2026-11-28：该 face 是否对外可见（顶层 `export face` 或经 `use` 再导出）。
+    //   用途：跨模块 `m.Face`（类型名/约束）与 `use m.Face` 的导出校验 ——
+    //   符号表收录了**未导出**的 face，没有这个标记就无法区分私有与导出。
+    //   与 ModuleStructSymbol.is_exported 同口径，序列化同步（sym_table_cache.inc）。0 = 私有。
+    int is_exported;
 } ModuleFaceSymbol;
 
 // 模块变量符号
@@ -374,7 +379,7 @@ int module_symbol_table_enum_member_base(const ModuleEnumSymbol* es, int mi);
 ModuleFaceSymbol* module_symbol_table_find_face(ModuleSymbolTable* table, const char* face_name);
 
 // 添加 face 符号
-void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, int method_count, ModuleFaceMethodSymbol* methods, int type_param_count);
+void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, int method_count, ModuleFaceMethodSymbol* methods, int type_param_count, int is_exported);
 
 // 查找变量符号
 ModuleVarSymbol* module_symbol_table_find_var(ModuleSymbolTable* table, const char* var_name);

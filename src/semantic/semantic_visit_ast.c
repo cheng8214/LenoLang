@@ -806,6 +806,15 @@ int semantic_import_use_symbol(Semantic* s, const char* module_name, const char*
             // 尝试查找 face 定义
             ModuleFaceSymbol* face_sym = module_symbol_table_find_face(module_info->sym_table, symbol_name);
             if (face_sym) {
+                // ★ 2026-11-28（压测续）：非导出 face 不能跨模块 `use` / 当类型名引用。
+                //   否则私有 face 就能被外部模块拿去当参数类型/约束，绕过封装（struct/enum/alias 已拦）。
+                if (!face_sym->is_exported) {
+                    error_add_at_fmt(ERR_SEMANTIC, line, column,
+                                     "模块 '%s' 里有 face '%s'，但它**没有 export** —— Leno 模块默认文件私有，"
+                                     "跨模块不能导入；请在模块里写成 `export face %s`",
+                                     module_name, symbol_name, symbol_name);
+                    return 0;
+                }
                 // 将 face 定义注册到当前作用域
                 // face 类型使用 SYM_TYPE，不占用运行时索引
                 Symbol* sym = scope_define(s->current, symbol_name, SYM_TYPE);

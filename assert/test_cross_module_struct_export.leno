@@ -32,6 +32,12 @@ alias SecretAlias = Secret
 alias SecretPubAlias = Public
 export alias PublicAlias = Public
 export alias LeakAlias = Secret
+export face PubFace {
+    func id(): int
+}
+face SecretFace {
+    func name(): string
+}
 ")
 
     // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
@@ -203,6 +209,27 @@ main() {
 ")
     ce.expect_error(d14, "⑭ 导出 alias 指向私有 struct 应报错",
         "没有 **export**", 3)
+
+    // ⑮ 非导出 face 不能跨模块当类型名引用（face 此前完全没校验，2026-11-28 补）
+    var d15 = dirs.join(work, "face_secret.leno")
+    files.write(d15, @"import ""mdef.leno"" as m
+func take(m.SecretFace x): int { return 0 }
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d15, "⑮ 非导出 face 做参数类型应报错",
+        "没有 export", 2)
+
+    // ⑯ 导出 face 正常可用（不能误伤）
+    var d16 = dirs.join(work, "face_public.leno")
+    files.write(d16, @"import ""mdef.leno"" as m
+func take(m.PubFace x): int { return 0 }
+main() {
+    print(""x"")
+}
+")
+    ce.expect_ok(d16, "⑯ 导出 face 跨模块可用", "x")
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")

@@ -380,7 +380,7 @@ ModuleFaceSymbol* module_symbol_table_find_face(ModuleSymbolTable* table, const 
 }
 
 // 添加 face 符号
-void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, int method_count, ModuleFaceMethodSymbol* methods, int type_param_count) {
+void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, int method_count, ModuleFaceMethodSymbol* methods, int type_param_count, int is_exported) {
     if (!table || !name) return;
 
     // 扩容
@@ -396,6 +396,7 @@ void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, in
     face->name = strdup(name);
     face->method_count = method_count;
     face->type_param_count = type_param_count;
+    face->is_exported = is_exported;   // ★ 2026-11-28：跨模块可见性（export / use 再导出）
     // 深拷贝 methods 数组
     if (method_count > 0 && methods) {
         face->methods = (ModuleFaceMethodSymbol*)malloc(sizeof(ModuleFaceMethodSymbol) * method_count);

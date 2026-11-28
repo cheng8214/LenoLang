@@ -6,9 +6,10 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000031  // v49 (2026-11-28): enum 段在 `name` 后追加「可见性 is_exported」
-                                     //   （`m.Secret.A` / `m.Secret s` / `use m.Secret` 的跨模块导出校验）。
-                                     //   旧缓存读会把 member_count 整体错位一字节 ⇒ 必须作废。
+#define LENOSYMC_VERSION 0x00000032  // v50 (2026-11-28): face 段在 `name` 后追加「可见性 is_exported」
+                                     //   （`m.Face` 类型名/约束、`use m.Face` 的跨模块导出校验）。
+                                     //   旧缓存读会把 method_count 整体错位一字节 ⇒ 必须作废。
+                                     // v49 (2026-11-28): enum 段在 `name` 后追加「可见性 is_exported」
                                      // v48 (2026-11-28): alias 段在 `type_params` 后追加「可见性 is_exported」
                                      //   （`use m.Alias` / `m.Alias` 当类型名时的跨模块导出校验）。
                                      //   旧缓存读会把 clib 段整体错位一字节 ⇒ 必须作废。
@@ -567,6 +568,9 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
     fwrite(&fac, 4, 1, f);
     for (uint32_t i = 0; i < fac; i++) {
         sym_cache_write_string(f, table->faces[i].name);
+        // ★ 2026-11-28（LENOSYMC v50）：face 可见性 is_exported（跨模块导出校验）
+        uint8_t fexp = (uint8_t)(table->faces[i].is_exported ? 1 : 0);
+        fwrite(&fexp, 1, 1, f);
         uint32_t fmc = (uint32_t)table->faces[i].method_count;
         fwrite(&fmc, 4, 1, f);
         for (uint32_t j = 0; j < fmc; j++) {
@@ -1141,6 +1145,9 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
     table->faces = fac > 0 ? (ModuleFaceSymbol*)calloc(fac, sizeof(ModuleFaceSymbol)) : NULL;
     for (uint32_t i = 0; i < fac; i++) {
         table->faces[i].name = sym_cache_read_string(f);
+        // ★ 2026-11-28（LENOSYMC v50）：face 可见性 is_exported
+        uint8_t fexp; if (fread(&fexp, 1, 1, f) != 1) goto fail;
+        table->faces[i].is_exported = fexp ? 1 : 0;
         uint32_t fmc; if (fread(&fmc, 4, 1, f) != 1) goto fail;
         table->faces[i].method_count = (int)fmc;
         table->faces[i].methods = fmc > 0 ? (ModuleFaceMethodSymbol*)calloc(fmc, sizeof(ModuleFaceMethodSymbol)) : NULL;
