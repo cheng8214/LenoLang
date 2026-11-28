@@ -83,6 +83,16 @@
                             //   （把调用点实参代入形参），再把名字换成 `ct.Stack` 重走一遍解析。
                             ModuleAliasSymbol* mod_alias = module_symbol_table_find_alias(
                                 module_info->sym_table, struct_name_part);
+                            // ★ 2026-11-28：**私有 alias 也不能经限定名 new** ——
+                            //   `use m.Pub` 后 `new m.SecretAlias()`（SecretAlias 私有、指向已导出 Pub）
+                            //   曾直接通过：alias 分支只展开、不查可见性，绕过了 `use m.Alias` 那道门。
+                            //   判据同 struct：mod_alias->is_exported（.lenosymc v48 持久化）。
+                            if (mod_alias && !mod_alias->is_exported) {
+                                error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                    "'%s.%s' 存在，但没有 **export** —— Leno 模块默认文件私有，"
+                                    "跨模块不能实例化；请在模块里写成 `export alias %s`",
+                                    module_name, struct_name_part, struct_name_part);
+                            }
                             if (mod_alias && mod_alias->type_info &&
                                 semantic_expand_alias_struct_init_ti(ast, mod_alias->type_info,
                                                                      mod_alias->type_params,

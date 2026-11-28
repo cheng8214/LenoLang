@@ -25,6 +25,7 @@ export enum Color {
     BLUE = 1
 }
 alias SecretAlias = Secret
+alias SecretPubAlias = Public
 export alias PublicAlias = Public
 ")
 
@@ -97,6 +98,19 @@ main() {
 }
 ")
     ce.expect_ok(d6, "⑥ 导出 alias 跨模块可用", "")
+
+    // ⑦ 私有 alias 经**限定名** new（`new m.SecretPubAlias()`，且底层 struct 已 use 进作用域）
+    //    也必须报错 —— alias 分支此前只展开不查 is_exported（2026-11-28 补）
+    var d7 = dirs.join(work, "new_qualified_alias.leno")
+    files.write(d7, @"import ""mdef.leno"" as m
+use m.Public
+main() {
+    var p = new m.SecretPubAlias(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_error(d7, "⑦ 私有 alias 限定名 new 应报错",
+        "没有 **export**", 4)
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
