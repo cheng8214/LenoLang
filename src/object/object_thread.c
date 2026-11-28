@@ -1476,6 +1476,18 @@ static void* channel_slot_take(ObjChannel* ch, int idx) {
     return rec;
 }
 
+// 取走一条后的收尾（必须在持有 channel mutex 时调用）：
+//   缓冲通道 ⇒ 唤醒一个等待空位的发送方；
+//   无缓冲 ⇒ 记录"刚取走的那条序号"并唤醒所有等会合的发送方（它们据此判断自己那条是否已被取）
+static void channel_note_taken(ObjChannel* ch) {
+    if (ch->unbuffered) {
+        ch->last_taken = ch->buffer_serial;
+        platform_cond_broadcast(&ch->not_full);
+    } else {
+        platform_cond_signal(&ch->not_full);
+    }
+}
+
 void channel_free_all(void) {
     ObjChannel* ch = __atomic_exchange_n(&g_channel_all_head, NULL, __ATOMIC_ACQ_REL);
     while (ch) {
@@ -1513,9 +1525,11 @@ ObjChannel* channel_new(int capacity) {
     channel->ref_count = 1;
 
     if (capacity <= 0) {
-        channel->capacity = 1;
+        channel->capacity = 1;      // 内部仍用一个槽位承载会合
+        channel->unbuffered = 1;
     } else {
         channel->capacity = capacity;
+        channel->unbuffered = 0;
     }
 
     channel->buffer = (Value*)calloc(channel->capacity, sizeof(Value));
@@ -1645,6 +1659,29 @@ int channel_send(ObjChannel* channel, Value value) {
         return -1;
     }
 
+    // ★ 无缓冲会合：放入后等接收方取走才返回（同步点真实存在）
+    if (channel->unbuffered) {
+        while (channel->count >= channel->capacity && !channel->closed) {
+            platform_cond_wait(&channel->not_full, &channel->mutex);
+        }
+        if (channel->closed) {
+            platform_mutex_unlock(&channel->mutex);
+            return -1;
+        }
+        unsigned long long my = ++channel->put_serial;
+        channel->buffer_serial = my;
+        channel_slot_put(channel, channel->tail, cloned);
+        gc_write_barrier((Object*)channel, cloned);
+        channel->tail = (channel->tail + 1) % channel->capacity;
+        channel->count++;
+        platform_cond_signal(&channel->not_empty);
+        while (channel->last_taken < my && !channel->closed) {
+            platform_cond_wait(&channel->not_full, &channel->mutex);
+        }
+        platform_mutex_unlock(&channel->mutex);
+        return 0;      // 值已放入通道（即便恰好被 close，接收方仍可取走）
+    }
+
     while (channel->count >= channel->capacity && !channel->closed) {
         platform_cond_wait(&channel->not_full, &channel->mutex);
     }
@@ -1668,9 +1705,12 @@ int channel_send(ObjChannel* channel, Value value) {
 Value channel_receive(ObjChannel* channel) {
     platform_mutex_lock(&channel->mutex);
 
+    // 无缓冲：登记"有接收者在等"，try_send 据此判断能否会合
+    if (channel->unbuffered) channel->recv_waiters++;
     while (channel->count == 0 && !channel->closed) {
         platform_cond_wait(&channel->not_empty, &channel->mutex);
     }
+    if (channel->unbuffered) channel->recv_waiters--;
 
     if (channel->count == 0 && channel->closed) {
         platform_mutex_unlock(&channel->mutex);
@@ -1697,7 +1737,7 @@ Value channel_receive(ObjChannel* channel) {
     channel->head = (channel->head + 1) % channel->capacity;
     channel->count--;
 
-    platform_cond_signal(&channel->not_full);
+    channel_note_taken(channel);
     platform_mutex_unlock(&channel->mutex);
 
     // 槽已清空 ⇒ 减引用（减到 0 会整堆 free，所以放在解锁之后 ✓）
@@ -1730,7 +1770,7 @@ int channel_try_take(ObjChannel* channel, Value* out) {
     channel->head = (channel->head + 1) % channel->capacity;
     channel->count--;
 
-    platform_cond_signal(&channel->not_full);
+    channel_note_taken(channel);
     platform_mutex_unlock(&channel->mutex);
 
     gc_dead_heap_unref(owner);       // 同上：解锁后再减 ✓
@@ -1751,6 +1791,45 @@ int channel_send_for(ObjChannel* channel, Value value, int timeout_ms) {
     if (channel->closed) {
         platform_mutex_unlock(&channel->mutex);
         return -1;
+    }
+
+    // ★ 无缓冲会合（带超时）：阶段1 等空位（超时⇒-2，未放入任何东西）；
+    //   阶段2 等接收方取走（超时也不回滚——值已在通道里，之后必被取走 ⇒ 返回成功）
+    if (channel->unbuffered) {
+        if (timeout_ms < 0) {
+            while (channel->count >= channel->capacity && !channel->closed) {
+                platform_cond_wait(&channel->not_full, &channel->mutex);
+            }
+        } else {
+            while (channel->count >= channel->capacity && !channel->closed) {
+                if (platform_cond_timedwait(&channel->not_full, &channel->mutex, timeout_ms) != 0) {
+                    platform_mutex_unlock(&channel->mutex);
+                    return -2;
+                }
+            }
+        }
+        if (channel->closed) {
+            platform_mutex_unlock(&channel->mutex);
+            return -1;
+        }
+        unsigned long long my = ++channel->put_serial;
+        channel->buffer_serial = my;
+        channel_slot_put(channel, channel->tail, cloned);
+        gc_write_barrier((Object*)channel, cloned);
+        channel->tail = (channel->tail + 1) % channel->capacity;
+        channel->count++;
+        platform_cond_signal(&channel->not_empty);
+        if (timeout_ms < 0) {
+            while (channel->last_taken < my && !channel->closed) {
+                platform_cond_wait(&channel->not_full, &channel->mutex);
+            }
+        } else {
+            while (channel->last_taken < my && !channel->closed) {
+                if (platform_cond_timedwait(&channel->not_full, &channel->mutex, timeout_ms) != 0) break;
+            }
+        }
+        platform_mutex_unlock(&channel->mutex);
+        return 0;
     }
 
     if (timeout_ms < 0) {
@@ -1792,6 +1871,13 @@ int channel_try_send(ObjChannel* channel, Value value) {
         return -1;
     }
 
+    // ★ 无缓冲：没有接收者在等就**不缓冲**（Go 的 try_send 语义）
+    if (channel->unbuffered && channel->recv_waiters <= 0) {
+        platform_mutex_unlock(&channel->mutex);
+        return -1;
+    }
+
+    if (channel->unbuffered) channel->buffer_serial = ++channel->put_serial;
     channel_slot_put(channel, channel->tail, cloned);   // 连同 owner 一起登记 ✓
     gc_write_barrier((Object*)channel, cloned);
     channel->tail = (channel->tail + 1) % channel->capacity;
@@ -1836,7 +1922,7 @@ Value channel_try_receive(ObjChannel* channel) {
     channel->head = (channel->head + 1) % channel->capacity;
     channel->count--;
 
-    platform_cond_signal(&channel->not_full);
+    channel_note_taken(channel);
     platform_mutex_unlock(&channel->mutex);
 
     // 槽已清空 ⇒ 减引用（减到 0 会整堆 free，所以放在解锁之后 ✓）

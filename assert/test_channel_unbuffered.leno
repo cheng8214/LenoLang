@@ -1,0 +1,64 @@
+// test_channel_unbuffered.leno —— `threads.channel(0)` 必须是**真无缓冲**（会合）
+//
+// 修复前：channel_new 把 capacity<=0 静默改成 1 ⇒ 文档说的「0 = 无缓冲」其实是 1 格缓冲：
+//   · 发送方提前一格返回（同步点丢失）
+//   · 没有接收者时 try_send 也返回 true
+// 这三条都是**不报错**的静默偏差，故用本用例钉死。
+import threads
+
+var DONE = threads.channel(1)
+
+// 在无缓冲通道上发送，发出（= 被接收方取走）之后再报到
+func sendThenMark(Channel ch, any v) {
+    ch.send(v)
+    DONE.send("sent")
+}
+
+// 顺序发送 n 条
+func sendSeq(Channel ch, int n) {
+    for 0 : n - 1 to i { ch.send(i) }
+}
+
+func recvOne(Channel ch, Channel out) {
+    out.send(ch.receive())
+}
+
+main() {
+    // ① try_send：没有接收者时不能缓冲（必须 false）
+    var idle = threads.channel(0)
+    assert_eq(idle.try_send("x"), false,
+              "① 无缓冲通道无接收者时 try_send 必须 false（不能静默缓冲一格）")
+    assert_eq(idle.len(), 0, "① try_send 失败后通道长度仍为 0")
+
+    // ② send 必须等 receive 之后才返回（真会合）
+    var ch = threads.channel(0)
+    var t = threads.start(sendThenMark, ch, "payload")
+    threads.sleep(100)
+    assert_eq(DONE.try_receive(), null,
+              "② 接收前 send 不应返回（DONE 应为空）")
+    assert_eq(_str(ch.receive()), "payload", "② receive 应取到 payload")
+    assert_eq(_str(DONE.receive()), "sent", "② receive 之后 send 才返回")
+    t.join()
+
+    // ③ try_send：有接收者阻塞等待时成功，且值送达
+    var ch2 = threads.channel(0)
+    var out = threads.channel(1)
+    var tr = threads.start(recvOne, ch2, out)
+    threads.sleep(80)                       // 让接收者进入 receive 阻塞
+    assert_eq(ch2.try_send("y"), true,
+              "③ 有接收者等待时 try_send 应 true")
+    assert_eq(_str(out.receive()), "y", "③ 接收者应拿到 try_send 送出的值")
+    tr.join()
+
+    // ④ 连续多条：序号/顺序/计数都对（验证 last_taken 的持续推进）
+    var ch3 = threads.channel(0)
+    var p = threads.start(sendSeq, ch3, 50)
+    int ok = 1
+    for 0 : 49 to i {
+        if _int(ch3.receive()) != i { ok = 0 }
+    }
+    p.join()
+    assert_eq(ok, 1, "④ 无缓冲通道连续 50 条顺序与值都正确")
+
+    print("test_channel_unbuffered passed")
+}

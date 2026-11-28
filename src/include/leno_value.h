@@ -1100,6 +1100,18 @@ typedef struct ObjChannel {
     int tail;
     int count;
     int closed;
+    // ★ 2026-11-28：无缓冲（capacity 0）会合语义。
+    //   此前 capacity<=0 被静默改成 1 ⇒ 文档说的「0 = 无缓冲」其实是 1 格缓冲：
+    //   try_send 在没有接收者时也返回 true、发送方提前一格返回（同步点丢失）。
+    //   现在 capacity 仍是 1（复用 buffer 机制），但 unbuffered=1 时：
+    //     · send 在放入后**等待接收方取走**（last_taken 前进）才返回；
+    //     · try_send 仅在有接收者阻塞等待时成功；
+    //     · receive 取走后推进 last_taken 并唤醒发送方。
+    int unbuffered;
+    unsigned long long put_serial;     // 最近一次放入的序号（放入时自增）
+    unsigned long long last_taken;     // 最近一次被取走那条的序号
+    unsigned long long buffer_serial;  // 当前槽里那条的序号（count>0 时有效）
+    int recv_waiters;                  // 正在 receive 阻塞等待的接收者数（try_send 判据）
     PlatformMutex mutex;
     PlatformCondVar not_empty;
     PlatformCondVar not_full;
