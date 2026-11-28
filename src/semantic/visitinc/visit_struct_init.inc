@@ -377,14 +377,23 @@
                                     if (payload_idx >= 0) {
                                         char idx_buf[16];
                                         snprintf(idx_buf, sizeof(idx_buf), "%d", payload_idx + 1);
+                                        // 载荷槽在**跨模块**导入时被标记 nullable（见 semantic_import_payload_enum
+                                        // 的 F2·L3 说明），那是内部默认值需要；别把 `string?` 泄漏给用户 ——
+                                        // 成员声明的参数类型本来是非空的（与本地构造口径一致）。
+                                        TypeInfo* disp_type = check_type;
+                                        if (check_type && check_type->nullable) {
+                                            disp_type = type_copy(check_type);
+                                            if (disp_type) disp_type->nullable = 0;
+                                        }
                                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "%s",
                                             format_type_error_text(
                                                 "带载荷 enum '%s3' 的成员 '%s4' 第 %s5 个参数类型不匹配: "
                                                 "期望 '%s1'，实际 '%s2'",
-                                                check_type, actual_type,
+                                                disp_type, actual_type,
                                                 ast->u.struct_init.struct_name,
                                                 ast->u.struct_init.enum_payload_member,
                                                 idx_buf));
+                                        if (disp_type && disp_type != check_type) type_free(disp_type);
                                     } else {
                                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "%s",
                                             format_type_error_text("字段 '%s3' 类型不匹配: 期望 '%s1'，实际 '%s2'",

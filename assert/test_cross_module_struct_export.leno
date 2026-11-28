@@ -308,6 +308,15 @@ main() {
 ")
     ce.expect_ok(d21, "㉑ 跨模块函数返回载荷 enum 后可匹配", "3")
 
+    // ㉒ 裸限定名漏括号 `m.PubMsg.yes`（不构造）不能当值用 —— 此前编译通过、运行期才崩
+    var d22 = dirs.join(work, "bare_qualified_payload.leno")
+    files.write(d22, @"import ""mdef.leno"" as m
+main() {
+    var c = m.PubMsg.yes
+}
+")
+    ce.expect_error(d22, "㉒ 裸限定名载荷成员不能当值用", "不能单独当值用", 3)
+
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
 }

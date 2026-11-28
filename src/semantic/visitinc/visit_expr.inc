@@ -2359,7 +2359,45 @@
             break;
         }
 
-            case AST_INDEX:
+            case AST_INDEX: {
+            // ★ 2026-11-28：裸限定名 `m.Msg.text`（载荷 enum 成员**漏写括号**）不能当值用。
+            //   形状：INDEX(obj=MODULE_ACCESS(m, Msg), "text")。本地 `Msg.text` 已有同口径拦截至
+            //   visit_module.inc 的 MODULE_ACCESS 分支；限定名走的是 INDEX，此前漏网 ⇒ 编译通过、
+            //   运行期才崩（实测）。这里补上，给出与本地一致的指引。
+            if (ast->u.index.obj && ast->u.index.obj->kind == AST_MODULE_ACCESS &&
+                ast->u.index.index && ast->u.index.index->kind == AST_STRING) {
+                Ast* _ma = ast->u.index.obj;
+                const char* _alias = _ma->u.module_access.module_name;
+                const char* _ename = _ma->u.module_access.member_name;
+                const char* _mn = ast->u.index.index->u.string.value;
+                ImportedModuleInfo* _mi = find_imported_module(s, _alias);
+                if (_mi && _mi->sym_table && _ename && _mn) {
+                    ModuleEnumSymbol* _es = module_symbol_table_find_enum(_mi->sym_table, _ename);
+                    // 只处理**已导出**的带载荷 enum：非导出的交给后续访问报「没有 export」
+                    if (_es && _es->is_exported && module_symbol_table_enum_is_payload(_es)) {
+                        int _k = -1;
+                        for (int _i = 0; _i < _es->member_count; _i++) {
+                            if (_es->member_names[_i] && strcmp(_es->member_names[_i], _mn) == 0) {
+                                _k = _i;
+                                break;
+                            }
+                        }
+                        if (_k >= 0) {
+                            int _np = _es->member_param_counts ? _es->member_param_counts[_k] : 0;
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                "带载荷 enum '%s' 的成员 '%s' 需要 %d 个参数 —— 不能单独当值用："
+                                "构造请写 `%s.%s.%s(实参…)`；匹配请写 `case %s.%s.%s(绑定变量…)`",
+                                _ename, _mn, _np, _alias, _ename, _mn, _alias, _ename, _mn);
+                        } else {
+                            error_add_at_fmt(ERR_UNDEFINED_VAR, ast->line, ast->column,
+                                "带载荷 enum '%s' 里没有成员 '%s'", _ename, _mn);
+                        }
+                        if (ast->cached_type) type_free(ast->cached_type);
+                        ast->cached_type = type_new(TYPE_POISON);
+                        break;
+                    }
+                }
+            }
             visit(s, ast->u.index.obj);
             visit(s, ast->u.index.index);
 
@@ -2790,6 +2828,7 @@
                 if (inferred) type_free(inferred);
             }
             break;
+            }
             
         case AST_SLICE:
             visit(s, ast->u.slice.obj);
