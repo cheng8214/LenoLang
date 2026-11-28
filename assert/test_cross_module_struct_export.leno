@@ -263,6 +263,33 @@ main() {
 ")
     ce.expect_ok(d18, "⑱ 导出载荷 enum 经 use 可用", "")
 
+    // ⑲ **模块限定名**形态：`m.PubMsg.yes(…)` 构造 + `case m.PubMsg.yes(n)` 匹配
+    //    （此前只认 2 级 `Enum.member(…)`，3 级 `m.Enum.member(…)` 漏网 ⇒
+    //     「不能在 any 类型上调用方法」+ 绑定变量未定义，2026-11-28 补）
+    var d19 = dirs.join(work, "qualified_payload.leno")
+    files.write(d19, @"import ""mdef.leno"" as m
+func pick(m.PubMsg c): int {
+    switch c {
+        case m.PubMsg.yes(n) { return n }
+        case m.PubMsg.no() { return -1 }
+    }
+    return 0
+}
+main() { print(_str(pick(m.PubMsg.yes(7)))) }
+")
+    ce.expect_ok(d19, "⑲ 导出载荷 enum 可用限定名构造+匹配", "7")
+
+    // ⑳ 非导出带载荷 enum 的限定名访问同样要拦（与 use 同口径）
+    var d20 = dirs.join(work, "qualified_secret_payload.leno")
+    files.write(d20, @"import ""mdef.leno"" as m
+main() {
+    var x = m.SecretMsg.go(1)
+    print(_str(x.tag))
+}
+")
+    ce.expect_error(d20, "⑳ 非导出载荷 enum 限定名访问应报错",
+        "没有 export", 3)
+
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
 }

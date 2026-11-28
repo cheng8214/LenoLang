@@ -38,6 +38,10 @@ typedef struct {
     TypeInfo*** param_types;
 } SemPayloadEnum;
 
+// 前置声明：限定名（`m.Msg.text(…)`）命中后要惰性导入同名 struct（实现见文件末尾）
+static int semantic_import_payload_enum(Semantic* s, const char* name,
+                                        const ModuleEnumSymbol* es, int line, int column);
+
 // 第 mi 个成员的载荷基址（= 前面所有成员的参数个数之和）—— **唯一实现**
 //   `enum Msg { progress(int,int)  finished(string) }`
 //     progress ⇒ 0（p0/p1）、finished ⇒ 2（p2）
@@ -93,6 +97,23 @@ static int sem_payload_view_by_name(Semantic* s, const char* type_name, SemPaylo
     return sem_payload_view_from_symbol(ts, out);
 }
 
+// 从 `import … as alias` 的**限定名**取视图（`m.Msg.text(…)` / `case m.Msg.text(s)` 里的 `m.Msg`）。
+//   命中（alias 对应的模块里确实有**带载荷 enum** `ename`）后**惰性导入**同名 struct ——
+//   与 `use m.Msg` 走同一个实现（幂等），这样改写出来的 `new Msg(…)` / `c.tag` 才有符号可查。
+//   返回 1 = 命中；0 = 不是（或导入失败，错误已报）⇒ 交给原路径。
+static int sem_payload_view_qualified(Semantic* s, const char* alias, const char* ename,
+                                      int line, int column, SemPayloadEnum* out) {
+    if (!s || !alias || !ename) return 0;
+    ImportedModuleInfo* mi = find_imported_module(s, alias);
+    if (!mi || !mi->sym_table) return 0;
+    ModuleEnumSymbol* es = module_symbol_table_find_enum(mi->sym_table, ename);
+    if (!es || !module_symbol_table_enum_is_payload(es)) return 0;
+    // 非导出：这里不报错（同一句已由 use / 类型名两条既有路径给出），直接交给原路径
+    if (!es->is_exported) return 0;
+    if (!semantic_import_payload_enum(s, ename, es, line, column)) return 0;
+    return sem_payload_view_by_name(s, ename, out);
+}
+
 // `Enum.成员(…)` 的**统一识别**（AST_CALL 与 AST_MODULE_CALL 两种形状都认）
 //   命中 ⇒ 1，view 填好、实参列表写到 out_args
 static int sem_payload_view_of_pattern(Semantic* s, Ast* v, SemPayloadEnum* out,
@@ -100,13 +121,26 @@ static int sem_payload_view_of_pattern(Semantic* s, Ast* v, SemPayloadEnum* out,
     if (!s || !v) return 0;
     const char* ename = NULL;
     const char* mname = NULL;
+    const char* alias = NULL;      // 非 NULL ⇒ 限定名形态 `alias.ename.mname(…)`
     AstList* args = NULL;
     if (v->kind == AST_CALL) {
         Ast* callee = v->u.call.callee;
-        if (!callee || callee->kind != AST_MODULE_ACCESS) return 0;
+        if (!callee) return 0;
         if (v->u.call.generic_type_args || v->u.call.generic_type_names) return 0;
-        ename = callee->u.module_access.module_name;
-        mname = callee->u.module_access.member_name;
+        if (callee->kind == AST_MODULE_ACCESS) {
+            // `Msg.text(…)`（本地 / `use` 导入）
+            ename = callee->u.module_access.module_name;
+            mname = callee->u.module_access.member_name;
+        } else if (callee->kind == AST_INDEX &&
+                   callee->u.index.obj && callee->u.index.obj->kind == AST_MODULE_ACCESS &&
+                   callee->u.index.index && callee->u.index.index->kind == AST_STRING) {
+            // `m.Msg.text(…)`（模块限定）：callee = INDEX(obj=MODULE_ACCESS(m, Msg), "text")
+            alias = callee->u.index.obj->u.module_access.module_name;
+            ename = callee->u.index.obj->u.module_access.member_name;
+            mname = callee->u.index.index->u.string.value;
+        } else {
+            return 0;
+        }
         args = &v->u.call.args;
     } else if (v->kind == AST_MODULE_CALL) {
         if (v->u.module_call.generic_type_args || v->u.module_call.generic_type_names) return 0;
@@ -117,9 +151,13 @@ static int sem_payload_view_of_pattern(Semantic* s, Ast* v, SemPayloadEnum* out,
         return 0;
     }
     if (!ename || !mname) return 0;
-    Symbol* esym = scope_resolve(s->current, ename);
-    if (!esym) return 0;
-    if (!sem_payload_view_from_symbol(esym, out)) return 0;
+    if (alias) {
+        if (!sem_payload_view_qualified(s, alias, ename, v->line, v->column, out)) return 0;
+    } else {
+        Symbol* esym = scope_resolve(s->current, ename);
+        if (!esym) return 0;
+        if (!sem_payload_view_from_symbol(esym, out)) return 0;
+    }
     if (sem_payload_member_index(out, mname) < 0) return 0;   // 名字不对 ⇒ 交给原路径报错
     if (out_args) *out_args = args;
     return 1;
@@ -418,16 +456,33 @@ static void sem_payload_emit_struct_init(Semantic* s, Ast* ast, const SemPayload
 static int sem_enum_payload_rewrite_call(Semantic* s, Ast* ast) {
     if (!s || !ast || ast->kind != AST_CALL) return 0;
     Ast* callee = ast->u.call.callee;
-    if (!callee || callee->kind != AST_MODULE_ACCESS) return 0;
-    const char* ename = callee->u.module_access.module_name;
-    const char* mname = callee->u.module_access.member_name;
-    if (!ename || !mname) return 0;
+    if (!callee) return 0;
 
-    Symbol* esym = scope_resolve(s->current, ename);
-    if (!esym) return 0;
     SemPayloadEnum v;
     memset(&v, 0, sizeof(v));
-    if (!sem_payload_view_from_symbol(esym, &v)) return 0;
+    const char* mname = NULL;
+
+    if (callee->kind == AST_MODULE_ACCESS) {
+        // `Msg.text(…)`（本地 / `use` 导入）
+        const char* ename = callee->u.module_access.module_name;
+        mname = callee->u.module_access.member_name;
+        if (!ename || !mname) return 0;
+        Symbol* esym = scope_resolve(s->current, ename);
+        if (!esym) return 0;
+        if (!sem_payload_view_from_symbol(esym, &v)) return 0;
+    } else if (callee->kind == AST_INDEX &&
+               callee->u.index.obj && callee->u.index.obj->kind == AST_MODULE_ACCESS &&
+               callee->u.index.index && callee->u.index.index->kind == AST_STRING) {
+        // `m.Msg.text(…)`（模块限定名）：callee = INDEX(obj=MODULE_ACCESS(m, Msg), "text")
+        Ast* ma = callee->u.index.obj;
+        mname = callee->u.index.index->u.string.value;
+        if (!mname) return 0;
+        if (!sem_payload_view_qualified(s, ma->u.module_access.module_name,
+                                        ma->u.module_access.member_name,
+                                        ast->line, ast->column, &v)) return 0;
+    } else {
+        return 0;
+    }
 
     // ★ 2026-11-10：显式类型实参（`Res[int].ok(…)`）现在**支持**了 —— parser 把
     //   `Res[int]` 解析成 call 的 generic_type_args（见 parser_expr.c 的 parse_index）。
@@ -535,6 +590,23 @@ static int sem_enum_payload_rewrite_module_call(Semantic* s, Ast* ast) {
 //   同时给"带载荷 enum 的 switch"补穷尽性警告（老 enum 那条只认 TYPE_ENUM，
 //   降级后主题是 int ⇒ 不会触发，见 visit_control.inc 末尾那段）。
 // ============================================================================
+// 从已识别的 case 模式取成员名（三种形状：MODULE_CALL / CALL(MODULE_ACCESS) /
+//   CALL(INDEX(MODULE_ACCESS))）。只在 sem_payload_view_of_pattern 命中后调用。
+static const char* sem_payload_pattern_member(const Ast* pat) {
+    if (!pat) return NULL;
+    if (pat->kind == AST_MODULE_CALL) return pat->u.module_call.method_name;
+    if (pat->kind == AST_CALL) {
+        const Ast* callee = pat->u.call.callee;
+        if (!callee) return NULL;
+        if (callee->kind == AST_MODULE_ACCESS) return callee->u.module_access.member_name;
+        if (callee->kind == AST_INDEX && callee->u.index.index &&
+            callee->u.index.index->kind == AST_STRING) {
+            return callee->u.index.index->u.string.value;
+        }
+    }
+    return NULL;
+}
+
 //   返回 1 = **已报根因错**（主题不是该 enum 的变量 / case 模式来自别的 enum）——
 //   调用方应跳过整个 switch 的后续访问：不跳的话 `case Msg.成员(绑定)` 会被当构造
 //   再求值一次、绑定变量报"未定义"、还会冒出"载荷参数类型不匹配: 实际 unknown"
@@ -623,9 +695,7 @@ static int sem_enum_payload_desugar_switch(Semantic* s, Ast* sw) {
             return 1;
         }
 
-        const char* mname = (pat->kind == AST_CALL)
-                                ? pat->u.call.callee->u.module_access.member_name
-                                : pat->u.module_call.method_name;
+        const char* mname = sem_payload_pattern_member(pat);
         int mi = sem_payload_member_index(&v, mname);
         int want = (mi >= 0) ? v.counts[mi] : 0;
         int got = pargs ? pargs->count : 0;
