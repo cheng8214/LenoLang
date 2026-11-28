@@ -777,6 +777,15 @@ int semantic_import_use_symbol(Semantic* s, const char* module_name, const char*
             if (module_info->sym_table) {
                 ModuleEnumSymbol* enum_sym = module_symbol_table_find_enum(module_info->sym_table, symbol_name);
                 if (enum_sym) {
+                    // ★ 2026-11-28（压测续）：非导出 enum 同样不能跨模块 `use` / 当类型名引用。
+                    //   否则 `use m.Secret` 之后就能用私有枚举，绕过模块封装（struct/alias 已拦，enum 此前漏）。
+                    if (!enum_sym->is_exported) {
+                        error_add_at_fmt(ERR_SEMANTIC, line, column,
+                                         "模块 '%s' 里有 enum '%s'，但它**没有 export** —— Leno 模块默认文件私有，"
+                                         "跨模块不能导入；请在模块里写成 `export enum %s`",
+                                         module_name, symbol_name, symbol_name);
+                        return 0;
+                    }
                     Symbol* sym = scope_define(s->current, symbol_name, SYM_TYPE);
                     if (sym) {
                         sym->type = type_new(TYPE_ENUM);

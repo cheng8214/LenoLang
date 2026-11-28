@@ -1130,7 +1130,7 @@ static void ast_transmit_type_deps(ModuleSymbolTable* table, ModuleSymbolTable* 
         //   `use p.Msg` 只拿到"纯 int 枚举"，`Msg.progress(...)` 会落到"int 没有方法"）
         module_symbol_table_add_enum(table, nm, es->member_count, es->member_names,
                                      es->member_values, es->member_param_counts,
-                                     es->member_param_types);
+                                     es->member_param_types, es->is_exported);
         return;
     }
     ModuleAliasSymbol* as = module_symbol_table_find_alias(dep, nm);
@@ -1211,7 +1211,7 @@ static void ast_fill_one_use(ModuleSymbolTable* table, Ast* us) {
             // ★ 2026-11-10（P4 enum 载荷）：载荷信息一起转导出
             module_symbol_table_add_enum(table, sname, es->member_count, es->member_names,
                                          es->member_values, es->member_param_counts,
-                                         es->member_param_types);
+                                         es->member_param_types, es->is_exported);
         }
         return;
     }
@@ -2125,7 +2125,7 @@ static void ast_fill_one_cstruct(ModuleSymbolTable* table, Ast* cd, int is_expor
 // ---- enum 类接管 ----
 //   member_names / member_values 与 member_count 是同一节点的**同源平行数组** ⇒ 整组换 ✓
 //   （与 func 的 param 组同一条规律：要么整组换，要么别动 ✓）
-static void ast_fill_one_enum(ModuleSymbolTable* table, Ast* ed) {
+static void ast_fill_one_enum(ModuleSymbolTable* table, Ast* ed, int is_exported) {
     if (!ed || !ed->u.enum_def.name) return;
     ModuleEnumSymbol* sym = module_symbol_table_find_enum(table, ed->u.enum_def.name);
     int mc = ed->u.enum_def.member_count;
@@ -2150,7 +2150,7 @@ static void ast_fill_one_enum(ModuleSymbolTable* table, Ast* ed) {
         //   跨模块构造/匹配全靠这两组（见 ModuleEnumSymbol 的说明）。
         module_symbol_table_add_enum(table, ed->u.enum_def.name, mc, mn, mv,
                                      ed->u.enum_def.member_param_counts,
-                                     ed->u.enum_def.member_param_types);
+                                     ed->u.enum_def.member_param_types, is_exported);
         for (int i = 0; i < mc; i++) free(mn[i]);
         free(mn);
         free(mv);
@@ -2165,6 +2165,7 @@ static void ast_fill_one_enum(ModuleSymbolTable* table, Ast* ed) {
     sym->member_count = mc;
     sym->member_names = mn;
     sym->member_values = mv;
+    sym->is_exported = is_exported;   // ★ 2026-11-28：多轮填充时同样刷新可见性
     // 载荷信息同样整组换（类型是深拷贝，旧的一组要先释放）
     if (sym->member_param_counts) {
         for (int i = 0; i < mc; i++) {
@@ -2336,7 +2337,7 @@ static void ast_symbol_fill_provider(ModuleSymbolTable* table, const char* src) 
             if (d->kind == AST_FUNC_DEF) ast_fill_one_func(table, d);
             else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
-            else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
+            else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_EXTEND_DEF) ast_fill_one_extend(table, d);   // 跨模块 extend（2026-11-02）
             else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
@@ -2381,7 +2382,7 @@ void module_ast_symbols_fill_from_ast(void* table_v, void* ast_root) {
         if (d->kind == AST_FUNC_DEF) ast_fill_one_func(table, d);
         else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
-        else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
+        else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_FACE_DEF) ast_fill_one_face_meta(table, d);
         else if (d->kind == AST_CLIB_DEF) ast_fill_one_clib(table, d);

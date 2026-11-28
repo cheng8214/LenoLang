@@ -1287,23 +1287,52 @@
                 //      成员在语义期被折成纯数字 ⇒ m 被推成 int，此时靠符号上的 enum_origin 兜底。
                 //      实测这条路此前**零警告**（`switch m` 少 case 也不提示），而它恰恰是最常见的写法 ✗
                 Symbol* esym = NULL;
+                ModuleEnumSymbol* mesym = NULL;   // ★ import-as 形态：跨界枚举没有本地 Symbol
+                const char* want_name = NULL;      // 主题指向的枚举名（两条路都先记下来）
                 if (sw_expr_type && sw_expr_type->kind == TYPE_ENUM && sw_expr_type->struct_name) {
-                    esym = scope_resolve(s->current, sw_expr_type->struct_name);
+                    want_name = sw_expr_type->struct_name;
                 } else if (ast->u.switch_.expr && ast->u.switch_.expr->kind == AST_VAR &&
                            ast->u.switch_.expr->u.var.name) {
                     Symbol* vs = scope_resolve(s->current, ast->u.switch_.expr->u.var.name);
-                    if (vs && vs->enum_origin) {
-                        esym = scope_resolve(s->current, vs->enum_origin);
+                    if (vs && vs->enum_origin) want_name = vs->enum_origin;
+                }
+                if (want_name) esym = scope_resolve(s->current, want_name);
+                // ⚠ 兜底路径（`var m = Mode.on`）下 `sw_expr_type->struct_name` 是 NULL，
+                //   下面两处要用枚举名（case 值比对 / 警告文案）⇒ 统一取一个非空的名字。
+                //   ★ 注意：跨模块时 esym 为 NULL，但 want_name 仍非空 ⇒ 不能只回退到 esym->name
+                const char* ename = want_name ? want_name : (esym ? esym->name : NULL);
+                // ★ 2026-11-28（压测续）：`import as m`、不经 `use` 的形态
+                //   （`func go(m.Status c)` / `var c = m.Status.OK`）里枚举**不在本地作用域**
+                //   ⇒ scope_resolve 失败、esym 为 NULL ⇒ 整条穷尽性检查被跳过（实测零警告）✗
+                //   与上面外来 case 的检查同口径：到已导入模块的符号表里按名找枚举。
+                //   只有唯一命中时才采信（多个同名枚举 ⇒ 宁漏勿误报）。
+                if (!esym && ename) {
+                    for (int mi = 0; mi < s->imported_module_count; mi++) {
+                        ImportedModuleInfo* im = &s->imported_modules[mi];
+                        if (!im->sym_table) continue;
+                        ModuleEnumSymbol* me = module_symbol_table_find_enum(im->sym_table, ename);
+                        if (me) {
+                            if (mesym) { mesym = NULL; break; }   // 多个同名枚举 ⇒ 放弃
+                            mesym = me;
+                        }
                     }
                 }
-                // ⚠ 兜底路径（`var m = Mode.on`）下 `sw_expr_type->struct_name` 是 NULL，
-                //   下面两处要用枚举名（case 值比对 / 警告文案）⇒ 统一取一个非空的名字
-                const char* ename = (sw_expr_type && sw_expr_type->struct_name)
-                                        ? sw_expr_type->struct_name
-                                        : (esym ? esym->name : NULL);
-                if (esym && ename && esym->enum_value_count > 0 &&
-                    esym->enum_value_names && esym->enum_values) {
-                    int* covered = (int*)calloc((size_t)esym->enum_value_count, sizeof(int));
+                // 统一成成员表视图：本地 Symbol 与跨模块 ModuleEnumSymbol 两条路都填到这里
+                char** mnames = NULL;
+                int64_t* mvals = NULL;
+                int mcount = 0;
+                if (esym && esym->enum_value_count > 0 && esym->enum_value_names && esym->enum_values) {
+                    mnames = esym->enum_value_names;
+                    mvals = esym->enum_values;
+                    mcount = esym->enum_value_count;
+                } else if (mesym && mesym->member_count > 0 && mesym->member_names && mesym->member_values) {
+                    mnames = mesym->member_names;
+                    mvals = mesym->member_values;
+                    mcount = mesym->member_count;
+                    if (!ename) ename = mesym->name;
+                }
+                if (ename && mcount > 0) {
+                    int* covered = (int*)calloc((size_t)mcount, sizeof(int));
                     int unknown = 0;
                     int any_case = 0;
                     for (int i = 0; covered && i < ast->u.switch_.case_count && !unknown; i++) {
@@ -1313,27 +1342,47 @@
                             Ast* v = vl->items[vi];
                             long long got = 0;
                             int have = 0;
+                            // 枚举成员名（case 值）：三种 AST 形状都要认
+                            //   ① `Mode.On`（本地/use 枚举）—— 通常已被折成 AST_NUM；
+                            //      仍保持 AST_FIELD_ACCESS(obj=AST_VAR "Mode") 时也认
+                            //   ② `m.Status.OK`（import as）—— AST_FIELD_ACCESS(obj=module_access)
+                            //   ③ 索引形态 AST_INDEX(obj=module_access, "OK")
                             if (v->kind == AST_NUM && !v->u.num.is_bigint && !v->u.num.is_float) {
                                 got = (long long)v->u.num.value;
                                 have = 1;
-                            } else if (v->kind == AST_FIELD_ACCESS && v->u.field_access.obj
-                                       && v->u.field_access.obj->kind == AST_VAR
-                                       && v->u.field_access.obj->u.var.name
-                                       && v->u.field_access.field_name
-                                       && strcmp(v->u.field_access.obj->u.var.name, ename) == 0) {
-                                for (int mi = 0; mi < esym->enum_value_count; mi++) {
-                                    if (strcmp(esym->enum_value_names[mi],
-                                               v->u.field_access.field_name) == 0) {
-                                        got = (long long)esym->enum_values[mi];
-                                        have = 1;
-                                        break;
+                            } else {
+                                const char* field = NULL;
+                                const char* owner = NULL;
+                                if (v->kind == AST_FIELD_ACCESS && v->u.field_access.obj &&
+                                    v->u.field_access.field_name) {
+                                    Ast* ob = v->u.field_access.obj;
+                                    field = v->u.field_access.field_name;
+                                    if (ob->kind == AST_VAR && ob->u.var.name) {
+                                        owner = ob->u.var.name;
+                                    } else if (ob->kind == AST_MODULE_ACCESS && ob->u.module_access.member_name) {
+                                        owner = ob->u.module_access.member_name;
+                                    }
+                                } else if (v->kind == AST_INDEX && v->u.index.obj &&
+                                           v->u.index.obj->kind == AST_MODULE_ACCESS &&
+                                           v->u.index.index && v->u.index.index->kind == AST_STRING &&
+                                           v->u.index.obj->u.module_access.member_name) {
+                                    field = v->u.index.index->u.string.value;
+                                    owner = v->u.index.obj->u.module_access.member_name;
+                                }
+                                if (field && owner && strcmp(owner, ename) == 0) {
+                                    for (int mi = 0; mi < mcount; mi++) {
+                                        if (strcmp(mnames[mi], field) == 0) {
+                                            got = (long long)mvals[mi];
+                                            have = 1;
+                                            break;
+                                        }
                                     }
                                 }
                             }
                             if (!have) { unknown = 1; break; }
                             any_case = 1;
-                            for (int mi = 0; mi < esym->enum_value_count; mi++) {
-                                if (esym->enum_values[mi] == got) covered[mi] = 1;
+                            for (int mi = 0; mi < mcount; mi++) {
+                                if (mvals[mi] == got) covered[mi] = 1;
                             }
                         }
                     }
@@ -1341,14 +1390,14 @@
                         char missing[192];
                         missing[0] = '\0';
                         int missing_n = 0;
-                        for (int mi = 0; mi < esym->enum_value_count; mi++) {
+                        for (int mi = 0; mi < mcount; mi++) {
                             if (covered[mi]) continue;
                             missing_n++;
                             if (missing_n <= 6) {
                                 if (missing[0]) {
                                     strncat(missing, "、", sizeof(missing) - strlen(missing) - 1);
                                 }
-                                strncat(missing, esym->enum_value_names[mi],
+                                strncat(missing, mnames[mi],
                                         sizeof(missing) - strlen(missing) - 1);
                             }
                         }

@@ -20,6 +20,10 @@ main() {
 struct Secret {
     int k = 0
 }
+enum SecretEnum {
+    A = 0
+    B = 1
+}
 export enum Color {
     RED = 0
     BLUE = 1
@@ -111,6 +115,70 @@ main() {
 ")
     ce.expect_error(d7, "⑦ 私有 alias 限定名 new 应报错",
         "没有 **export**", 4)
+
+    // ⑧ 非导出 enum 的成员不能跨模块访问（`m.SecretEnum.A`；enum 此前完全没校验，2026-11-28 补）
+    var d8 = dirs.join(work, "enum_member.leno")
+    files.write(d8, @"import ""mdef.leno"" as m
+main() {
+    var s = m.SecretEnum.A
+    print(_str(s))
+}
+")
+    ce.expect_error(d8, "⑧ 非导出 enum 成员跨模块访问应报错",
+        "没有 export", 3)
+
+    // ⑨ 非导出 enum 不能当类型名（`m.SecretEnum` 做参数类型）
+    var d9 = dirs.join(work, "enum_type.leno")
+    files.write(d9, @"import ""mdef.leno"" as m
+func take(m.SecretEnum e) {
+    print(_str(e))
+}
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d9, "⑨ 非导出 enum 做参数类型应报错",
+        "没有 export", 2)
+
+    // ⑩ 非导出 enum 不能经 `use` 导入
+    var d10 = dirs.join(work, "enum_use.leno")
+    files.write(d10, @"import ""mdef.leno"" as m
+use m.SecretEnum
+main() {
+    var s = SecretEnum.A
+    print(_str(s))
+}
+")
+    ce.expect_error(d10, "⑩ 非导出 enum 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑪ 导出 enum 正常可用（不能误伤）
+    var d11 = dirs.join(work, "enum_public.leno")
+    files.write(d11, @"import ""mdef.leno"" as m
+main() {
+    var c = m.Color.BLUE
+    print(_str(c))
+}
+")
+    ce.expect_ok(d11, "⑪ 导出 enum 跨模块可用", "1")
+
+    // ⑫ import as 形态的 switch 穷尽性：`m.Color` 漏 BLUE 且无 default ⇒ 应警告
+    //    （此前 EnumName 不在本地作用域、case 值 `m.Color.RED` 又是 module_access 形态，
+    //     整条检查被跳过，零警告，2026-11-28 补）
+    var d12 = dirs.join(work, "enum_exhaustive.leno")
+    files.write(d12, @"import ""mdef.leno"" as m
+func go(m.Color c): int {
+    switch c {
+        case m.Color.RED { return 1 }
+    }
+    return 0
+}
+main() {
+    print(_str(go(m.Color.RED)))
+}
+")
+    ce.expect_warning_check(d12, "⑫ import-as 形态漏成员应警告",
+        "switch 的主题是 enum", 3)
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")

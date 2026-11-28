@@ -294,7 +294,7 @@ ModuleEnumSymbol* module_symbol_table_find_enum(ModuleSymbolTable* table, const 
 void module_symbol_table_add_enum(ModuleSymbolTable* table, const char* name, int member_count,
                                   char** member_names, int64_t* member_values,
                                   const int* member_param_counts,
-                                  TypeInfo*** member_param_types) {
+                                  TypeInfo*** member_param_types, int is_exported) {
     if (!table || !name) return;
 
     // 扩容
@@ -313,6 +313,7 @@ void module_symbol_table_add_enum(ModuleSymbolTable* table, const char* name, in
     en->member_values = NULL;
     en->member_param_counts = NULL;
     en->member_param_types = NULL;
+    en->is_exported = is_exported;   // ★ 2026-11-28：跨模块可见性（export / use 再导出）
     if (member_count > 0 && member_names) {
         en->member_names = (char**)malloc(sizeof(char*) * member_count);
         en->member_values = (int64_t*)malloc(sizeof(int64_t) * member_count);

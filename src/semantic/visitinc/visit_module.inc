@@ -2314,18 +2314,36 @@
                             // 也可能是 enum 成员（enum 成员可被引用为常量）
                             for (int ei = 0; ei < mod_info->sym_table->enum_count; ei++) {
                                 ModuleEnumSymbol* es = &mod_info->sym_table->enums[ei];
+                                int hit = 0;
                                 for (int mi = 0; mi < es->member_count; mi++) {
                                     if (strcmp(es->member_names[mi], ast->u.module_access.member_name) == 0) {
+                                        // ★ 2026-11-28（压测续）：非导出 enum 的成员同样不能跨模块读
+                                        if (!es->is_exported) {
+                                            error_add_at_fmt(ERR_UNDEFINED_VAR, ast->line, ast->column,
+                                                "模块 '%s' 里的枚举 '%s' 没有 export，其成员 '%s' 跨模块读不到"
+                                                "（请在模块里写成 `export enum %s`）",
+                                                ast->u.module_access.module_name, es->name,
+                                                ast->u.module_access.member_name, es->name);
+                                        }
                                         member_type = TYPE_INT;
+                                        hit = 1;
                                         break;
                                     }
                                 }
-                                if (member_type != TYPE_ANY) break;
+                                if (hit) break;
                             }
                             // 也可能是 enum 类型名（如 Scancode），用于 Module.EnumName.member 访问
                             if (member_type == TYPE_ANY) {
                                 ModuleEnumSymbol* es = module_symbol_table_find_enum(mod_info->sym_table, ast->u.module_access.member_name);
                                 if (es) {
+                                    // ★ 2026-11-28（压测续）：非导出 enum 不能跨模块按类型名引用
+                                    //   （否则 `var s = m.Secret` / `m.Secret.A` 能绕过模块封装）
+                                    if (!es->is_exported) {
+                                        error_add_at_fmt(ERR_UNDEFINED_VAR, ast->line, ast->column,
+                                            "模块 '%s' 里的枚举 '%s' 没有 export —— 跨模块读不到"
+                                            "（请在模块里写成 `export enum %s`）",
+                                            ast->u.module_access.module_name, es->name, es->name);
+                                    }
                                     member_type = TYPE_ENUM;
                                     if (ast->cached_type) { type_free(ast->cached_type); }
                                     ast->cached_type = type_new(TYPE_ENUM);

@@ -159,6 +159,11 @@ typedef struct {
     //   隐藏 struct 是语义阶段才造的，不保证在表里）⇒ 载荷信息挂在 enum 符号上最可靠 ✓
     int* member_param_counts;
     TypeInfo*** member_param_types;
+    // ★ 2026-11-28：该 enum 是否对外可见（顶层 `export enum` 或经 `use` 再导出）。
+    //   用途：跨模块 `m.Secret.A` / `m.Secret s` / `use m.Secret` 的导出校验 ——
+    //   符号表收录了**未导出**的 enum，没有这个标记就无法区分私有与导出。
+    //   与 ModuleStructSymbol.is_exported 同口径，序列化同步（sym_table_cache.inc）。0 = 私有。
+    int is_exported;
 } ModuleEnumSymbol;
 
 // 模块 clib 函数符号
@@ -358,7 +363,7 @@ ModuleEnumSymbol* module_symbol_table_find_enum(ModuleSymbolTable* table, const 
 void module_symbol_table_add_enum(ModuleSymbolTable* table, const char* name, int member_count,
                                   char** member_names, int64_t* member_values,
                                   const int* member_param_counts,
-                                  TypeInfo*** member_param_types);
+                                  TypeInfo*** member_param_types, int is_exported);
 
 // 是否「带载荷 enum」（任一成员参数个数 > 0）。纯 int 枚举一律 0（老行为）。
 int module_symbol_table_enum_is_payload(const ModuleEnumSymbol* es);

@@ -3037,6 +3037,17 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     // 检查是否是 enum 名
                     ModuleEnumSymbol* enum_sym = module_symbol_table_find_enum(module_info->sym_table, ast->u.module_access.member_name);
                     if (enum_sym) {
+                        // ★ 2026-11-28（压测续）：非导出 enum 不能跨模块引用（`m.Secret` / `m.Secret.A`）。
+                        //   与 struct/alias 同口径，判据用符号表 is_exported（.lenosymc v49）。
+                        if (!enum_sym->is_exported) {
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                             "'%s.%s' 存在，但没有 **export** —— Leno 模块默认文件私有，"
+                                             "跨模块不能引用；请在模块里写成 `export enum %s`",
+                                             ast->u.module_access.module_name,
+                                             ast->u.module_access.member_name,
+                                             ast->u.module_access.member_name);
+                            return NULL;
+                        }
                         // 这是 enum 名，返回 enum 类型
                         // 实际的成员访问会通过 AST_INDEX 处理
                         TypeInfo* enum_type = type_new(TYPE_ENUM);
