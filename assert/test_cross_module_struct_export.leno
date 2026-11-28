@@ -38,6 +38,14 @@ export face PubFace {
 face SecretFace {
     func name(): string
 }
+enum SecretMsg {
+    go(int n)
+    stop()
+}
+export enum PubMsg {
+    yes(int n)
+    no()
+}
 ")
 
     // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
@@ -230,6 +238,30 @@ main() {
 }
 ")
     ce.expect_ok(d16, "⑯ 导出 face 跨模块可用", "x")
+
+    // ⑰ 非导出**带载荷 enum** 不能经 `use` 导入（载荷通道此前排在门禁前、自身不查 is_exported
+    //    ⇒ `use m.SecretMsg` 直接绕过封装，实测编译 0 错，2026-11-28 补）
+    var d17 = dirs.join(work, "use_secret_payload.leno")
+    files.write(d17, @"import ""mdef.leno"" as m
+use m.SecretMsg
+main() {
+    var x = SecretMsg.go(1)
+    print(_str(x.tag))
+}
+")
+    ce.expect_error(d17, "⑰ 非导出载荷 enum 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑱ 导出**带载荷 enum** 经 use 正常可用（不能误伤）
+    var d18 = dirs.join(work, "use_pub_payload.leno")
+    files.write(d18, @"import ""mdef.leno"" as m
+use m.PubMsg
+main() {
+    var x = PubMsg.yes(2)
+    print(_str(x.tag))
+}
+")
+    ce.expect_ok(d18, "⑱ 导出载荷 enum 经 use 可用", "")
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")

@@ -609,6 +609,17 @@ int semantic_import_use_symbol(Semantic* s, const char* module_name, const char*
                 ModuleEnumSymbol* pe = module_symbol_table_find_enum(module_info->sym_table,
                                                                      symbol_name);
                 if (pe && module_symbol_table_enum_is_payload(pe)) {
+                    // ★ 2026-11-28（压测续）：非导出**带载荷 enum** 也不能跨模块 `use`。
+                    //   原来这条通道排在 struct/enum 门禁**之前**且自身不查 is_exported ⇒
+                    //   `use m.Secret` 直接绕过封装（实测编译 0 错）。与 int enum 同口径。
+                    if (!pe->is_exported) {
+                        error_add_at_fmt(ERR_SEMANTIC, line, column,
+                                         "模块 '%s' 里有带载荷 enum '%s'，但它**没有 export** —— "
+                                         "Leno 模块默认文件私有，跨模块不能导入；请在模块里写成 "
+                                         "`export enum %s`",
+                                         module_name, symbol_name, symbol_name);
+                        return 0;
+                    }
                     return semantic_import_payload_enum(s, symbol_name, pe, line, column);
                 }
             }
