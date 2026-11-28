@@ -983,7 +983,27 @@
             //   就会**静默命中错误分支**（实测：A.x=0、B.x=0 ⇒ 走了 B.x 那条）。
             //   ⚠ 必须在 visit(case 值)**之前**查：枚举成员访问在语义阶段会被改写成
             //     AST_NUM（cached_type 也变成 int），改完就看不出它来自哪个 enum 了。
+            //   ★ 2026-11-28（压测）：**主题也要认 `var` 推断的 enum_origin**。
+            //   此前只认 `sw_expr_type->kind == TYPE_ENUM`（`A c = A.X` 这种显式类型）。
+            //   但最常见的写法是 `var c = A.X`：成员在语义期被折成纯数字 ⇒ c 被推成 int，
+            //   kind 不再是 TYPE_ENUM ⇒ 整条检查被跳过。实测 `var c = A.X; switch c {
+            //   case A.Y {} case B.X {} }`（A.X=0/B.X=0）**静默命中 B.X 错误分支** ✗
+            //   —— 与穷尽性检查同口径，靠符号上的 enum_origin 兜底找回来源枚举。
+            const char* sw_enum_name = NULL;
             if (sw_expr_type && sw_expr_type->kind == TYPE_ENUM && sw_expr_type->struct_name) {
+                sw_enum_name = sw_expr_type->struct_name;
+            } else if (ast->u.switch_.expr && ast->u.switch_.expr->kind == AST_VAR &&
+                       ast->u.switch_.expr->u.var.name) {
+                Symbol* vs = scope_resolve(s->current, ast->u.switch_.expr->u.var.name);
+                if (vs && vs->enum_origin) {
+                    Symbol* esym = scope_resolve(s->current, vs->enum_origin);
+                    if (esym && esym->type && esym->type->kind == TYPE_ENUM &&
+                        esym->type->struct_name) {
+                        sw_enum_name = esym->type->struct_name;
+                    }
+                }
+            }
+            if (sw_enum_name) {
                 for (int ci = 0; ci < ast->u.switch_.case_count; ci++) {
                     AstList* cvl = &ast->u.switch_.cases[ci].values;
                     for (int j = 0; j < cvl->count; j++) {
@@ -994,13 +1014,12 @@
                         Symbol* osym = scope_resolve(s->current, oname);
                         if (!osym || !osym->type || osym->type->kind != TYPE_ENUM) continue;
                         if (!osym->type->struct_name) continue;
-                        if (strcmp(osym->type->struct_name, sw_expr_type->struct_name) != 0) {
+                        if (strcmp(osym->type->struct_name, sw_enum_name) != 0) {
                             error_add_at_fmt(ERR_SEMANTIC, cv0->line, cv0->column,
                                 "case 用的是 enum '%s' 的成员，而 switch 的主题是 enum '%s' —— "
                                 "两个 enum 的成员都是整数、数值撞上就会**静默命中错误分支**；"
                                 "请改成 `%s` 的成员（要按类型分支请写 `case is`）",
-                                osym->type->struct_name, sw_expr_type->struct_name,
-                                sw_expr_type->struct_name);
+                                osym->type->struct_name, sw_enum_name, sw_enum_name);
                         }
                     }
                 }

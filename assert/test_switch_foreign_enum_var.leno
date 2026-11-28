@@ -1,0 +1,111 @@
+// test_switch_foreign_enum_var.leno —— `var c = A.X` 推断成 int 后，case 用另一 enum 成员
+// 仍要在**编译期**报错（2026-11-28 修）
+//
+// 现场：foreign-enum-case 检查原先只认 `sw_expr_type->kind == TYPE_ENUM`
+//   （`A c = A.X` 这种显式类型）。但最常见写法 `var c = A.X` 让 c 被推成 **int**
+//   （枚举成员在语义期已折成纯数字），kind 不再是 TYPE_ENUM ⇒ 整条检查被跳过。
+//   实测 `var c = A.X; switch c { case A.Y {} case B.X {} }`（A.X=0 / B.X=0）
+//   **静默命中 B.X 错误分支** ✗ —— 正是 AGENTS §9 想拦的场景。
+//
+// 修法：与穷尽性检查同口径，靠 Symbol.enum_origin 找回来源枚举（**不改类型语义**）。
+//
+// 本用例同时钉两条"不该报"的对照，防止以后改成"见 int 就猜 enum"的误报。
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_switch_foreign_enum_var")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ① 主回归：var 推断成 int，case 用另一 enum 成员 ⇒ 必须编译失败
+    var d1 = dirs.join(work, "var_foreign.leno")
+    files.write(d1, @"enum A {
+    X = 0
+    Y = 1
+}
+enum B {
+    X = 0
+    Z = 2
+}
+
+main() {
+    var c = A.X
+    switch c {
+        case A.Y { print(""a"") }
+        case B.X { print(""b"") }
+    }
+}
+")
+    ce.expect_error(d1, "① var 推断的 switch 主题 + 外来 enum 成员应报错",
+        "case 用的是 enum 'B' 的成员", 14)
+
+    // ② 对照：同一 enum 的成员（var 推断）⇒ 不该报
+    var d2 = dirs.join(work, "var_same.leno")
+    files.write(d2, @"enum A {
+    X = 0
+    Y = 1
+}
+
+main() {
+    var c = A.X
+    switch c {
+        case A.X { print(""x"") }
+        case A.Y { print(""y"") }
+    }
+}
+")
+    var o2 = ce.expect_ok(d2, "② 同一 enum 成员不该报错", "")
+    ce.expect_no_warning(o2, "② 同一 enum 不该报外来成员", "case 用的是 enum")
+
+    // ③ 跨模块：use 导入 enum + var 初始化 + case 用本地另一 enum ⇒ 必须编译失败
+    var mdef = dirs.join(work, "m_color.leno")
+    files.write(mdef, @"export enum Color {
+    RED = 0
+    BLUE = 1
+}
+")
+    var d3 = dirs.join(work, "cross_mod_foreign.leno")
+    files.write(d3, @"import ""m_color.leno"" as mc
+use mc.Color
+enum Other {
+    RED = 0
+    GREEN = 2
+}
+
+main() {
+    var c = Color.RED
+    switch c {
+        case Color.BLUE { print(""b"") }
+        case Other.RED { print(""o"") }
+    }
+}
+")
+    ce.expect_error(d3, "③ 跨模块 use enum + var + 外来成员应报错",
+        "case 用的是 enum 'Other' 的成员", 12)
+
+    // ④ 对照：显式 enum 类型的原路径不能因本次改动退回去
+    var d4 = dirs.join(work, "explicit_foreign.leno")
+    files.write(d4, @"enum A {
+    X = 0
+    Y = 1
+}
+enum B {
+    X = 0
+}
+
+main() {
+    A c = A.X
+    switch c {
+        case A.Y { print(""a"") }
+        case B.X { print(""b"") }
+    }
+}
+")
+    ce.expect_error(d4, "④ 显式 enum 类型的原路径仍应报错",
+        "case 用的是 enum 'B' 的成员", 13)
+
+    dirs.delete(work)
+    print("test_switch_foreign_enum_var passed")
+}
