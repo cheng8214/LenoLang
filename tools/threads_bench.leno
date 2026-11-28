@@ -92,15 +92,15 @@ func allocWork(Channel ch, int n) {
 // 收：返回 [条数, 字节数]
 func drain(Channel ch): [int, int] {
     var cnt = 0
-    var bytes = 0
+    var nbytes = 0
     while true {
         var v = ch.receive()
         if v == null { break }
         cnt = cnt + 1
-        if v is string => s { bytes = bytes + s.len() }
-        if v is Msg => m { bytes = bytes + m.tag.len() }
+        if v is string => s { nbytes = nbytes + s.len() }
+        if v is Msg => m { nbytes = nbytes + m.tag.len() }
     }
-    return cnt, bytes
+    return cnt, nbytes
 }
 
 func mark(bool ok): string {
@@ -200,7 +200,7 @@ main() {
             var ch = threads.channel(8)
             var t0 = times.us()
             var tp = threads.start(prodBlob, ch, n, sz)
-            var[int, int](got, bytes) = drain(ch)
+            var[int, int](got, nbytes) = drain(ch)
             var sendUs = _int(tp.join())
             var t1 = times.us()
             var totalMB = _float(sz) * _float(n) / 1048576.0
@@ -208,7 +208,7 @@ main() {
             print("  " + _str(sz) + "B ×" + _str(n) + " ⇒ 端到端 " + _str(t1 - t0)
                   + " us（send " + _str(sendUs) + "），" + _str(totalMB / secs)
                   + " MB/s，每消息 " + _str((t1 - t0) * 1000.0 / _float(n)) + " ns"
-                  + mark(got == n and bytes == sz * n))
+                  + mark(got == n and nbytes == sz * n))
         }
     }
 
