@@ -220,7 +220,11 @@ static Value times_format_tm(struct tm* tm_info, const char* fmt, const char* ap
 
         char tmp[256];
         size_t n = strftime(tmp, sizeof(tmp), spec, tm_info);
-        if (n == 0) {
+        // glibc 对**未知说明符**不返回 0，而是把 "%Q" 原样回显（MSVC 返回 0）⇒ 只看 n == 0
+        // 会让 Linux 上 `%Q` 静默输出字面量、与 Windows 口径不一致（2026-11-28 实测）。
+        // 回显的特征：输出恰好等于说明符本身（任何合法说明符都不会产出自己的 "%X" 文本）。
+        size_t spec_n = strlen(spec);
+        if (n == 0 || (n == spec_n && memcmp(tmp, spec, n) == 0)) {
             char msg[224];
             snprintf(msg, sizeof(msg),
                      "%s: 无法识别的格式说明符 '%s'（支持 C 标准 strftime 的说明符，"
@@ -249,6 +253,14 @@ static Value native_times_format(int argCount, Value* args) {
 
     int64_t timestamp = times_arg_timestamp(args[0]);
     ObjString* fmt_str = (ObjString*)val_as_obj(args[1]);
+
+    // 语言口径是"1970 年之前的时间戳明确报错"，但只有 Windows 的 localtime 会失败；
+    // POSIX 的 localtime 静默接受负数（给出 1969 年的结果）⇒ 同一份脚本两平台不同。
+    // 这里显式挡住负时间戳，保持两侧一致（2026-11-28 实测）。
+    if (timestamp < 0) {
+        native_throw_error("times.format: 不支持 1970 年之前的负时间戳");
+        return val_null();
+    }
 
     time_t t = (time_t)timestamp;
     struct tm* tm_info;
@@ -279,6 +291,12 @@ static Value native_times_format_utc(int argCount, Value* args) {
 
     int64_t timestamp = times_arg_timestamp(args[0]);
     ObjString* fmt_str = (ObjString*)val_as_obj(args[1]);
+
+    // 与 format 同口径：POSIX 的 gmtime 接受负时间戳，Windows 的返回 NULL ⇒ 显式挡住。
+    if (timestamp < 0) {
+        native_throw_error("times.format_utc: 不支持 1970 年之前的负时间戳");
+        return val_null();
+    }
 
     time_t t = (time_t)timestamp;
     struct tm* tm_info;

@@ -13,8 +13,13 @@ import strings
 
 main() {
     // ① 中文模板（文档示例）与 ASCII 模板
-    assert_eq(times.format(0, "%Y年%m月%d日"), "1970年01月01日", "①a 中文格式串不再返回空串")
-    assert_eq(times.format(0, "%Y/%m/%d %H:%M"), "1970/01/01 08:00", "①b ASCII 模板不受影响")
+    //    ⚠ 期望值按**本机时区**算：times.format 走 localtime，0 号时间戳在 UTC+8 是
+    //      "1970年01月01日"，在 UTC-5 是 "1969年12月31日" ⇒ 写死 +8 会在非中国时区假失败。
+    var p0 = times.datetime(0)
+    var ymd = _str(p0[0]) + "年" + strings.pad_start(_str(p0[1]), 2, "0") + "月" + strings.pad_start(_str(p0[2]), 2, "0") + "日"
+    var ymdhm = _str(p0[0]) + "/" + strings.pad_start(_str(p0[1]), 2, "0") + "/" + strings.pad_start(_str(p0[2]), 2, "0") + " " + strings.pad_start(_str(p0[3]), 2, "0") + ":" + strings.pad_start(_str(p0[4]), 2, "0")
+    assert_eq(times.format(0, "%Y年%m月%d日"), ymd, "①a 中文格式串不再返回空串")
+    assert_eq(times.format(0, "%Y/%m/%d %H:%M"), ymdhm, "①b ASCII 模板不受影响")
     assert_eq(times.format(0, "纯文本"), "纯文本", "①c 纯字面量原样输出")
     assert_eq(times.format(0, ""), "", "①d 空格式 ⇒ 空串")
     assert_eq(times.format(0, "%%"), "%", "①e %% ⇒ 单个百分号")
