@@ -410,6 +410,12 @@ static int env_write_utf8(const char* name, const char* value) {
     free(wvalue);
     return ok;
 #else
+    // 空串 = 删除（与 Windows 的 SetEnvironmentVariableW(name, L"") 同口径）：
+    // POSIX 的 setenv(name, "", 1) 只是设成"空值"（getenv 返回 ""、变量仍存在），
+    // 不删除 ⇒ 同一份脚本在 Linux/Windows 上读回的值不一样（2026-11-28 实测）。
+    if (value[0] == '\0') {
+        return unsetenv(name) == 0;
+    }
     return setenv(name, value, 1) == 0;
 #endif
 }
