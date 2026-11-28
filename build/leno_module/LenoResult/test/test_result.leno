@@ -163,6 +163,11 @@ main() {
     eqBool(res.parseFloat("nan").isErr(), true, "parseFloat 不认 nan（严格）")
     eqBool(res.parseFloat(".").isErr(), true, "parseFloat 只有点失败")
     eqBool(res.parseFloat(" 1").isErr(), true, "parseFloat 不替你去空格")
+    // 语法合法但数值溢出 double ⇒ 拒（否则静默得到 inf，下游 jsons.encode 才炸）
+    eqBool(res.parseFloat("1e999").isErr(), true, "parseFloat 正溢出给 inf 要拒")
+    eqBool(res.parseFloat("-1e999").isErr(), true, "parseFloat 负溢出给 -inf 要拒")
+    near(res.parseFloat("1.7976931348623157e308").val, 1.7976931348623157e308, "parseFloat 边界 DBL_MAX 仍可")
+    near(res.parseFloat("1e-999").val, 0.0, "parseFloat 下溢成 0 是有限值，放行")
 
     // ==================== ⑧ codeName 兜底 ====================
     eqStr(res.codeName(999), "ERR_999", "未知码原样带出来（不吞）")

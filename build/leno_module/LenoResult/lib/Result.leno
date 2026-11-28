@@ -259,5 +259,13 @@ export func parseFloat(string s): Result[float] {
         }
         if expDigits == 0 { return err[float](ErrCode.PARSE, "指数后面没有数字：" + s) }
     }
-    return ok(_float(s))
+    float v = _float(s)
+    // ★ 2026-11-29：文本**语法合法但数值溢出 double**（如 "1e999"）时 `_float` 静默给 ±inf。
+    //   inf/nan 是"特殊值"——本解析器承诺不产出，且与 lexer（拒浮点字面量溢出）、
+    //   jsons（拒序列化 inf/nan）口径一致；否则 `isOk()` 之后拿到无限大，下游编码时才炸。
+    //   判据：非有限值满足 `v - v != 0.0`（inf-inf=nan，nan != 0 为真）；有限值恒为 0。
+    if v - v != 0.0 {
+        return err[float](ErrCode.PARSE, "数值超出 double 范围：" + s)
+    }
+    return ok(v)
 }
