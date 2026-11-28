@@ -1,0 +1,122 @@
+// test_dblclick.leno —— **双击探针**（框架侧，2026-11-28）
+//
+// 为什么补：框架里"双击"有**两种判据**，而此前注入钩子 `_pushMouseEvent` 把
+//   `clicks` **写死成 1** ⇒ 所有双击路径都**无法自动回归** ✗：
+//     ① 读 `Event.mouseClicks() == 2`：标题栏双击最大化、TreeView 展开/收起…
+//     ② 自己按"时间 + 位置"判：Table（400ms / ±10px）、Canvas（350ms / ±8px）、Edit 双击选词
+//   新增的 `SDL3.testDblClickAt` 把真实双击的**四条事件**全推出去
+//   （down/up clicks=1 + down/up clicks=2）⇒ 两种判据都能走到 ✓
+//
+// 判据（跑完看输出，全部应是 OK；退出码 0）：
+//   ① 单击表格单元格 ⇒ `on_dbl_click` **不触发**（反向对照：别把单击也当双击）
+//   ② 单击画布       ⇒ 只走 `on_click`，`on_dbl_click` 不触发
+//   ③ 双击表格单元格 ⇒ `on_dbl_click(row, col)` 命中**被点的那一行**
+//   ④ 双击画布       ⇒ `on_dbl_click` 触发 1 次
+//   ⑤ 窗口级事件字段 ⇒ `Event.mouseClicks() >= 2` 的 down 事件到得了应用层
+//      （这条单独有意义：即便控件不用它，应用层也可能自己判 clicks ✓）
+//
+//   ⚠ 时间型判据（②④）**天然会先吃到一次单击**（第一下 up 就触发 onClick）——
+//     真机双击也是这样（SDL 先发普通点击，第二下才带 clicks=2）⇒ 这里不把它当失败 ✓
+//
+// 用法（项目根目录）：build\leno.exe leno_gui\自测\test_dblclick.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, Table, Canvas)
+
+const float TB_X = 20.0
+const float TB_Y = 20.0
+const float TB_W = 460.0
+const float TB_H = 180.0
+const float HDR_H = 28.0
+const float ROW_H = 28.0
+const float CV_X = 20.0
+const float CV_Y = 240.0
+const float CV_W = 220.0
+const float CV_H = 120.0
+
+int steps = 0
+int passN = 0
+int failN = 0
+int tblRow = -9            // on_dbl_click 回来的行（-9 = 没触发）
+int tblCol = -9
+int cvDbl = 0              // 画布双击次数
+int cvClick = 0            // 画布单击次数
+int dblEvents = 0          // 窗口级：clicks>=2 的 down 事件数
+Window w
+Table tb
+Canvas cv
+
+func check(bool ok, string tag) {
+    if ok {
+        passN = passN + 1
+        print("[dbl] OK   " + tag)
+    } else {
+        failN = failN + 1
+        print("[dbl] FAIL " + tag)
+    }
+}
+
+func run() {
+    SDL3.ttfInit()
+    w = SDL3.createWindow({title: "probe_dblclick", w: 520, h: 400})
+    if not w.ok { SDL3.ttfQuit(); return }
+
+    tb = w.addTable({x: TB_X, y: TB_Y, w: TB_W, h: TB_H,
+                     headers: ["歌名", "歌手"],
+                     col_ratios: [0.6, 0.4],
+                     item_h: ROW_H, header_h: HDR_H, font_size: 13})
+    tb.set_rows([["第一行", "A"], ["第二行", "B"], ["第三行", "C"]])
+    tb.on_dbl_click(func(int r, int c) { tblRow = r; tblCol = c })
+
+    cv = w.addCanvas({x: CV_X, y: CV_Y, w: CV_W, h: CV_H})
+    cv.on_dbl_click(func(float x, float y, int btn) { cvDbl = cvDbl + 1 })
+    cv.on_click(func(float x, float y, int btn) { cvClick = cvClick + 1 })
+
+    // 每拍只做一件事（100ms 一拍）；判读放在**下一拍**（注入的事件下一帧才派发 ✓）
+    w.addTimer(100, func() {
+        steps = steps + 1
+
+        // ① 单击表格（首点：`_lastClickTime` 初值极小 ⇒ 不会被判成双击）
+        if steps == 4 {
+            SDL3.testClickAt(w.getID(), TB_X + 40.0, TB_Y + HDR_H + ROW_H * 0.5)
+        }
+        if steps == 6 {
+            check(tblRow == -9, "① 单击表格 ⇒ on_dbl_click 不触发（反向对照）")
+            SDL3.testClickAt(w.getID(), CV_X + 40.0, CV_Y + 40.0)
+        }
+        if steps == 8 {
+            check(cvClick == 1 and cvDbl == 0, "② 单击画布 ⇒ 只走 on_click（on_click=" + _str(cvClick) + " dbl=" + _str(cvDbl) + "）")
+        }
+
+        // ③ 双击表格第二行（与 ① 间隔 800ms > 400ms ⇒ 第一下重新计时，第二下判成双击 ✓）
+        if steps == 12 {
+            SDL3.testDblClickAt(w.getID(), TB_X + 40.0, TB_Y + HDR_H + ROW_H * 1.5)
+        }
+        if steps == 14 {
+            check(tblRow == 1 and tblCol == 0,
+                  "③ 双击第二行 ⇒ on_dbl_click(row=1,col=0)（实际 row=" + _str(tblRow) + " col=" + _str(tblCol) + "）")
+        }
+
+        // ④ 双击画布
+        if steps == 16 {
+            SDL3.testDblClickAt(w.getID(), CV_X + 60.0, CV_Y + 50.0)
+        }
+        if steps == 18 {
+            check(cvDbl == 1, "④ 双击画布 ⇒ on_dbl_click 触发 1 次（实际 " + _str(cvDbl) + "）")
+        }
+
+        // ⑤ 窗口级事件字段：clicks>=2 的按下事件必须到得了应用层
+        if steps == 20 {
+            check(dblEvents >= 1, "⑤ 事件字段 clicks>=2 到得了应用层（实际 " + _str(dblEvents) + " 次）")
+            print("[dbl] 结果: " + _str(passN) + " passed / " + _str(failN) + " failed")
+            if failN > 0 { _exit(1) } else { _exit(0) }
+        }
+    })
+
+    w.run(func(Event ev): bool {
+        if ev.isMouseButtonDown() and ev.mouseClicks() >= 2 { dblEvents = dblEvents + 1 }
+        return true
+    }, func(Renderer r) { r.clearColor(#101418FF) })
+    SDL3.ttfQuit()
+}
+
+main() { run() }

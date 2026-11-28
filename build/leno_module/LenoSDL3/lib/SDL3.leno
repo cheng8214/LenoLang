@@ -403,6 +403,9 @@ export func dialogSpacer(): Label { return dlg.dialogSpacer() }
 export func testClickAt(int wid, float x, float y): bool      { return wnd.testClickAt(wid, x, y) }
 export func testRightClickAt(int wid, float x, float y): bool { return wnd.testRightClickAt(wid, x, y) }
 export func testMouseAt(int wid, float x, float y, bool pressed): bool { return wnd.testMouseAt(wid, x, y, pressed) }
+// ★ 2026-11-28：注入一次**双击**（四条事件：down/up clicks=1 + down/up clicks=2）
+//   此前 `clicks` 写死 1 ⇒ Table/Canvas/TreeView/标题栏/Edit 的双击路径全都无法自动回归 ✗
+export func testDblClickAt(int wid, float x, float y, int button = 1): bool { return wnd.testDblClickAt(wid, x, y, button) }
 export func testMoveAt(int wid, float x, float y): bool       { return wnd.testMoveAt(wid, x, y) }
 // ★ 2026-11-21：注入**手指**触点（自测用，与 Android 真实手指同一条代码路径 ✓）
 //   ⚠ 一帧一个事件：down → move ×N → up（同帧多条 motion 会被主循环合并成一条 ✗）

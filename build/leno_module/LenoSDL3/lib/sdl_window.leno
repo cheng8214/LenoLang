@@ -633,6 +633,23 @@ export func testRightClickAt(int wid, float x, float y): bool {
     return okDown and okUp
 }
 
+// ★ 注入一次**双击**（自测用 ✓ 2026-11-28 补，配合 `test_dblclick.leno` 探针）
+//   为什么必须专门造一套：框架里"双击"有两种判据，注入**一条** clicks=2 只覆盖其中一种 ✗ ——
+//     ① 读 `Event.mouseClicks() == 2`（标题栏双击最大化、TreeView 展开…）
+//     ② 自己按**时间+位置**判（Table 400ms/±10px、Canvas 350ms/±8px）：它看的是**两次完整点击**
+//   所以这里把真实双击的**四条事件**都推出去：down/up(clicks=1) + down/up(clicks=2)
+//   ⇒ 两种判据都能走到 ✓
+//   ⚠ 时间差是 0（同一帧内投递），落在两种判据的窗口内 ⇒ 结果与真机双击等价；
+//     若要验"两次点击隔太久不算双击"，请自己在两帧之间调两次 `testClickAt` ✓
+//   返回：四条事件是否都投递成功
+export func testDblClickAt(int wid, float x, float y, int button = 1): bool {
+    bool ok1 = _pushMouseEvent(true, wid, x, y, button, 0, 1)
+    bool ok2 = _pushMouseEvent(false, wid, x, y, button, 0, 1)
+    bool ok3 = _pushMouseEvent(true, wid, x, y, button, 0, 2)
+    bool ok4 = _pushMouseEvent(false, wid, x, y, button, 0, 2)
+    return ok1 and ok2 and ok3 and ok4
+}
+
 // 只投递"按下"或"抬起"中的一条（自测用：要复现"抬起丢了"这类场景 ✓）
 //   ⚠ 形参不能叫 `down`（它是语言关键字 ✗，编译期报"期望表达式"）
 export func testMouseAt(int wid, float x, float y, bool pressed): bool {
@@ -724,7 +741,10 @@ export func testGlobalEvent(int evType): bool {
 
 // 投递一条鼠标按键事件（内部用；SDL_Event 缓冲取 128 字节 ✓）
 //   ⚠ 模块级"私有"只用 `_` 前缀即可 —— 写成 `pri func` 会被解析器判成语法错误 ✗（实测 ✓）
-func _pushMouseEvent(bool pressed, int wid, float x, float y, int button = 1, int which = 0): bool {
+//   ★ 2026-11-28：补 `clicks`（1=单击 / 2=双击）。此前**写死 1** ⇒ 框架里所有"双击"路径
+//     （Table 的 on_dbl_click、TreeView 展开、Canvas 的 onDblClick、标题栏双击最大化、
+//     Edit 双击选词）**一个都没法自动回归** ✗ —— 见 `testDblClickAt`。
+func _pushMouseEvent(bool pressed, int wid, float x, float y, int button = 1, int which = 0, int clicks = 1): bool {
     var e = SDL_Event.malloc()
     if pressed {
         e.button.type = core.EventType.MOUSE_BUTTON_DOWN
@@ -736,7 +756,7 @@ func _pushMouseEvent(bool pressed, int wid, float x, float y, int button = 1, in
     e.button.windowID = wid
     e.button.which = which                          // 0 = 真鼠标 / 0xFFFFFFFF = 触摸合成（见 isTouchLike ✓）
     e.button.button = button                        // 1 = 左键 / 2 = 中键 / 3 = 右键（默认左键 ✓）
-    e.button.clicks = 1
+    e.button.clicks = clicks                        // 1 = 单击 / 2 = 双击（SDL 自己也是这么报的 ✓）
     e.button.x = x
     e.button.y = y
     bool r = _lib.SDL_PushEvent(e)
