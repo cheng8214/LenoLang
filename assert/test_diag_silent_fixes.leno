@@ -147,6 +147,7 @@ main() {
         + "main() {\n"
         + "    var ch = threads.channel(1)\n"
         + "    var t = threads.start(srv, ch)\n"
+        + "    ch.receive()   // 等监听就绪：否则 connect 会抢在 listen 之前 ⇒ 静默返回 null\n"
         + "    var c = sockets.connect(\"127.0.0.1\", 39841)\n"
         + "    var d = c.recv(16)\n"
         + "    t.join()\n"

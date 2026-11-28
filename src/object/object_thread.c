@@ -276,8 +276,9 @@ static void channel_clone_reject(int type_tag) {
         snprintf(kindbuf, sizeof(kindbuf), "值类型标记 %d", type_tag);
     }
     if (g_channel_clone_ctx[0] != '\0') {
-        // 上界 = 上下文 192 字节 + 提示 68 + 中文固定部分 ⇒ 320 会被 GCC 判 -Wformat-truncation
-        char msg[384];
+        // 上界 = 上下文 192 字节 + 类型名 64 + 提示 86 + 固定中文 ⇒ 512 足够
+        // （384 会被 GCC 判 -Wformat-truncation：输出上界 394）
+        char msg[512];
         snprintf(msg, sizeof(msg),
                  "不能跨线程传递此类型（来自 %s，%s）—— %s",
                  g_channel_clone_ctx, kindbuf, support);
