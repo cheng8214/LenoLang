@@ -93,7 +93,15 @@ export face Runner {
     ce.expect_error(badFace, "⑦ 导出 face 方法引用私有类型应报错",
         "未导出的类型 'Secret'", 2)
 
-    // ⑧ 不能误伤：pri 字段 + 私有类型、非导出函数用私有类型、公有类型 ⇒ 正常
+    // ⑧ 导出变量的类型是私有 struct ⇒ 报错（消费端 m.g.a 能直接读私有字段）
+    var badVar = dirs.join(work, "bad_var.leno")
+    files.write(badVar, @"struct Hidden { int a = 0 }
+export Hidden g = new Hidden(a = 5)
+")
+    ce.expect_error(badVar, "⑧ 导出变量引用私有类型应报错",
+        "未导出的类型 'Hidden'", 2)
+
+    // ⑨ 不能误伤：pri 字段 + 私有类型、非导出函数用私有类型、导出变量用公有类型 ⇒ 正常
     var good = dirs.join(work, "good.leno")
     files.write(good, @"struct Hidden { int a = 0 }
 export struct Pub { int a = 0 }
@@ -103,16 +111,17 @@ export struct Holder {
 }
 func internal(): Hidden { return new Hidden(a = 1) }
 export func makePub(): Pub { return new Pub(a = 11) }
+export Pub gp = new Pub(a = 3)
 ")
     var useGood = dirs.join(work, "use_good.leno")
     files.write(useGood, @"import ""good.leno"" as m
 main() {
-    print(""PUB="" + _str(m.makePub().a))
+    print(""PUB="" + _str(m.makePub().a) + "" GP="" + _str(m.gp.a))
 }
 ")
-    ce.expect_ok(useGood, "⑧ pri 字段/内部函数/公有类型不应误伤", "PUB=11")
+    ce.expect_ok(useGood, "⑨ pri 字段/内部函数/公有类型不应误伤", "PUB=11 GP=3")
 
-    // ⑨ 不能误伤：签名引用的是**别的模块导出**的类型（本文件没声明）⇒ 正常
+    // ⑩ 不能误伤：签名引用的是**别的模块导出**的类型（本文件没声明）⇒ 正常
     var leaf = dirs.join(work, "leaf.leno")
     files.write(leaf, @"export struct Leaf { int v = 0 }
 ")
@@ -126,7 +135,7 @@ main() {
     print(""LEAF="" + _str(mid.makeLeaf().v))
 }
 ")
-    ce.expect_ok(useMid, "⑨ 引用已导入模块的类型不应误伤", "LEAF=7")
+    ce.expect_ok(useMid, "⑩ 引用已导入模块的类型不应误伤", "LEAF=7")
 
     print("test_export_private_type passed")
 }

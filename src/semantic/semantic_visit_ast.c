@@ -1167,7 +1167,7 @@ void semantic_check_dup_funcs(Ast* block) {
 //   · 只有当一个类型名既在本文件声明、又**没有 export**，且出现在导出声明的签名/字段里才报；
 //   · 引用了"从别的模块 import 来的类型"（本文件没声明）一律放行 —— 那属于对方模块的可见性；
 //   · 未导出声明内部随便用私有类型 ✓（只有 export 才检查）；
-//   · 返回值/参数/字段/载荷/method 签名都查；容器（Array/Dict/Ptr/generic）递归进去查。
+//   · 返回值/参数/字段/载荷/method 签名都查；导出变量（export X g = …）也查；容器递归进去查。
 // ============================================================================
 typedef struct {
     char** names;
@@ -1303,6 +1303,11 @@ void semantic_check_export_private_types(Semantic* s, Ast* block) {
         switch (d->kind) {
             case AST_FUNC_DEF:
                 elt_check_func(&t, d, "函数", d->u.func.name ? d->u.func.name : "?");
+                break;
+            case AST_VAR_DECL:
+                // `export Hidden g = ...`：导出变量同样会把私有类型借给消费端（`m.g.a`）
+                elt_walk_type(&t, d->u.var_decl.type, d->line, d->column,
+                              "变量", d->u.var_decl.name ? d->u.var_decl.name : "?", "类型");
                 break;
             case AST_STRUCT_DEF: {
                 const char* sn = d->u.struct_def.name ? d->u.struct_def.name : "?";
