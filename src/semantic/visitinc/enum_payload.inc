@@ -620,14 +620,25 @@ static int sem_enum_payload_desugar_switch(Semantic* s, Ast* sw) {
     SemPayloadEnum v;
     memset(&v, 0, sizeof(v));
     int have_view = 0;
+    Symbol* subj_sym = NULL;
     if (subject->kind == AST_VAR && subject->u.var.name) {
         SymRef ref;
         memset(&ref, 0, sizeof(ref));
         Symbol* vs = resolve_variable_with_upvalue(s, subject->u.var.name, &ref);
-        if (vs && vs->type && vs->type->kind == TYPE_STRUCT && vs->type->struct_name) {
+        // ★ 跨模块函数的返回类型在消费端可能仍是 TYPE_ENUM（导出签名按名字索引，
+        //   载荷信息未随函数返回类型一起带上）—— 只要同名符号能解析出载荷视图，
+        //   `switch c { case Msg.x(…) }` 就应当成立（2026-11-28）
+        if (vs && vs->type && (vs->type->kind == TYPE_STRUCT || vs->type->kind == TYPE_ENUM) &&
+            vs->type->struct_name) {
             have_view = sem_payload_view_by_name(s, vs->type->struct_name, &v);
+            if (have_view) subj_sym = vs;
         }
         symref_dispose(&ref);
+    }
+    // 载荷 enum 在运行期就是 struct：把消费端按名字拿到的 TYPE_ENUM 订正回 TYPE_STRUCT，
+    //   否则改写出来的 `c.tag` / `c.p0` 会走"enum 没有成员"那条分支（实测）
+    if (have_view && subj_sym && subj_sym->type && subj_sym->type->kind == TYPE_ENUM) {
+        subj_sym->type->kind = TYPE_STRUCT;
     }
 
     int pattern_n = 0;
@@ -837,7 +848,7 @@ static int semantic_import_payload_enum(Semantic* s, const char* name,
             error_add_at_fmt(ERR_DUPLICATE_VAR, line, column,
                 "两个模块都导出了**带载荷 enum '%s'**，而且成员对不上 —— 全局类型表按名字索引，"
                 "运行期只能保留一份（保留先注册的），混用会静默读到对方的 tag / 载荷槽。"
-                "请给其中一个改名，或别 `use`、改用限定名（`a.%s` / `b.%s`）",
+                "请给其中一个改名（限定名 `a.%s` / `b.%s` 也绕不开：运行期同名 struct 只能注册一份）",
                 name, name, name);
             return 0;
         }

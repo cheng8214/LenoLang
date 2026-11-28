@@ -46,6 +46,9 @@ export enum PubMsg {
     yes(int n)
     no()
 }
+export func makeMsg(): PubMsg {
+    return PubMsg.yes(3)
+}
 ")
 
     // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
@@ -289,6 +292,21 @@ main() {
 ")
     ce.expect_error(d20, "⑳ 非导出载荷 enum 限定名访问应报错",
         "没有 export", 3)
+
+    // ㉑ 跨模块函数**返回**载荷 enum：消费端类型是 TYPE_ENUM（导出签名按名字索引），
+    //    但 `use` 之后同名符号有载荷视图 ⇒ switch 匹配应成立（2026-11-28 修）
+    var d21 = dirs.join(work, "ret_payload_switch.leno")
+    files.write(d21, @"import ""mdef.leno"" as m
+use m.PubMsg
+main() {
+    var c = m.makeMsg()
+    switch c {
+        case PubMsg.yes(n) { print(_str(n)) }
+        case PubMsg.no() { print(""no"") }
+    }
+}
+")
+    ce.expect_ok(d21, "㉑ 跨模块函数返回载荷 enum 后可匹配", "3")
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
