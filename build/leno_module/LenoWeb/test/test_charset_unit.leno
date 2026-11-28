@@ -56,7 +56,13 @@ main() {
 
     // ---------- detect ----------
     tk.check("detect 声明优先", cs.detect(gbk, "text/html; charset=gb2312"), "gb2312")
-    tk.check("detect 无声明 gbk 页面", cs.detect(gbk, "text/html"), "gbk")
+    // 无声明时靠「系统 ANSI 兜底」推断编码：中文 Windows 得到 gbk；
+    // 非 Windows 无 ANSI 代码页 ⇒ 按设计返回 ""（原样保留字节）。两种都算正确。
+    if cs.defaultCharset() == "gbk" {
+        tk.check("detect 无声明 gbk 页面", cs.detect(gbk, "text/html"), "gbk")
+    } else {
+        tk.check("detect 无声明 gbk 页面（无 ANSI 兜底）", cs.detect(gbk, "text/html"), "")
+    }
     tk.check("detect utf-8 页面", cs.detect("中文页面", "text/html"), "utf-8")
     tk.check("detect 二进制不兜底", cs.detect(strings.from_bytes([0x89, 0x50, 0xD6, 0xD0]), "image/png"), "")
     tk.check("detect 空正文", cs.detect("", "text/html"), "")

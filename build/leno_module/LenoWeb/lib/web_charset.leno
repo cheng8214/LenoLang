@@ -313,17 +313,23 @@ export func isValidUtf8(string s): bool {
 }
 
 // 无后端时的兜底：只扫前 cap 个字节（ASCII 与多字节序列的基本校验）
+// ⚠ cap 只限制**扫描起点**；判断一个多字节序列是否被截断要看**真实长度 total**：
+//   · 序列在字符串**真正结尾**处不完整 ⇒ 非法（返回 false）
+//   · 序列开头落在 cap 附近、但延续字节还在 total 之内 ⇒ 照常读完再判（不误报）
+//   修复前把「cap 边界」当「不判错」，导致 `[0xE4,0xB8]` 这种真正截断的 3 字节序列被当成合法。
 func _validUtf8Scan(string s, int cap): bool {
+    int total = s.byte_len()
+    if cap > total { cap = total }
     int i = 0
     while i < cap {
         int b = _byteAt(s, i)
         if b < 0x80 { i = i + 1 }
         else if b >= 0xC2 and b <= 0xDF {
-            if i + 1 >= cap { return true }                  // 截断在窗口边界 ⇒ 不判错
+            if i + 1 >= total { return false }
             if not _cont(s, i + 1, 1) { return false }
             i = i + 2
         } else if b >= 0xE0 and b <= 0xEF {
-            if i + 2 >= cap { return true }
+            if i + 2 >= total { return false }
             int b1 = _byteAt(s, i + 1)
             if b1 < 0x80 or b1 > 0xBF { return false }
             if b == 0xE0 and b1 < 0xA0 { return false }       // overlong
@@ -331,7 +337,7 @@ func _validUtf8Scan(string s, int cap): bool {
             if not _cont(s, i + 2, 1) { return false }
             i = i + 3
         } else if b >= 0xF0 and b <= 0xF4 {
-            if i + 3 >= cap { return true }
+            if i + 3 >= total { return false }
             int b1 = _byteAt(s, i + 1)
             if b1 < 0x80 or b1 > 0xBF { return false }
             if b == 0xF0 and b1 < 0x90 { return false }       // overlong

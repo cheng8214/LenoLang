@@ -65,6 +65,11 @@ func childEntry(Channel ch) {
 }
 
 main() {
+    // 本用例用 msvcrt.dll 的 qsort 驱动回调，仅 Windows 可跑；其他平台直接跳过（不算失败）
+    if _os() != "windows" {
+        print("[SKIP] test_ffi_callback_thread 依赖 msvcrt.dll（仅 Windows）\n")
+        return
+    }
     // ① 主线程：基准
     Array[int] mainRes = runSort()
     int mainCalls = mainRes[0]
