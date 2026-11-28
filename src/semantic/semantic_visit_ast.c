@@ -616,6 +616,19 @@ int semantic_import_use_symbol(Semantic* s, const char* module_name, const char*
             // 尝试查找 struct 定义
             ModuleStructSymbol* struct_sym = module_symbol_table_find_struct(module_info->sym_table, symbol_name);
             if (struct_sym) {
+                // ★ 2026-11-28（压测续）：非导出 struct 不能跨模块 `use` / 当类型名引用。
+                //   否则 `use m.Secret` 之后 `new Secret()` 就能绕过 m.Secret 的实例化校验
+                //   （**非限定名**不走 new 的 module-qualified 那道门 ⇒ 漏网）。函数/变量早已
+                //   在各自的 use 路径拦得住，唯独 struct 分支此前不查 —— 这里补同口径。
+                //   判据用符号表自带的 is_exported（.lenosymc v47），与 new 的校验同一份数据 ✓
+                if (!struct_sym->is_exported) {
+                    const char* kw = struct_sym->is_cstruct ? "cstruct" : "struct";
+                    error_add_at_fmt(ERR_SEMANTIC, line, column,
+                                     "模块 '%s' 里有 %s '%s'，但它**没有 export** —— Leno 模块默认文件私有，"
+                                     "跨模块不能导入；请在模块里写成 `export %s %s`",
+                                     module_name, kw, symbol_name, kw, symbol_name);
+                    return 0;
+                }
                 // 将 struct/cstruct 定义注册到当前作用域
                 // cstruct 使用 SYM_CSTRUCT，struct 使用 SYM_STRUCT，以便 codegen 生成正确的指令
                 SymKind kind;

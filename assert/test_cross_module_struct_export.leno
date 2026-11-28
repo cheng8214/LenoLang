@@ -47,6 +47,32 @@ main() {
 ")
     ce.expect_ok(d2, "② 导出 struct 跨模块 new 应通过", "")
 
+    // ③ `use m.Secret` 再 `new Secret()`：非导出 struct 也不能经 use 导入后实例化
+    //    （非限定名不走 new 的 module-qualified 那道门 ⇒ 曾经绕过，2026-11-28 补）
+    var d3 = dirs.join(work, "use_import.leno")
+    files.write(d3, @"import ""mdef.leno"" as m
+use m.Secret
+main() {
+    var s = new Secret(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d3, "③ 非导出 struct 经 use 导入也应报错",
+        "没有 export", 2)
+
+    // ④ 非导出 struct 当类型名引用（m.Secret 做参数类型）也应报错
+    var d4 = dirs.join(work, "type_ref.leno")
+    files.write(d4, @"import ""mdef.leno"" as m
+func take(m.Secret s) {
+    print(_str(s.k))
+}
+main() {
+    print(""x"")
+}
+")
+    ce.expect_error(d4, "④ 非导出 struct 做参数类型也应报错",
+        "没有 export", 2)
+
     dirs.delete(work)
     print("test_cross_module_struct_export passed")
 }
