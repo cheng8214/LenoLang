@@ -729,7 +729,7 @@ static void ast_fix_agg_kind(ModuleSymbolTable* table, TypeInfo* t) {
 //   这一类最能体现"AST 提供更多信息"：扫描链要把类型**拼回字符串**再
 //   `parse_type_from_string` 反解（第三份类型解析），AST 侧 `u.alias.type` 已经
 //   是 parser 解析好的 TypeInfo ⇒ 直接 type_copy 进表 ✓
-static void ast_fill_one_alias(ModuleSymbolTable* table, Ast* al) {
+static void ast_fill_one_alias(ModuleSymbolTable* table, Ast* al, int is_exported) {
     if (!al || !al->u.alias.name || !al->u.alias.type) return;
     ModuleAliasSymbol* sym = module_symbol_table_find_alias(table, al->u.alias.name);
     TypeInfo* t = type_copy(al->u.alias.type);   // ⚠ 必须拷：AST 随后会被 ast_free，直接放指针会悬垂 ✗
@@ -743,13 +743,14 @@ static void ast_fill_one_alias(ModuleSymbolTable* table, Ast* al) {
         //   「struct 'Stack' 不是泛型类型，不能写类型参数」✗
         module_symbol_table_add_alias(table, al->u.alias.name, t,
                                       (const char**)al->u.alias.type_params,
-                                      al->u.alias.type_param_count);
+                                      al->u.alias.type_param_count, is_exported);
         type_free(t);
         return;
     }
     // 已有条目：整份替换 type_info（多轮填充会重复覆盖 ⇒ 旧副本必须先释放）
     if (sym->type_info) type_free(sym->type_info);
     sym->type_info = t;
+    sym->is_exported = is_exported;   // ★ 2026-11-28：多轮填充时同样刷新可见性
     // 形参名同样整份替换（多轮填充同理）
     if (sym->type_params) {
         for (int tpi = 0; tpi < sym->type_param_count; tpi++) free(sym->type_params[tpi]);
@@ -1137,7 +1138,8 @@ static void ast_transmit_type_deps(ModuleSymbolTable* table, ModuleSymbolTable* 
         // add_alias 内部会 type_copy（见 ast_fill_one_alias 的注释）⇒ 这里传借用指针，
         //   再套一层 type_copy 的话那份临时副本没人释放（实测每个 alias 漏一份 TypeInfo）
         module_symbol_table_add_alias(table, nm, as->type_info,
-                                      (const char**)as->type_params, as->type_param_count);
+                                      (const char**)as->type_params, as->type_param_count,
+                                      as->is_exported);
         if (as->type_info) ast_transmit_type_deps(table, dep, as->type_info, depth + 1);
         return;
     }
@@ -1219,7 +1221,8 @@ static void ast_fill_one_use(ModuleSymbolTable* table, Ast* us) {
             // 同 ast_fill_one_use_name：add_alias 内部复制 ⇒ 传借用指针（外层 type_copy 会泄漏）
             // 形参名也要一起传导（别名再导出时不能把"泛型"这件事丢掉）
             module_symbol_table_add_alias(table, sname, as->type_info,
-                                          (const char**)as->type_params, as->type_param_count);
+                                          (const char**)as->type_params, as->type_param_count,
+                                          as->is_exported);
         }
         if (as->type_info) ast_transmit_type_deps(table, dep, as->type_info, 0);
     }
@@ -2331,7 +2334,7 @@ static void ast_symbol_fill_provider(ModuleSymbolTable* table, const char* src) 
                 continue;
             }
             if (d->kind == AST_FUNC_DEF) ast_fill_one_func(table, d);
-            else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d);
+            else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d, st->kind == AST_EXPORT);
             else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
             else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
             else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);
@@ -2376,7 +2379,7 @@ void module_ast_symbols_fill_from_ast(void* table_v, void* ast_root) {
         if (!st) continue;
         Ast* d = (st->kind == AST_EXPORT && st->u.export.decl) ? st->u.export.decl : st;
         if (d->kind == AST_FUNC_DEF) ast_fill_one_func(table, d);
-        else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d);
+        else if (d->kind == AST_ALIAS) ast_fill_one_alias(table, d, st->kind == AST_EXPORT);
         else if (d->kind == AST_CFUNC_DECL) ast_fill_one_cfunc(table, d);
         else if (d->kind == AST_ENUM_DEF) ast_fill_one_enum(table, d);
         else if (d->kind == AST_STRUCT_DEF) ast_fill_one_struct_meta(table, d, st->kind == AST_EXPORT);

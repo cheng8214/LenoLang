@@ -236,6 +236,10 @@ typedef struct {
     //   （type_info 里只有 body，形参名在 parser 的别名表里、跨模块拿不到 ⇒ 必须随符号走）
     char** type_params;
     int type_param_count;
+    // ★ 2026-11-28：跨模块可见性（`export alias` / use 再导出 = 1，文件私有 = 0）。
+    //   与 ModuleStructSymbol.is_exported 同口径：消费端 `use m.Alias` / `m.Alias` 当类型名
+    //   时校验它，否则非导出别名能经 use 导入后使用，绕过模块封装。
+    int is_exported;
 } ModuleAliasSymbol;
 
 // 模块符号表
@@ -380,7 +384,7 @@ ModuleAliasSymbol* module_symbol_table_find_alias(ModuleSymbolTable* table, cons
 //   type_params/type_param_count：别名的泛型形参名（`alias Stack[T] = ct.Stack[T]` ⇒ ["T"], 1）。
 //   非泛型别名传 NULL, 0 ✓（与 ModuleStructSymbol 的 type_param_names 同口径）
 void module_symbol_table_add_alias(ModuleSymbolTable* table, const char* name, TypeInfo* type_info,
-                                   const char** type_params, int type_param_count);
+                                   const char** type_params, int type_param_count, int is_exported);
 
 // 查找 clib 符号
 ModuleClibSymbol* module_symbol_table_find_clib(ModuleSymbolTable* table, const char* clib_name);

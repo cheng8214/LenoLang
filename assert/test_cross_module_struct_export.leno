@@ -24,6 +24,8 @@ export enum Color {
     RED = 0
     BLUE = 1
 }
+alias SecretAlias = Secret
+export alias PublicAlias = Public
 ")
 
     // ① 非导出 struct 跨模块实例化 ⇒ 必须报错
@@ -72,6 +74,29 @@ main() {
 ")
     ce.expect_error(d4, "④ 非导出 struct 做参数类型也应报错",
         "没有 export", 2)
+
+    // ⑤ 非导出 alias 经 use 导入 ⇒ 报错（与 struct 同口径，alias 此前漏，2026-11-28 补）
+    var d5 = dirs.join(work, "use_secret_alias.leno")
+    files.write(d5, @"import ""mdef.leno"" as m
+use m.SecretAlias
+main() {
+    var s = new SecretAlias(k = 5)
+    print(_str(s.k))
+}
+")
+    ce.expect_error(d5, "⑤ 非导出 alias 经 use 导入应报错",
+        "没有 export", 2)
+
+    // ⑥ 导出 alias 正常可用（不能误伤）
+    var d6 = dirs.join(work, "use_public_alias.leno")
+    files.write(d6, @"import ""mdef.leno"" as m
+use m.PublicAlias
+main() {
+    var p = new PublicAlias(id = 1)
+    print(_str(p.id))
+}
+")
+    ce.expect_ok(d6, "⑥ 导出 alias 跨模块可用", "")
 
     dirs.delete(work)
     print("test_cross_module_struct_export passed")

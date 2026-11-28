@@ -478,7 +478,7 @@ ModuleAliasSymbol* module_symbol_table_find_alias(ModuleSymbolTable* table, cons
 
 // 添加别名符号
 void module_symbol_table_add_alias(ModuleSymbolTable* table, const char* name, TypeInfo* type_info,
-                                   const char** type_params, int type_param_count) {
+                                   const char** type_params, int type_param_count, int is_exported) {
     if (!table || !name) return;
 
     // 扩容
@@ -505,6 +505,7 @@ void module_symbol_table_add_alias(ModuleSymbolTable* table, const char* name, T
         alias->type_params = NULL;
         alias->type_param_count = 0;
     }
+    alias->is_exported = is_exported;   // ★ 2026-11-28：跨模块可见性（export / use 再导出）
 }
 
 // 查找 clib 符号

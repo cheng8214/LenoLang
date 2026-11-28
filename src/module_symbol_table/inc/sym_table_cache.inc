@@ -6,7 +6,10 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x0000002F  // v47 (2026-11-28): struct 段在 `def_line` 后追加「可见性 is_exported」（跨模块 new 导出校验）
+#define LENOSYMC_VERSION 0x00000030  // v48 (2026-11-28): alias 段在 `type_params` 后追加「可见性 is_exported」
+                                     //   （`use m.Alias` / `m.Alias` 当类型名时的跨模块导出校验）。
+                                     //   旧缓存读会把 clib 段整体错位一字节 ⇒ 必须作废。
+                                     // v47 (2026-11-28): struct 段在 `def_line` 后追加「可见性 is_exported」（跨模块 new 导出校验）
                                      //   **`frozen` 位**（`Frozen[T]`，大对象零拷贝共享）。
                                      //   kind 相同、只有这位能区分 ⇒ 旧缓存读会把 subtype 段
                                      //   整体错位一字节（静默错类型），必须作废。
@@ -615,6 +618,9 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
         for (uint32_t ti = 0; ti < atp; ti++) {
             sym_cache_write_string(f, table->aliases[i].type_params ? table->aliases[i].type_params[ti] : NULL);
         }
+        // ★ v48：别名的跨模块可见性（export / use 再导出 = 1，私有 = 0）
+        uint8_t aex = (uint8_t)(table->aliases[i].is_exported ? 1 : 0);
+        fwrite(&aex, 1, 1, f);
     }
 
     // clibs
@@ -1194,6 +1200,10 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                 table->aliases[i].type_params[ti] = sym_cache_read_string(f);
             }
         }
+        // ★ v48：别名可见性
+        uint8_t aex;
+        if (fread(&aex, 1, 1, f) != 1) goto fail;
+        table->aliases[i].is_exported = (int)aex;
         table->alias_count++;
     }
 
