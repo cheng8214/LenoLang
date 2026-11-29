@@ -1,0 +1,76 @@
+// test_hw.leno -- LenoHw 自测：库加载 / 静态信息 / 传感器 / 驱动随用随删
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build\leno_module\LenoHw\test\test_hw.leno
+// 或在模块目录里：
+//   ..\..\..\build\leno.exe test\test_hw.leno
+//
+// 注意：这里用相对路径 import（"../lib/Hw.leno"），不依赖模块注册；
+// 想按 import "Hw" 用，把本包放到 build/leno_module/LenoHw 下即可。
+import "../lib/Hw.leno" as hw
+
+func fmtT(float v): string {
+    if not hw.okTemp(v) { return "不可用" }
+    return _str(v) + " ℃"
+}
+
+main() {
+    print("=== LenoHw 自测 ===")
+    print("库路径 : " + hw.libPath())
+    print("可用   : " + _str(hw.available()))
+    if not hw.available() {
+        print("原生库没加载上 → 检查 lib/win/hwcore.dll 是否随包存在")
+        return
+    }
+    print("版本   : " + _str(hw.version()) + "（十进制；0x0700 = 7.0）")
+    print("")
+
+    print("--- 静态信息（hwcore 四层取证）---")
+    print("机型   : " + hw.machine())
+    print("系统   : " + hw.osName())
+    print("处理器 : " + hw.cpuLine())
+    print("内存   : " + hw.memory())
+    print("内存条 : " + hw.memLine())
+    print("显卡   : " + hw.gpu())
+    print("主板   : " + hw.board())
+    print("BIOS   : " + hw.bios())
+    print("显示器 : " + hw.monitorInfo())
+    print("主硬盘 : " + hw.disk())
+    print("网卡   : " + hw.net())
+    print("声卡   : " + hw.audio())
+    print("耗时   : " + _str(hw.usedMs()) + " ms")
+    print("")
+
+    print("--- 传感器（每硬件一个函数）---")
+    print("CPU 温度   : " + fmtT(hw.cpuTemp()))
+    print("GPU 温度   : " + fmtT(hw.gpuTemp(0)) + "  负载 " + _str(hw.gpuLoad(0)) + "%")
+    print("磁盘温度   : " + fmtT(hw.diskTemp(0)))
+    Dict hp = hw.diskHealth(0)
+    print("磁盘健康   : " + _str(hp["health"]) + "% / 通电 " + _str(hp["hours"]) + " 小时")
+    print("主板通道数 : " + _str(hw.boardTempCount()))
+    Array bt = hw.boardTemps()
+    string bts = ""
+    for bt to t {
+        if bts != "" { bts = bts + "  " }
+        bts = bts + _str(t)
+    }
+    print("主板温度   : " + bts)
+    print("机箱风扇   : " + _str(hw.firstFanSpeed()) + " RPM（通道 0）")
+    Dict sio = hw.sioInfo()
+    print("SIO 芯片   : chipId=" + _str(sio["chipId"]) + " rev=" + _str(sio["revision"])
+          + " base=" + _str(sio["basePort"]))
+    print("")
+
+    print("--- summary()（界面八行）---")
+    Array rows = hw.summary()
+    int i = 0
+    while i < rows.len() {
+        var row = rows[i] as Array
+        print("  " + _str(row[0]) + " : " + _str(row[1]))
+        i = i + 1
+    }
+    print("")
+
+    // 驱动随用随删：显式调一次（进程退出时 DllMain 也会自动做）
+    print("shutdown() 释放驱动服务: " + _str(hw.shutdown()) + " 个")
+}

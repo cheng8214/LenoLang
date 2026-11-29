@@ -1,0 +1,632 @@
+// hw_viewer.leno -- 硬件信息查看（数据全部来自 LenoHw 模块 → hwcore 真实采集）
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe "leno_gui\应用\硬件信息\hw_viewer.leno"
+// 自测：设置 HWVIEW_EXIT_MS=6000 让窗口 6 秒后自动退出
+//
+// ★ 2026-11-29 改成分页（用户要求）：概览 / 处理器 / 内存 / 主板 / 存储 / 显示与网络。
+//   每页一张 Table，只重建**当前页**的数据（概览页每秒刷新，其余页在切换/重新扫描时重建）。
+//
+// 注意：Windows 上读 CPU 核心温度与主板温度需要驱动，模块会自己装（内嵌签名驱动）、
+// 进程退出时自己删。所以本程序**首次启动可能需要管理员权限**；
+// 非管理员时表格里会明确写出"降级"而不是留空白。
+import "SDL3" as SDL3
+import "Hw" as hw
+import jsons
+import times
+import maths
+import dirs
+import strings
+use SDL3.(Event, Renderer, WindowFlag, Scancode, Label, Table)
+
+// ------------------------------------------------------------------ 格式化
+
+func hex(int v, int digits): string {
+    string s = ""
+    int i = digits - 1
+    while i >= 0 {
+        int d = (v >> (i * 4)) & 0xF
+        if d < 10 { s = s + _str(d) }
+        eif d == 10 { s = s + "A" }
+        eif d == 11 { s = s + "B" }
+        eif d == 12 { s = s + "C" }
+        eif d == 13 { s = s + "D" }
+        eif d == 14 { s = s + "E" }
+        else { s = s + "F" }
+        i = i - 1
+    }
+    return s
+}
+
+func f1(float v): string {
+    if not hw.okTemp(v) { return "—" }
+    int h = maths.roundi(v * 10.0)
+    bool neg = h < 0
+    if neg { h = -h }
+    string s = _str(h / 10) + "." + _str(h % 10)
+    if neg { return "-" + s }
+    return s
+}
+
+// 电压：两位小数（值 < 0 = 读失败）
+func fvolt(float v): string {
+    if v < 0.0 { return "—" }
+    int c = maths.roundi(v * 100.0)
+    string frac = strings.pad_start(_str(c % 100), 2, "0")
+    return _str(c / 100) + "." + frac + " V"
+}
+
+func sv(Dict d, string k): string {
+    if not d.has(k) { return "" }
+    var v = d[k]
+    if v == null { return "" }
+    return _str(v)
+}
+
+func si(Dict d, string k): int {
+    string s = sv(d, k)
+    if s == "" { return 0 }
+    return _int(s)
+}
+
+func orDash(string s): string {
+    if s == "" { return "—" }
+    return s
+}
+
+func decodeCpu(): Dict {
+    string s = hw.cpuJson()
+    if s == "" { return {} }
+    var d = jsons.decode(s) as Dict
+    if d == null { return {} }
+    return d
+}
+
+// SQL 芯片名（编号 → 名字；编号由模块按 (id, rev) 判定，见 hw_sio.c 的 M_* / MI_*）
+func sioName(int mid): string {
+    string name = "未知型号"
+    switch mid {
+        case 1  { name = "Nuvoton NCT610XD" }
+        case 2  { name = "Nuvoton NCT6771F" }
+        case 3  { name = "Nuvoton NCT6776F" }
+        case 4  { name = "Nuvoton NCT6779D" }
+        case 5  { name = "Nuvoton NCT6791D" }
+        case 6  { name = "Nuvoton NCT6792D" }
+        case 7  { name = "Nuvoton NCT6792DA" }
+        case 8  { name = "Nuvoton NCT6793D" }
+        case 9  { name = "Nuvoton NCT6795D" }
+        case 10 { name = "Nuvoton NCT6796D" }
+        case 11 { name = "Nuvoton NCT6796DR" }
+        case 12 { name = "Nuvoton NCT6797D" }
+        case 13 { name = "Nuvoton NCT6798D" }
+        case 14 { name = "Nuvoton NCT6799D" }
+        case 15 { name = "Nuvoton NCT6701D" }
+        case 16 { name = "Nuvoton NCT6683D" }
+        case 17 { name = "Nuvoton NCT6686D" }
+        case 18 { name = "Nuvoton NCT6687D" }
+        case 20 { name = "ITE IT8613E" }
+        case 21 { name = "ITE IT8620E" }
+        case 22 { name = "ITE IT8625E" }
+        case 23 { name = "ITE IT8628E" }
+        case 24 { name = "ITE IT8631E" }
+        case 25 { name = "ITE IT8655E" }
+        case 26 { name = "ITE IT8665E" }
+        case 27 { name = "ITE IT8686E" }
+        case 28 { name = "ITE IT8688E" }
+        case 29 { name = "ITE IT8689E" }
+        case 30 { name = "ITE IT87952E" }
+        case 31 { name = "ITE IT8696E" }
+        case 32 { name = "ITE IT8705F" }
+        case 33 { name = "ITE IT8712F" }
+        case 34 { name = "ITE IT8716F" }
+        case 35 { name = "ITE IT8718F" }
+        case 36 { name = "ITE IT8720F" }
+        case 37 { name = "ITE IT8721F" }
+        case 38 { name = "ITE IT8726F" }
+        case 39 { name = "ITE IT8728F" }
+        case 40 { name = "ITE IT8792E" }
+        case 41 { name = "ITE IT8771E" }
+        case 42 { name = "ITE IT8772E" }
+        case 43 { name = "ITE IT8790E" }
+        case 44 { name = "ITE IT8792E" }
+        case 60 { name = "Winbond W836xx" }
+        case 61 { name = "Winbond W83627DHG" }
+        case 62 { name = "Winbond W83667HG" }
+        case 63 { name = "Winbond W83627DHGP" }
+        case 64 { name = "Winbond W83667HGB" }
+        case 65 { name = "Winbond W83627EHF" }
+        case 66 { name = "Winbond W83627THF" }
+        case 67 { name = "Winbond W83627HF" }
+        case 68 { name = "Winbond W83687THF" }
+        case 70 { name = "Fintek F71858" }
+        case 71 { name = "Fintek F71882" }
+        case 72 { name = "Fintek F71862" }
+        case 73 { name = "Fintek F71889F" }
+        case 74 { name = "Fintek F71869" }
+        case 75 { name = "Fintek F71808E" }
+        case 76 { name = "Fintek F71889ED" }
+        case 77 { name = "Fintek F71889AD" }
+        case 78 { name = "Fintek F71869A" }
+        case 79 { name = "Fintek F71878AD" }
+        case 80 { name = "Fintek F71811" }
+        default { name = "未知型号" }
+    }
+    return name
+}
+
+// 主板温度串（带通道名）
+func boardTempsText(): string {
+    int n = hw.boardTempCount()
+    if n <= 0 { return "" }
+    string s = ""
+    int i = 0
+    while i < n {
+        string nm = "[" + _str(i) + "]"
+        int nid = hw.boardTempNameId(i)
+        if nid == 1 { nm = "[PECI]" }
+        eif nid == 2 { nm = "[CPUTIN]" }
+        eif nid == 3 { nm = "[SYSTIN]" }
+        eif nid == 4 { nm = "[AUXTIN0]" }
+        eif nid == 5 { nm = "[AUXTIN1]" }
+        eif nid == 6 { nm = "[AUXTIN2]" }
+        eif nid == 7 { nm = "[AUXTIN3]" }
+        if s != "" { s = s + "   " }
+        s = s + nm + " " + f1(hw.boardTemp(i))
+        i = i + 1
+    }
+    return s
+}
+
+func sioStatusText(): string {
+    Dict sio = hw.sioInfo()
+    if sio["ok"] as bool {
+        int chip = sio["chipId"] as int
+        int bp = sio["basePort"] as int
+        return sioName(hw.sioModelId()) + "（chipId 0x" + hex(chip, 2) + "，base 0x" + hex(bp, 4) + "）"
+    }
+    Dict raw = hw.sioRawId()
+    if raw["ok"] as bool {
+        int rid = raw["chipId"] as int
+        int rrev = raw["revision"] as int
+        int rport = raw["cfgPort"] as int
+        return "检测到 chipId 0x" + hex(rid, 2) + " rev 0x" + hex(rrev, 2) + "（端口 0x" + hex(rport, 2) + "，尚未支持）"
+    }
+    Dict dd = hw.sioDrvDiag()
+    int st = dd["stage"] as int
+    int er = dd["sysErr"] as int
+    string why = "RwDrv 未装载"
+    if st == 2 { why = "RwDrv 设备不存在" }
+    eif st == 3 { why = "RwDrv 服务安装失败" }
+    eif st == 4 { why = "RwDrv 装好但设备仍打不开" }
+    eif st == 5 { why = "RwDrv 端口 IOCTL 失败" }
+    string code = ""
+    if er == 2 { code = "找不到设备" }
+    eif er == 5 { code = "拒绝访问（需管理员）" }
+    eif er == 577 { code = "驱动签名校验失败" }
+    eif er == 1058 { code = "服务被禁用" }
+    eif er != 0 { code = "错误 " + _str(er) }
+    string tail = ""
+    if code != "" { tail = "，" + code }
+    return why + "（stage " + _str(st) + tail + "）"
+}
+
+// ------------------------------------------------------------------ 各页内容
+
+// 概览：一眼看全（每秒重建）
+func rowsOverview(): Array {
+    Array rows = []
+    Dict s = hw.snapshot()
+
+    rows.add(["机器", hw.machine()])
+    rows.add(["处理器", hw.cpuLine()])
+    rows.add(["显卡", hw.gpu()])
+    rows.add(["内存", hw.memory()])
+    rows.add(["主硬盘", hw.disk()])
+    rows.add(["操作系统", hw.osName()])
+    rows.add(["", ""])
+    rows.add(["【实时传感器】", ""])
+    rows.add(["CPU 温度", f1(s["cpu"] as float) + " ℃"])
+    int cl = hw.cpuLoad()
+    rows.add(["CPU 使用率", (if cl >= 0 then _str(cl) + " %" else "—")])
+    int ml = hw.memLoad()
+    rows.add(["内存使用率", (if ml >= 0 then _str(ml) + " %" else "—")])
+    int gl = s["gpuLoad"] as int
+    string loadS = if gl < 0 then "—" else _str(gl) + " %"
+    rows.add(["GPU 温度", f1(s["gpu"] as float) + " ℃ ｜ 负载 " + loadS])
+    rows.add(["磁盘温度", f1(s["disk"] as float) + " ℃"])
+    int n = hw.boardTempCount()
+    if n > 0 { rows.add(["主板温度", boardTempsText()]) }
+    else { rows.add(["主板温度", "通道不可用"]) }
+    int fan = s["fan"] as int
+    if fan > 0 { rows.add(["机箱风扇", _str(fan) + " RPM"]) }
+    else if fan == 0 { rows.add(["机箱风扇", "未接 / 停转"]) }
+    else { rows.add(["机箱风扇", "通道不可用"]) }
+    Dict bt = hw.battery()
+    if bt["ok"] as bool {
+        int bpc = bt["percent"] as int
+        int bac = bt["ac"] as int
+        string state = if bac == 1 then "（已接通电源）" else "（放电中）"
+        rows.add(["电池", (if bpc >= 0 then _str(bpc) + " %" else "—") + state])
+    }
+    rows.add(["", ""])
+    rows.add(["【SIO 传感器芯片】", ""])
+    rows.add(["芯片", sioStatusText()])
+    return rows
+}
+
+func rowsCpu(): Array {
+    Array rows = []
+    Dict cj = decodeCpu()
+    rows.add(["型号", hw.cpuLine()])
+    // ★ 2026-11-29：P/E 核构成（模块按 GetLogicalProcessorInformationEx 的 EfficiencyClass 统计）
+    int pc = si(cj, "pCores")
+    int ec = si(cj, "eCores")
+    if pc > 0 and ec > 0 {
+        rows.add(["核心构成", _str(pc) + " 个 P 核 + " + _str(ec) + " 个 E 核（" + _str(pc + ec) + " 核）"])
+    }
+    int base = si(cj, "baseMhz")
+    int cur = si(cj, "curMhz")
+    int ratio = si(cj, "ratio")
+    string clock = "—"
+    if base > 0 {
+        clock = _str(base) + " MHz（基频）"
+        if cur > 0 { clock = _str(base) + " / " + _str(cur) + " MHz（基频 / 当前）" }
+        else if ratio > 0 { clock = _str(base) + " MHz（基频）/ x" + _str(ratio) }
+    }
+    rows.add(["频率", clock])
+    int l1d = si(cj, "l1dKb")
+    int l1i = si(cj, "l1iKb")
+    int l2 = si(cj, "l2Kb")
+    int l3 = si(cj, "l3Kb")
+    if l1d + l2 + l3 > 0 {
+        rows.add(["缓存", "L1D " + _str(l1d) + " KB ｜ L1I " + _str(l1i) + " KB ｜ L2 "
+                  + _str(l2) + " KB ｜ L3 " + _str(l3) + " KB"])
+    }
+    int tj = si(cj, "tjmaxC")
+    rows.add(["TjMax", (if tj > 0 then _str(tj) + " ℃" else "未读取（需要驱动）")])
+    var pw = cj.get("powerW", null)
+    if pw != null { rows.add(["封装功耗", _str(pw) + " W"]) }
+    else { rows.add(["封装功耗", "未读取（需要驱动）"]) }
+    // ★ 2026-11-29：CPUID 签名 / 微码 / 功耗上限（PL1/PL2）—— 与 HWiNFO 同一批 MSR/CPUID
+    string sig = sv(cj, "cpuid")
+    if sig != "" { rows.add(["CPUID", sig]) }
+    // ★ 2026-11-29：总线频率（HWiNFO 那列 99.8 MHz）：它没有独立寄存器，
+    //   就是当前频率 ÷ 当前倍频反算出来的；41x/4100MHz 时正好 ~100 ✓
+    if cur > 0 and ratio > 0 {
+        int tenths = maths.roundi((_float(cur) / _float(ratio)) * 10.0)
+        rows.add(["总线频率", _str(tenths / 10) + "." + _str(tenths % 10) + " MHz（当前频率 ÷ 倍频）"])
+    }
+    string mc = sv(cj, "microcode")
+    if mc != "" and mc != "0x0" { rows.add(["微码", mc]) }
+    var p1 = cj.get("pl1W", null)
+    var p2 = cj.get("pl2W", null)
+    if p1 != null or p2 != null {
+        string lim = ""
+        if p1 != null { lim = "PL1 " + _str(p1) + " W" }
+        if p2 != null {
+            if lim != "" { lim = lim + " ｜ " }
+            lim = lim + "PL2 " + _str(p2) + " W"
+        }
+        rows.add(["功耗上限", lim])
+    }
+    var cm = cj.get("coreMhz", null)
+    if cm is Array => carr {
+        int lo = 999999
+        int hi = 0
+        for carr to cv {
+            int mv = _int(cv)
+            if mv > 0 and mv < lo { lo = mv }
+            if mv > hi { hi = mv }
+        }
+        if hi > 0 {
+            string rng = if lo == hi then _str(hi) + " MHz" else _str(lo) + " – " + _str(hi) + " MHz"
+            rows.add(["每核频率", rng + "（" + _str(carr.len()) + " 线程）"])
+        }
+    }
+    var ct = cj.get("coreTemps", null)
+    if ct is Array => tarr {
+        int tmin = 999
+        int tmax = 0
+        for tarr to tv {
+            int mv = _int(tv)
+            if mv > 0 {
+                if mv < tmin { tmin = mv }
+                if mv > tmax { tmax = mv }
+            }
+        }
+        if tmax > 0 {
+            rows.add(["核心温度", _str(tmin) + " – " + _str(tmax) + " ℃"])
+        }
+    }
+    string src = sv(cj, "source")
+    rows.add(["数据来源", orDash(src) + (if src == "cpuid-only" then "（仅 CPUID，未取 MSR）" else "")])
+    // ★ 2026-11-29：每核详情并入本页（不再单独开「核心」页）
+    rows.add(["", ""])
+    rows.add(["【每核详情】", "频率 ｜ 倍频 ｜ 温度（超线程按物理核成对显示）"])
+    for coreRows() to cr { rows.add(cr) }
+    return rows
+}
+
+func rowsMem(): Array {
+    Array rows = []
+    rows.add(["总量", hw.memory()])
+    Array devs = hw.memDevices()
+    if devs.len() == 0 {
+        rows.add(["内存条", "—"])
+    } else {
+        int i = 0
+        while i < devs.len() {
+            var e = devs[i] as Dict
+            if e != null {
+                string line = orDash(sv(e, "slot")) + "  " + orDash(sv(e, "sizeMB")) + " MB"
+                string sp = sv(e, "speedMTs")
+                if sp != "" { line = line + "  " + sp + " MT/s" }
+                string part = sv(e, "part")
+                if part != "" { line = line + "  「" + part + "」" }
+                rows.add(["内存条 " + _str(i + 1), line])
+            }
+            i = i + 1
+        }
+    }
+    return rows
+}
+
+func rowsBoard(): Array {
+    Array rows = []
+    rows.add(["主板", hw.board()])
+    rows.add(["BIOS", hw.bios()])
+    rows.add(["SIO 芯片", sioStatusText()])
+    rows.add(["主板温度", (if hw.boardTempCount() > 0 then boardTempsText() else "通道不可用")])
+    Dict s = hw.snapshot()
+    int fan = s["fan"] as int
+    if fan > 0 { rows.add(["机箱风扇", _str(fan) + " RPM"]) }
+    else if fan == 0 { rows.add(["机箱风扇", "未接 / 停转"]) }
+    else { rows.add(["机箱风扇", "通道不可用"]) }
+    // 电压
+    int vn = hw.voltCount()
+    if vn > 0 {
+        int vi = 0
+        string vs = ""
+        while vi < vn {
+            string one = fvolt(hw.volt(vi))
+            if one != "—" {
+                int vid = hw.voltNameId(vi)
+                string label = "V" + _str(vi)
+                if vid == 1 { label = "+12V" }
+                eif vid == 2 { label = "+5V" }
+                eif vid == 3 { label = "VCore" }
+                eif vid == 4 { label = "SIO" }
+                eif vid == 5 { label = "DRAM" }
+                eif vid == 6 { label = "CPU IO" }
+                eif vid == 7 { label = "CPU SA" }
+                eif vid == 8 { label = "SIO2" }
+                eif vid == 9 { label = "+3.3V" }
+                eif vid == 10 { label = "VTT" }
+                eif vid == 11 { label = "VREF" }
+                eif vid == 12 { label = "VSB" }
+                eif vid == 13 { label = "AVSB" }
+                eif vid == 14 { label = "VBAT" }
+                if vs != "" { vs = vs + "   " }
+                vs = vs + label + " " + one
+            }
+            vi = vi + 1
+        }
+        rows.add(["电压（" + _str(vn) + " 路）", (if vs != "" then vs else "—")])
+    }
+    string warn = hw.warnings()
+    if warn != "" { rows.add(["降级说明", warn]) }
+    return rows
+}
+
+func rowsDisk(): Array {
+    Array rows = []
+    rows.add(["主硬盘", hw.disk()])
+    Dict hp = hw.diskHealth(0)
+    if hp["ok"] as bool {
+        string line = _str(hp["health"]) + " % / 通电 " + _str(hp["hours"]) + " 小时"
+        float wgb = hp["writtenGb"] as float
+        if wgb >= 0.0 {
+            float g = wgb / 1024.0
+            if g >= 1.0 { line = line + " / 写入 " + _str(maths.roundi(g)) + " TB" }
+            else { line = line + " / 写入 " + _str(maths.roundi(wgb)) + " GB" }
+        }
+        rows.add(["磁盘健康", line])
+    } else {
+        rows.add(["磁盘健康", "未读取（NVMe 本机通道不支持）"])
+    }
+    Dict s = hw.snapshot()
+    rows.add(["磁盘温度", f1(s["disk"] as float) + " ℃"])
+    return rows
+}
+
+func rowsDisplay(): Array {
+    Array rows = []
+    Dict d = hw.staticInfo()
+    Dict s = hw.snapshot()
+    rows.add(["显卡型号", hw.gpu()])
+    int gl = s["gpuLoad"] as int
+    rows.add(["GPU 温度", f1(s["gpu"] as float) + " ℃ ｜ 负载 " + (if gl < 0 then "—" else _str(gl) + " %")])
+    string pnp = sv(d, "gpuPnpId")
+    if pnp != "" { rows.add(["PNP 标识", pnp]) }
+    rows.add(["显示器", hw.monitorInfo()])
+    rows.add(["网卡", hw.net()])
+    rows.add(["声卡", hw.audio()])
+    return rows
+}
+
+// 每核详情：**按物理核**成对显示（超线程时线程 2i / 2i+1 是同一颗核）
+//   ★ 2026-11-29（用户要求）：不再单开「核心」页，而是作为「处理器」页的行。
+//   为什么不用"单元格里塞容器"：每核是一行数据，直接用表格行更省事、也不受单元格高度限制；
+//   Table 的 set_cell_builder 留给真正需要行内自定义布局的场合（见 leno_gui/自测/test_table_cell_widget.leno）
+func coreRows(): Array[Array[string]] {
+    Array[Array[string]] rows = []
+    Dict cj = decodeCpu()
+    int cores = si(cj, "cores")
+    int nthreads = si(cj, "threads")
+    if cores <= 0 { return rows }
+    var mhzArr = cj.get("coreMhz", null)
+    var tmpArr = cj.get("coreTemps", null)
+    var ratArr = cj.get("coreRatioNow", null)
+    bool ht = nthreads >= cores * 2
+    int c = 0
+    while c < cores {
+        int t0 = c
+        int t1 = c
+        if ht { t0 = c * 2; t1 = c * 2 + 1 }
+        int m0 = 0
+        int m1 = 0
+        int v0 = -1
+        int v1 = -1
+        if mhzArr is Array => ma {
+            if t0 < ma.len() { m0 = _int(ma[t0]) }
+            if t1 < ma.len() { m1 = _int(ma[t1]) }
+        }
+        if tmpArr is Array => ta {
+            if t0 < ta.len() { v0 = _int(ta[t0]) }
+            if t1 < ta.len() { v1 = _int(ta[t1]) }
+        }
+        int mbest = if m0 > m1 then m0 else m1
+        string s = ""
+        if mbest > 0 { s = _str(mbest) + " MHz" }
+        if ratArr is Array => ra {
+            if t0 < ra.len() {
+                int rv = _int(ra[t0])
+                if rv > 0 {
+                    if s != "" { s = s + " ｜ " }
+                    s = s + _str(rv) + "x"
+                }
+            }
+        }
+        string s0 = if v0 > 0 then _str(v0) + " ℃" else "—"
+        string s1 = if v1 > 0 then _str(v1) + " ℃" else "—"
+        if s != "" { s = s + " ｜ " }
+        s = s + (if ht then s0 + " / " + s1 else s0)
+        if ht { s = s + "（线程 " + _str(t0) + "/" + _str(t1) + "）" }
+        rows.add(["核心 " + _str(c), s])
+        c = c + 1
+    }
+    return rows
+}
+
+// ------------------------------------------------------------------ 主程序
+
+Array[Table] gTbl = []
+int gActive = 0
+
+func rebuildPage(int page) {
+    if page < 0 or page >= gTbl.len() { return }
+    Array rows = []
+    if page == 0 { rows = rowsOverview() }
+    eif page == 1 { rows = rowsCpu() }
+    eif page == 2 { rows = rowsMem() }
+    eif page == 3 { rows = rowsBoard() }
+    eif page == 4 { rows = rowsDisk() }
+    eif page == 5 { rows = rowsDisplay() }
+    gTbl[page].set_rows(rows)
+}
+
+main() {
+    _console(false)
+    if not hw.available() {
+        print("LenoHw 原生库没加载上：" + hw.libPath())
+        print("检查 build/leno_module/LenoHw/lib/win/hwcore.dll 是否存在")
+        return
+    }
+
+    // 先碰一次传感器：让模块把驱动装起来（不然 CPU 细节只有 cpuid-only）
+    float _warm = hw.cpuTemp()
+
+    // 窗口/任务栏图标（与 exe 图标同一张图；路径必须走 res_dir，单文件打包后资源在缓存目录）
+    var win = SDL3.createWindow({title: "Leno 硬件信息", w: 1000, h: 780, flags: WindowFlag.RESIZABLE,
+                                 icon: dirs.join(dirs.res_dir(), "images/app.png")})
+    if not win.ok {
+        print("窗口创建失败（无显示器 / 视频驱动不可用）")
+        return
+    }
+    win.addTimer(1000, func() { })   // 静止不重绘 ⇒ 定时叫醒
+
+    Label titleLbl = win.addLabel({x: 16, y: 10, text: hw.machine(),
+                                   font_size: 19, text_color: #FFFFFFFF})
+    Label subLbl = win.addLabel({x: 18, y: 40, text: hw.osName(),
+                                 font_size: 12, text_color: #7C8AA6FF})
+
+    var rescan = win.addButton({x: 856, y: 14, w: 128, h: 36, text: "重新扫描",
+                                font_size: 14, bg_color: #2F6DF6FF,
+                                text_color: #FFFFFFFF, radius: 6})
+
+    // ★ 2026-11-29：分页 —— 每页一张 Table，只重建当前页
+    var tabs = win.addTabControl({
+        x: 12, y: 68, w: 976, h: 664,
+        tabs: ["概览", "处理器", "内存", "主板", "存储", "显示与网络"],
+        active: 0
+    })
+    Array[string] tnames = ["概览", "处理器", "内存", "主板", "存储", "显示与网络"]
+    int ti = 0
+    while ti < tnames.len() {
+        Table t = SDL3.createTable({
+            x: 0, y: 0, w: 976, h: 632,
+            headers: ["项目", "值"],
+            col_widths: [190.0, 770.0],
+            item_h: 24.0,
+            font_size: 13
+        })
+        gTbl.add(t)
+        tabs.addToPage(ti, t as Widget, 0.0, 0.0)
+        ti = ti + 1
+    }
+    tabs.on_change(func(int idx) {
+        gActive = idx
+        rebuildPage(idx)
+    })
+
+    Label statusLbl = win.addLabel({x: 16, y: 744,
+                                    text: "静态信息采集耗时 " + _str(hw.usedMs()) + " ms",
+                                    font_size: 11, text_color: #6B7A99FF})
+
+    // 首轮：把所有页都填一次（切过去就是热的，不用等刷新）
+    ti = 0
+    while ti < tnames.len() {
+        rebuildPage(ti)
+        ti = ti + 1
+    }
+
+    rescan.on_click(func() {
+        rebuildPage(0)
+        rebuildPage(1)
+        rebuildPage(2)
+        rebuildPage(3)
+        rebuildPage(4)
+        rebuildPage(5)
+        titleLbl.set_text(hw.machine())
+        subLbl.set_text(hw.osName())
+        statusLbl.set_text("已重新扫描 · 静态信息采集耗时 " + _str(hw.usedMs()) + " ms")
+    })
+
+    var autoExit = -1
+    var envExit = _env("HWVIEW_EXIT_MS")
+    if envExit is string => es { autoExit = _int(es) }
+    int t0 = _int(times.ms())
+    int lastMs = 0
+    bool first = true
+
+    win.run(
+        func(Event e): bool {
+            if e.isQuit() or e.isWindowClose() { return false }
+            if e.isKeyDown() and e.scancode() == Scancode.ESCAPE { return false }
+            if autoExit > 0 and _int(times.ms()) - t0 > autoExit { return false }
+            return true
+        },
+        func(Renderer r) {
+            r.setColor(#0F1320FF)
+            r.clear()
+
+            int now = _int(times.ms())
+            if not first and now - lastMs < 900 { return }
+            first = false
+            lastMs = now
+
+            // 只刷新当前页（概览/主板有实时温度；其余静态页重建也无害）
+            rebuildPage(gActive)
+        }
+    )
+}

@@ -1,0 +1,20 @@
+# resource.toml — 打包资源配置（独立于 leno.toml）
+#
+# 与 文件管理器\resource.toml 同口径：
+#   onefile   = true            → 单文件模式：库与资源内嵌进 exe，首次运行解包到用户缓存目录
+#   icon      = "app.ico"       → 打包产物的应用图标（Windows 只认 .ico）
+#   resources = ["images/**"]   → 窗口图标 images/app.png（运行期 `icon:` 用 res_dir 取 ✓）
+#
+# ★ 2026-11-29：app.ico **必须**用本仓工具从 PNG 转，别拿第三方多尺寸 ico：
+#     D:\CLeno\Leno\build\leno.exe tools\png_to_ico.leno "images\app.png" "app.ico"
+#   工具把 256×256 的 PNG **原样**封进 ICO 容器（不重新编码）⇒ 图标不糊；
+#   源图就是 images/app.png，窗口图标与 exe 图标因此永远是同一张 ✓
+#
+# 打包命令（在应用目录执行，-o 相对当前目录）：
+#   D:\CLeno\Leno\build\leno.exe -p --no-console -o=dist hw_viewer.leno
+#   → dist\hw_viewer.exe，双击即可，不依赖同目录任何 dll
+
+[pack]
+onefile   = true
+icon      = "app.ico"
+resources = ["images/**"]

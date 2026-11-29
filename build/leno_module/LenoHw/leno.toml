@@ -1,0 +1,25 @@
+[package]
+name = "LenoHw"
+version = "0.1.0"
+description = "Leno 硬件信息模块：机型/CPU/内存/显卡/主板/显示器/磁盘/网卡/声卡 + CPU/GPU/磁盘/主板温度与机箱风扇"
+authors = ""
+license = "MIT"
+
+[modules]
+root = "lib"
+
+# ==================== 原生库 ====================
+# 布局与 LenoQR / LenoSDL3 / LenoSqlite 一致：按平台分目录
+#     lib/win/hwcore.dll    ← win 键（随包提供，src/build_dll.bat 产出）
+#     lib/linux/libhwcore.so ← linux 键（**暂不声明**：还没有产物）
+#
+# 规则来自 LenoQR 的教训，照抄：声明了而文件不存在 ⇒ 打包直接报错；
+# 反过来，把 Linux 键写成 Windows 产物也是"假通过"。所以 Linux 产物出来之前
+# 这里只列 win 键 —— 你在 Linux 上编出 lib/linux/libhwcore.so 之后，加一行即可：
+#     linux = "lib/linux/libhwcore.so"
+#
+# Windows 侧不需要用户另装驱动：hwcore.dll 内嵌了两个签名驱动（WinRing0x64.sys /
+# RwDrv.sys），设备打不开时自己 CreateService + StartService，进程退出时 DllMain
+# 自动停掉并删除（随用随删）。代价是运行进程需要管理员权限。
+[native-libs.hwcore]
+win = "lib/win/hwcore.dll"

@@ -1,0 +1,123 @@
+// hw_info.leno -- 静态硬件信息（纯 Leno 层，只跟 JSON 打交道，不碰 clib）
+//
+// 数据来源：hw_native.info_json() → hwcore.dll 的 HWCORE_InfoJson()
+// 字段（与 C 侧一致）：ok/version/usedMs/flags/machine/os/cpu/cpuCores/cpuThreads/
+//   cpuMhz/cpuBaseMhz/mem/memTotalMB/memCount/gpu/gpuPnpId/gpuVramMB/board/bios/
+//   monitor/monitorCount/monitorInchX10/disk/diskBytes/diskIsSsd/net/audio/memdev[]/warnings
+//
+// 用法：
+//   var d = hw.staticInfo()
+//   print(hw.machine())          // "微星 MS-7D99 台式电脑"
+//   var rows = hw.summary()      // [[名称, 值], ...] 直接喂界面表格
+import "hw_native.leno" as nat
+import jsons
+
+// 原始 JSON 串（失败返回 ""）
+export func raw(): string {
+    return nat.info_json(16384)
+}
+
+// 全量字典（失败返回空字典，不抛错）
+export func staticInfo(): Dict {
+    string s = raw()
+    if s == "" { return {} }
+    var d = jsons.decode(s) as Dict
+    if d == null { return {} }
+    return d
+}
+
+// ---------- 取值助手（缺键 / null ⇒ 默认值） ----------
+func sv(Dict d, string k): string {
+    if not d.has(k) { return "" }
+    var v = d[k]
+    if v == null { return "" }
+    return _str(v)
+}
+
+func si(Dict d, string k): int {
+    string s = sv(d, k)
+    if s == "" { return 0 }
+    return _int(s)
+}
+
+func orDash(string s): string {
+    if s == "" { return "—" }
+    return s
+}
+
+// ---------- 单项字段 ----------
+export func machine(): string { return orDash(sv(staticInfo(), "machine")) }
+export func osName(): string { return orDash(sv(staticInfo(), "os")) }
+export func cpu(): string { return orDash(sv(staticInfo(), "cpu")) }
+export func memory(): string { return orDash(sv(staticInfo(), "mem")) }
+export func gpu(): string { return orDash(sv(staticInfo(), "gpu")) }
+export func board(): string { return orDash(sv(staticInfo(), "board")) }
+export func bios(): string { return orDash(sv(staticInfo(), "bios")) }
+export func monitorInfo(): string { return orDash(sv(staticInfo(), "monitor")) }
+export func disk(): string { return orDash(sv(staticInfo(), "disk")) }
+export func net(): string { return orDash(sv(staticInfo(), "net")) }
+export func audio(): string { return orDash(sv(staticInfo(), "audio")) }
+export func warnings(): string { return sv(staticInfo(), "warnings") }
+
+// ---------- 复合字段 ----------
+// 处理器行：名字 + 核心/线程（名字里已带时不会重复拼，C 侧已处理）
+export func cpuLine(): string {
+    Dict d = staticInfo()
+    string name = sv(d, "cpu")
+    if name == "" { return "—" }
+    int cores = si(d, "cpuCores")
+    int threadCount = si(d, "cpuThreads")
+    if cores > 0 and _str(name).find("核") < 0 {
+        return name + "（" + _str(cores) + " 核 " + _str(threadCount) + " 线程）"
+    }
+    return name
+}
+
+// 内存条逐条：Array[Dict] {slot, vendor, part, sizeMB, speedMTs}
+export func memDevices(): Array {
+    Dict d = staticInfo()
+    var arr = d["memdev"] as Array
+    if arr == null { return [] }
+    return arr
+}
+
+// 内存条一行文案："DIMMA2 16GB DDR4-3600 / DIMMB2 16GB DDR4-3600"
+export func memLine(): string {
+    var arr = memDevices()
+    if arr.len() == 0 { return memory() }
+    string out = ""
+    int i = 0
+    while i < arr.len() {
+        var e = arr[i] as Dict
+        if e != null {
+            string slot = sv(e, "slot")
+            string size = sv(e, "sizeMB")
+            string speed = sv(e, "speedMTs")
+            string one = slot + " " + size + "MB"
+            if speed != "" { one = one + " / " + speed + "MT/s" }
+            if out == "" { out = one } else { out = out + " ｜ " + one }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// ---------- 给界面/表格用的扁平清单 ----------
+// 顺序与鲁大师总览一致：处理器 / 内存 / 显卡 / 主板 / 显示器 / 主硬盘 / 网卡 / 声卡
+export func summary(): Array {
+    Dict d = staticInfo()
+    Array rows = []
+    rows.add(["处理器", cpuLine()])
+    rows.add(["内存", memory()])
+    rows.add(["显卡", orDash(sv(d, "gpu"))])
+    rows.add(["主板", orDash(sv(d, "board"))])
+    rows.add(["显示器", orDash(sv(d, "monitor"))])
+    rows.add(["主硬盘", orDash(sv(d, "disk"))])
+    rows.add(["网卡", orDash(sv(d, "net"))])
+    rows.add(["声卡", orDash(sv(d, "audio"))])
+    return rows
+}
+
+// 采集耗时（ms）与数据层标记，诊断用
+export func usedMs(): int { return si(staticInfo(), "usedMs") }
+export func flags(): int { return si(staticInfo(), "flags") }

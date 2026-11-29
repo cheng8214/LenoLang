@@ -1,0 +1,96 @@
+// Hw.leno -- LenoHw 入口（用户只需 import "Hw"）
+//
+// 用法：
+//   import "Hw" as hw
+//   if not hw.available() { print("hwcore 库没加载上：" + hw.path()); return }
+//   print(hw.machine())                 // 微星 MS-7D99 台式电脑
+//   print(hw.cpuTemp())                 // 41.0
+//   print(hw.boardTemp(0))              // 50.5（主板第 0 通道）
+//   print(hw.firstFanSpeed())           // 1180
+//   for hw.summary() to row { print(row[0] + " : " + row[1]) }
+//   hw.shutdown()                       // 提前释放驱动（正常退出 DllMain 已自动做）
+//
+// 本文件只做转发，逻辑分别在：
+//   hw_native.leno  原生库声明 / ffi.load / 薄包装（唯一碰 clib 的地方）
+//   hw_info.leno    静态硬件信息（JSON → Dict，纯 Leno）
+//   hw_sensor.leno  传感器（每硬件一个函数）
+import "hw_native.leno" as nat
+import "hw_info.leno" as info
+import "hw_sensor.leno" as sns
+
+// ==================== 库状态 ====================
+export func available(): bool { return nat.available() }
+export func libPath(): string { return nat.path() }
+export func libName(): string { return nat.lib_name() }
+// 0x0700 = 7.0
+export func version(): int { return nat.version() }
+// 停止并删除本次自动装载的驱动服务（WinRing0 / RwDrv）
+export func shutdown(): int { return nat.shutdown() }
+// "不可用"温度哨兵值（-1000.0）
+export func NO_TEMP(): float { return nat.NO_TEMP }
+
+// ==================== 静态信息 ====================
+export func staticInfo(): Dict { return info.staticInfo() }
+export func rawJson(): string { return info.raw() }
+export func machine(): string { return info.machine() }
+export func osName(): string { return info.osName() }
+export func cpu(): string { return info.cpu() }
+export func cpuLine(): string { return info.cpuLine() }
+export func memory(): string { return info.memory() }
+export func memDevices(): Array { return info.memDevices() }
+export func memLine(): string { return info.memLine() }
+export func gpu(): string { return info.gpu() }
+export func board(): string { return info.board() }
+export func bios(): string { return info.bios() }
+export func monitorInfo(): string { return info.monitorInfo() }
+export func disk(): string { return info.disk() }
+export func net(): string { return info.net() }
+export func audio(): string { return info.audio() }
+export func warnings(): string { return info.warnings() }
+// [[名称, 值], ...] 八行，直接喂界面表格
+export func summary(): Array { return info.summary() }
+export func usedMs(): int { return info.usedMs() }
+
+// ==================== 传感器（每硬件一个） ====================
+export func cpuTemp(): float { return sns.cpuTemp() }
+export func cpuJson(): string { return sns.cpuJson() }
+
+export func gpuCount(): int { return sns.gpuCount() }
+export func gpuTemp(int index): float { return sns.gpuTemp(index) }
+export func gpuLoad(int index): int { return sns.gpuLoad(index) }
+export func gpuFanSpeed(int index): int { return sns.gpuFanSpeed(index) }
+
+export func diskCount(): int { return sns.diskCount() }
+export func diskTemp(int index): float { return sns.diskTemp(index) }
+export func diskHealth(int index): Dict { return sns.diskHealth(index) }
+// ★ 2026-11-29：CPU 总占用 / 内存占用（%）；读不到 -1
+export func cpuLoad(): int { return sns.cpuLoad() }
+export func memLoad(): int { return sns.memLoad() }
+// ★ 2026-11-29：电池 {ok, percent, ac}；无电池 ok=false
+export func battery(): Dict { return sns.battery() }
+
+export func boardTempCount(): int { return sns.boardTempCount() }
+export func boardTemp(int index): float { return sns.boardTemp(index) }
+export func boardTemps(): Array { return sns.boardTemps() }
+
+export func sioFanCount(): int { return sns.sioFanCount() }
+export func sioFanSpeed(int index): int { return sns.sioFanSpeed(index) }
+export func firstFanSpeed(): int { return sns.firstFanSpeed() }
+export func sioInfo(): Dict { return sns.sioInfo() }
+// ★ 2026-11-29 诊断：{ok, chipId, revision} —— 白名单外的芯片也会报出探测到的原始 id
+export func sioRawId(): Dict { return sns.sioRawId() }
+// ★ 2026-11-29 诊断：RwDrv 装载到哪一步 {stage, sysErr}
+export func sioDrvDiag(): Dict { return sns.sioDrvDiag() }
+// ★ 2026-11-29 诊断：温度通道名编号（1=PECI_0 2=CPUTIN 3=SYSTIN 4..7=AUXTIN0..3；0=未知）
+export func boardTempNameId(int index): int { return sns.boardTempNameId(index) }
+// ★ 2026-11-29：SIO 型号编号（0=未知；对照见 hw_native.sio_model_id 注释）
+export func sioModelId(): int { return sns.sioModelId() }
+// ★ 2026-11-29：电压通道
+export func voltCount(): int { return sns.voltCount() }
+export func volt(int index): float { return sns.volt(index) }
+export func voltNameId(int index): int { return sns.voltNameId(index) }
+
+// 一次取齐：{cpu, gpu, gpuLoad, disk, board, board2, fan, sioOk, chipId}
+export func snapshot(): Dict { return sns.snapshot() }
+// 温度是否算拿到了（> -100）
+export func okTemp(float v): bool { return sns.okTemp(v) }

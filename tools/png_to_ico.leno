@@ -1,33 +1,46 @@
-// png_to_ico.leno — 把一张 PNG **原样**封进 ICO 容器（给 resource.toml 的 `[pack] icon` 用 ✓）
-//
-// 为什么需要它：打包 exe 时 Windows **只认 .ico** —— 图标是 PE 资源（RT_GROUP_ICON / RT_ICON），
-//   PNG/JPG 必须先转成 ICO 容器 ✗（见 LenoDocsSrc/site/单文件打包使用指南.html §4.2 ✓）
-// 但 ICO 里的图像数据是**原样搬运**的 ✓ ⇒ 直接把 PNG 字节塞进 ICO 容器就行，
-//   **不需要解码、不需要重新编码** ✓✓ ⇒ 本工具也就**不依赖 SDL3**，只写 22 字节头 + 原 PNG ✓
+// png_to_ico.leno — PNG → **标准多尺寸 ICO**（给 resource.toml 的 `[pack] icon` 用 ✓）
 //
 // 用法：
 //   build\leno.exe tools\png_to_ico.leno <输入.png> [输出.ico]
 //   不给输出 ⇒ 同目录同名、扩展名换 .ico ✓
-//   例：build\leno.exe tools\png_to_ico.leno leno_gui\应用\音乐下载器\images\index.png leno_gui\应用\音乐下载器\app.ico
 //
-// ⚠ 两条边界（都在下面明确报错，不产出坏文件 ✗）：
-//   · 输入必须是 PNG（查 8 字节签名 ✓）
-//   · 单条上限 256×256，且本工具**不缩放** ⇒ 超了直接报错（先拿别的工具缩 ✓）
-//     想要"大图标"清晰，请给 **256×256** 的 PNG：48×48 会被系统放大 ⇒ 发虚 ✗
+// ★★ 2026-11-29 重写（用户实测：只有一张 256 PNG 的 ico，打包后 **exe 图标不显示**）★★
+//   原因：Windows 的小图标视图（任务栏 32×32、资源管理器 48×48）要 **BMP(DIB) 条目**；
+//   只给一条 256 PNG 时多数场合直接空白（"ico 不是标准的 ico"就是这个）。
+//   ⇒ 固定产出 **7 条**：16/24/32/48/64/128 用 32bpp BMP，256 用 PNG（Vista 起允许，体积小）。
+//     小尺寸按 `tools/lib/image_ops.leno` 的 box 滤波缩放（与 resize_png 同一份实现 ✓）
 //
-// 实现要点：
-//   · 读文件走 `files.open(p, "rb").read()` —— `files.read()` 是**文本语义**、会剥 UTF-8 BOM ✗
-//   · 写文件走 `files.write()`（原生是 `"wb"` + `fwrite(str->chars, 1, str->len)` ⇒ 按长度写、二进制安全 ✓）
-//     ⚠ 它返回 **null**（不是 bool）⇒ 不能写 `if not files.write(...)` ✗；本工具**写完再读回来对比字节数** ✓
-//   · 字节拼装一律走 ffi 原语（`write_byte` / `write_le_i16` / `write_le_i32` / `read_be_i32` ✓）
+// 输入要求：**256×256 的 PNG**（不是就先跑 resize_png，本工具不改尺寸）
+//
+// 实现要点（踩过的）：
+//   · 读文件走 `files.open(p, "rb").read()`；长度一律 `byte_len()`（`len()` 是码点数 ✗）
+//   · `files.write()` 返回 null（不是 bool）⇒ 写完**读回来比字节数** ✓
+//   · 像素：`SDL3.pngFileToPixels` 统一给 **ARGB8888**，内存字节序 B,G,R,A ✓
+//   · BMP 行**自底向上**、每行 4 字节对齐；AND 掩码里 alpha==0 的位置 1 ✓
 import ffi
 import files
+import "SDL3" as SDL3
+import "lib/image_ops.leno" as img
+
+// 固定尺寸表（256 用 PNG，其余 BMP）
+func ico_sizes(): Array[int] {
+    return [256, 128, 64, 48, 32, 24, 16]
+}
+
+func mask_row_bytes(int s): int {
+    return ((s + 31) / 32) * 4
+}
+
+// 一条 32bpp BMP 条目：BITMAPINFOHEADER(40) + XOR 位图 + AND 掩码
+func bmp_entry_bytes(int s): int {
+    return 40 + s * s * 4 + mask_row_bytes(s) * s
+}
 
 main() {
     var args = _args()
     if args.len() < 1 {
         print("用法: leno tools\\png_to_ico.leno <输入.png> [输出.ico]\n")
-        print("  不给输出 ⇒ 同目录同名、扩展名换 .ico\n")
+        print("  输入必须是 256×256 的 PNG（要缩先跑 tools\\resize_png.leno）\n")
         _exit(1)
     }
     string src = _str(args[0])
@@ -45,71 +58,147 @@ main() {
         _exit(1)
     }
 
-    // ① 读原始字节（二进制模式：不做任何处理 ✓）
+    // ① 原 PNG 字节（256 那条原样嵌）
     var f = files.open(src, "rb")
     string png = f.read()
     f.close()
-    // ⚠ 必须用 `byte_len()`：`len()` 是**码点数** ✗，PNG 里全是任意字节 ⇒ 拿它当缓冲大小会越界 ✗
-    int n = png.byte_len()
-    if n < 24 {
-        print("[ico] 文件太小，不像 PNG：" + _str(n) + " 字节\n")
+    int pngN = png.byte_len()
+    if pngN < 24 {
+        print("[ico] 文件太小，不像 PNG：" + _str(pngN) + " 字节\n")
         _exit(1)
     }
 
-    Ptr[u8] p = ffi.malloc(n)
-    ffi.write_bytes(p, 0, png)
-
-    // ② 校签名 + 取宽高（PNG：8 字节签名 + 4 长度 + 4 类型 ⇒ 宽在 16..19、高在 20..23，**大端** ✓）
-    if ffi.read_byte(p, 0) != 0x89 or ffi.read_byte(p, 1) != 0x50
-       or ffi.read_byte(p, 2) != 0x4E or ffi.read_byte(p, 3) != 0x47 {
-        print("[ico] 这不是 PNG（8 字节签名不对）\n")
-        ffi.free(p)
+    // ② 解码成 ARGB8888 像素（缩小小尺寸用）
+    var dec = SDL3.pngFileToPixels(src)
+    if dec.len() == 0 {
+        print("[ico] PNG 解码失败（SDL3_image 不可用？）：" + src + "\n")
         _exit(1)
     }
-    int w = ffi.read_be_i32(p, 16)
-    int h = ffi.read_be_i32(p, 20)
-    if w <= 0 or h <= 0 or w > 256 or h > 256 {
-        print("[ico] 尺寸不支持：" + _str(w) + "x" + _str(h)
-              + "（ICO 单条上限 256×256，且本工具不缩放 ⇒ 请先缩到 ≤256 ✓）\n")
-        ffi.free(p)
+    int sw = dec.get("w", 0)
+    int sh = dec.get("h", 0)
+    int spitch = dec.get("pitch", 0)
+    Ptr[u8] spx = dec.get("pixels", null) as Ptr[u8]
+    if sw != 256 or sh != 256 or spx == null {
+        print("[ico] 源图必须是 **256×256** 的 PNG（当前 " + _str(sw) + "×" + _str(sh)
+              + "）；先跑 build\\leno.exe tools\\resize_png.leno <图> 256x256\n")
         _exit(1)
     }
 
-    // ③ 22 字节 ICO 头 = ICONDIR(6) + ICONDIRENTRY(16)，之后紧跟**原 PNG 数据** ✓
-    Ptr[u8] hdr = ffi.malloc(22)
-    ffi.write_le_i16(hdr, 0, 0)                             // reserved
-    ffi.write_le_i16(hdr, 2, 1)                             // type: 1 = icon
-    ffi.write_le_i16(hdr, 4, 1)                             // count: 1 张
-    ffi.write_byte(hdr, 6, if w >= 256 then 0 else w)        // 宽（**0 表示 256** ✓）
-    ffi.write_byte(hdr, 7, if h >= 256 then 0 else h)        // 高（同上 ✓）
-    ffi.write_byte(hdr, 8, 0)                               // 调色板色数（0 = 真彩 ✓）
-    ffi.write_byte(hdr, 9, 0)                               // reserved
-    ffi.write_le_i16(hdr, 10, 1)                            // color planes
-    ffi.write_le_i16(hdr, 12, 32)                           // bits per pixel
-    ffi.write_le_i32(hdr, 14, n)                            // 图像数据字节数（= PNG 原样长度 ✓）
-    ffi.write_le_i32(hdr, 18, 22)                           // 数据偏移 = 6 + 16 ✓
+    // ③ 算总长与各条偏移
+    Array[int] sizes = ico_sizes()
+    int n = sizes.len()
+    Array[int] ebytes = []
+    Array[int] eoffs = []
+    int cur = 6 + 16 * n
+    for sizes to s {
+        int b = if s >= 256 then pngN else bmp_entry_bytes(s)
+        ebytes.add(b)
+        eoffs.add(cur)
+        cur = cur + b
+    }
+    int total = cur
 
-    // ④ 拼起来（头 + 原 PNG）写盘
-    string out = ffi.read_bytes(hdr, 0, 22) + png
-    files.write(dst, out)
+    Ptr[u8] out = ffi.malloc(total)
+    if out == null {
+        print("[ico] 内存分配失败（" + _str(total) + " 字节）\n")
+        _exit(1)
+    }
 
-    // ⑤ 写完**读回来对比字节数**（`files.write` 不返回成败 ⇒ 自己验 ✓）
-    int total = 22 + n
+    // ④ ICO 头 + 目录
+    ffi.write_le_i16(out, 0, 0)
+    ffi.write_le_i16(out, 2, 1)
+    ffi.write_le_i16(out, 4, n)
+    int i = 0
+    while i < n {
+        int s = sizes[i]
+        int doff = 6 + i * 16
+        ffi.write_byte(out, doff, if s >= 256 then 0 else s)
+        ffi.write_byte(out, doff + 1, if s >= 256 then 0 else s)
+        ffi.write_byte(out, doff + 2, 0)
+        ffi.write_byte(out, doff + 3, 0)
+        ffi.write_le_i16(out, doff + 4, 1)
+        ffi.write_le_i16(out, doff + 6, 32)
+        ffi.write_le_i32(out, doff + 8, ebytes[i])
+        ffi.write_le_i32(out, doff + 12, eoffs[i])
+        i = i + 1
+    }
+
+    // ⑤ 逐条写数据
+    i = 0
+    while i < n {
+        int s = sizes[i]
+        int base = eoffs[i]
+        if s >= 256 {
+            ffi.write_bytes(out, base, png)
+        } else {
+            int mrow = mask_row_bytes(s)
+            ffi.write_le_i32(out, base + 0, 40)
+            ffi.write_le_i32(out, base + 4, s)
+            ffi.write_le_i32(out, base + 8, s * 2)   // 高 = 2×s（XOR + AND）
+            ffi.write_le_i16(out, base + 12, 1)
+            ffi.write_le_i16(out, base + 14, 32)
+            ffi.write_le_i32(out, base + 16, 0)      // BI_RGB
+            ffi.write_le_i32(out, base + 20, 0)
+            ffi.write_le_i32(out, base + 24, 0)
+            ffi.write_le_i32(out, base + 28, 0)
+            ffi.write_le_i32(out, base + 32, 0)
+            ffi.write_le_i32(out, base + 36, 0)
+
+            Ptr[u8] px = ffi.malloc(s * s * 4)
+            if px == null {
+                print("[ico] 缩放缓冲分配失败（" + _str(s) + "）\n")
+                ffi.free(out)
+                _exit(1)
+            }
+            img.resizeAuto(sw, sh, spx, spitch, s, s, px, false)
+
+            int xorOff = base + 40
+            int andOff = xorOff + s * s * 4
+            int k = 0
+            while k < mrow * s {                     // 掩码先清零（malloc 不清零 ✓）
+                ffi.write_byte(out, andOff + k, 0)
+                k = k + 1
+            }
+            int row = 0
+            while row < s {
+                int sy = s - 1 - row                 // BMP 自底向上
+                int rowBase = xorOff + row * s * 4
+                int andRow = andOff + row * mrow
+                int col = 0
+                while col < s {
+                    int so = sy * s * 4 + col * 4
+                    int dof = rowBase + col * 4
+                    int a = ffi.read_byte(px, so + 3)
+                    ffi.write_byte(out, dof, ffi.read_byte(px, so))
+                    ffi.write_byte(out, dof + 1, ffi.read_byte(px, so + 1))
+                    ffi.write_byte(out, dof + 2, ffi.read_byte(px, so + 2))
+                    ffi.write_byte(out, dof + 3, a)
+                    if a == 0 {
+                        int bit = 7 - (col % 8)
+                        int bpos = andRow + col / 8
+                        ffi.write_byte(out, bpos, ffi.read_byte(out, bpos) | (1 << bit))
+                    }
+                    col = col + 1
+                }
+                row = row + 1
+            }
+            ffi.free(px)
+        }
+        i = i + 1
+    }
+
+    // ⑥ 写盘 + 回读校验
+    string blob = ffi.read_bytes(out, 0, total)
+    files.write(dst, blob)
     var chk = files.open(dst, "rb")
-    int got = chk.read().byte_len()          // 二进制 ⇒ 同样要按字节比 ✓
+    int got = chk.read().byte_len()
     chk.close()
     bool ok = got == total
-    print("[ico] " + (if ok then "完成" else "**写盘异常**") + "：" + dst
-          + "\n      尺寸 " + _str(w) + "x" + _str(h)
-          + " · PNG 原样 " + _str(n) + " 字节 · 合计 " + _str(total)
-          + " 字节 · 回读 " + _str(got) + " 字节"
+    print("[ico] " + (if ok then "完成" else "**写盘异常**") + "：" + dst + "\n")
+    print("      7 条：256(PNG) + 128/64/48/32/24/16(BMP 32bpp) · 合计 "
+          + _str(total) + " 字节 · 回读 " + _str(got) + " 字节"
           + (if ok then " ✓" else " ✗") + "\n")
-    if w < 256 or h < 256 {
-        print("      ⚠ 源图不足 256×256 ⇒ 资源管理器的\"大图标\"会被系统放大、发虚 ✗\n"
-              + "        建议换一张 256×256 的 PNG 重新生成 ✓\n")
-    }
 
-    ffi.free(p)
-    ffi.free(hdr)
+    ffi.free(out)
     if not ok { _exit(1) }
 }

@@ -1,0 +1,444 @@
+// hw_native.leno -- hwcore 原生库的 clib 声明 + 薄包装
+//
+// 唯一事实来源：src/hwcore.h 的导出函数。改这里的签名必须同步改那边。
+//
+// 约定（与 C 侧逐字一致）：
+//   0 = 成功；-1 = 该硬件/通道不支持；-2 = 参数非法
+//   *Json：返回写入字节数；cch 不足返回 -need（绝对值 = 所需字节数）
+//
+// ★ 为什么所有 clib 调用都关在这个文件里（照 LenoQR 的教训）：
+//   clib 类型**跨文件**当函数返回类型时，语义层会把它当成 "struct hwcore"，
+//   于是 `l.HWCORE_GetCpuTemp(...)` 报「类型 'struct hwcore' 没有方法 …」✗
+//   ⇒ 声明与调用同文件，对外的都是 int/float/string/Dict ✓
+import ffi
+
+clib hwcore {
+    i32 HWCORE_InfoJson(Ptr buf, i32 cch, Ptr outLen)
+    i32 HWCORE_CpuInfoJson(Ptr buf, i32 cch)
+    i32 HWCORE_GetCpuTemp(Ptr celsius)
+    i32 HWCORE_GetGpuCount(Ptr count)
+    i32 HWCORE_GetGpuTemp(i32 index, Ptr celsius)
+    i32 HWCORE_GetGpuLoad(i32 index, Ptr percent)
+    i32 HWCORE_GetDiskCount(Ptr count)
+    i32 HWCORE_GetDiskTemp(i32 index, Ptr celsius)
+    i32 HWCORE_GetDiskHealth(i32 index, Ptr healthPct, Ptr powerOnHours)
+    // ★ 2026-11-29：NVMe 累计写入量（GB）；非 NVMe 返回 -1
+    i32 HWCORE_GetDiskWrittenGb(i32 index, Ptr gb)
+    // ★ 2026-11-29：CPU 总占用 / 内存占用（%；读不到 -1）
+    i32 HWCORE_GetCpuLoad(Ptr percent)
+    i32 HWCORE_GetMemLoad(Ptr percent)
+    // ★ 2026-11-29：电池（笔记本）；无电池返回 -1
+    i32 HWCORE_GetBattery(Ptr percent, Ptr onAc)
+    i32 HWCORE_GetFanSpeed(i32 index, Ptr rpm)
+    i32 HWCORE_GetBoardTempCount(Ptr count)
+    i32 HWCORE_GetBoardTemp(i32 index, Ptr celsius)
+    // ★ 2026-11-29：SIO 电压（每家寄存器/增益照 LHM；EC 家族暂不支持 ⇒ count 0）
+    i32 HWCORE_GetSioVoltCount(Ptr count)
+    i32 HWCORE_GetSioVolt(i32 index, Ptr volts)
+    // ★ 2026-11-29：电压通道名编号（EC 家族 1..14；其它厂商 0）
+    i32 HWCORE_GetSioVoltNameId(i32 index)
+    i32 HWCORE_GetSioFanCount(Ptr count)
+    i32 HWCORE_GetSioFanSpeed(i32 index, Ptr rpm)
+    i32 HWCORE_GetSioInfo(Ptr chipId, Ptr revision, Ptr basePort)
+    // ★ 2026-11-29：诊断用 —— 白名单外的芯片也能报出原始 id/rev/端口
+    i32 HWCORE_GetSioRawId(Ptr chipId, Ptr revision, Ptr cfgPort)
+    // ★ 2026-11-29：RwDrv 装载诊断（stage/sysErr，见 hwcore.h）
+    i32 HWCORE_GetSioDrvDiag(Ptr stage, Ptr sysErr)
+    // ★ 2026-11-29：温度通道名编号（1..7 = PECI_0/CPUTIN/SYSTIN/AUXTIN0-3；0 = 未知）
+    i32 HWCORE_GetSioTempNameId(i32 index)
+    // ★ 2026-11-29：型号编号（M_*，0 = 未知）—— 型号名由界面映射
+    i32 HWCORE_GetSioModelId()
+    i32 HWCORE_GetVersion()
+    i32 HWCORE_ShutdownDrivers()
+}
+
+// ==================== 返回码 ====================
+export var ERR_NO_LIB   = -100   // 库没加载上（未安装 / 位数不匹配 / 文件缺失）
+export var ERR_ARG      = -2
+export var ERR_UNSUPPORTED = -1
+
+// 温度"不可用"哨兵：真实温度不会到 -1000，调用方拿它判断有没有数
+export var NO_TEMP = -1000.0
+
+// ==================== 库加载 ====================
+// 平台子目录路径优先（开发/随源码树运行时走这条，ffi.load 会把相对路径接到模块目录后）
+// 兜底裸文件名（打包后库被复制到 exe 同目录时走这条，子目录前缀会被剥掉）
+export func lib_name(): string {
+    if _os() == "windows" { return "win/hwcore.dll" }
+    return "linux/libhwcore.so"
+}
+
+export func bare_name(): string {
+    if _os() == "windows" { return "hwcore.dll" }
+    return "libhwcore.so"
+}
+
+string g_name = ""
+var g_tried = false
+var g_loaded = false
+hwcore g_lib = null
+
+export func lib(): hwcore {
+    if not g_tried {
+        g_tried = true
+        g_name = lib_name()
+        try { g_lib = ffi.load(g_name) }
+        catch e {
+            try { g_lib = ffi.load(bare_name()) }
+            catch e2 { g_lib = null }
+        }
+        g_loaded = g_lib != null
+    }
+    return g_lib
+}
+
+export func available(): bool {
+    if not g_tried { lib() }
+    return g_loaded
+}
+
+// 诊断用：实际传给 ffi.load 的库文件名
+export func path(): string {
+    if not g_tried { lib() }
+    return g_name
+}
+
+// 版本号（0x0700 = 7.0）
+export func version(): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.HWCORE_GetVersion() as int
+}
+
+// 停止并删除本进程装过的驱动服务（正常退出时 DllMain 已自动做，这里是显式通道）
+export func shutdown(): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.HWCORE_ShutdownDrivers() as int
+}
+
+// ==================== JSON 输出 ====================
+// cap 默认 16KB（本机全量 JSON 约 1.1KB，留足余量）；不足时按 -need 重试一次
+export func info_json(int cap): string {
+    var l = lib()
+    if l == null { return "" }
+    int want = cap
+    if want < 1024 { want = 1024 }
+    int round = 0
+    while round < 3 {
+        Ptr buf = ffi.malloc(want)
+        Ptr outp = ffi.malloc(4)
+        int rc = l.HWCORE_InfoJson(buf, want, outp) as int
+        string s = ""
+        if rc == 0 {
+            s = ffi.read_string(buf, 0)
+            ffi.free(outp)
+            ffi.free(buf)
+            return s
+        }
+        ffi.free(outp)
+        ffi.free(buf)
+        if rc < 0 { want = 0 - rc } else { break }
+        round = round + 1
+    }
+    return ""
+}
+
+export func cpu_json(int cap): string {
+    var l = lib()
+    if l == null { return "" }
+    Ptr buf = ffi.malloc(cap)
+    int rc = l.HWCORE_CpuInfoJson(buf, cap) as int
+    string s = ""
+    if rc >= 0 { s = ffi.read_string(buf, 0) }
+    ffi.free(buf)
+    return s
+}
+
+// ==================== 传感器薄包装 ====================
+export func cpu_temp(): float {
+    var l = lib()
+    if l == null { return NO_TEMP }
+    Ptr p = ffi.malloc(8)
+    float v = NO_TEMP
+    if (l.HWCORE_GetCpuTemp(p) as int) == 0 { v = ffi.read_double(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+export func gpu_count(): int {
+    var l = lib()
+    if l == null { return 0 }
+    Ptr p = ffi.malloc(4)
+    int n = 0
+    if (l.HWCORE_GetGpuCount(p) as int) == 0 { n = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return n
+}
+
+export func gpu_temp(int index): float {
+    var l = lib()
+    if l == null { return NO_TEMP }
+    Ptr p = ffi.malloc(8)
+    float v = NO_TEMP
+    if (l.HWCORE_GetGpuTemp(index, p) as int) == 0 { v = ffi.read_double(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+export func gpu_load(int index): int {
+    var l = lib()
+    if l == null { return -1 }
+    Ptr p = ffi.malloc(4)
+    int v = -1
+    if (l.HWCORE_GetGpuLoad(index, p) as int) == 0 { v = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+export func disk_count(): int {
+    var l = lib()
+    if l == null { return 0 }
+    Ptr p = ffi.malloc(4)
+    int n = 0
+    if (l.HWCORE_GetDiskCount(p) as int) == 0 { n = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return n
+}
+
+export func disk_temp(int index): float {
+    var l = lib()
+    if l == null { return NO_TEMP }
+    Ptr p = ffi.malloc(8)
+    float v = NO_TEMP
+    if (l.HWCORE_GetDiskTemp(index, p) as int) == 0 { v = ffi.read_double(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// 健康度 + 通电小时：返回 {ok: bool, health: int, hours: int}
+export func disk_health(int index): Dict {
+    var l = lib()
+    if l == null { return {"ok": false} }
+    Ptr hp = ffi.malloc(4)
+    Ptr poh = ffi.malloc(4)
+    int rc = l.HWCORE_GetDiskHealth(index, hp, poh) as int
+    Dict d = {"ok": false, "health": 0, "hours": 0, "writtenGb": -1.0}
+    if rc == 0 {
+        d["ok"] = true
+        d["health"] = ffi.read_int(hp, 0)
+        d["hours"] = ffi.read_int(poh, 0)
+    }
+    ffi.free(hp)
+    ffi.free(poh)
+    {
+        Ptr w = ffi.malloc(8)
+        if (l.HWCORE_GetDiskWrittenGb(index, w) as int) == 0 {
+            d["writtenGb"] = ffi.read_double(w, 0)
+        }
+        ffi.free(w)
+    }
+    return d
+}
+
+// ★ 2026-11-29：CPU 总占用（%）；读不到 -1（PDH 需要两次采样，200ms 内的调用返回 -1）
+export func cpu_load(): int {
+    var l = lib()
+    if l == null { return -1 }
+    Ptr p = ffi.malloc(4)
+    int v = -1
+    if (l.HWCORE_GetCpuLoad(p) as int) == 0 { v = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// ★ 2026-11-29：内存占用（%）；读不到 -1（GlobalMemoryStatusEx，瞬时值）
+export func mem_load(): int {
+    var l = lib()
+    if l == null { return -1 }
+    Ptr p = ffi.malloc(4)
+    int v = -1
+    if (l.HWCORE_GetMemLoad(p) as int) == 0 { v = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// ★ 2026-11-29：电池 {ok, percent, ac}；无电池 ok=false
+export func battery(): Dict {
+    var l = lib()
+    if l == null { return {"ok": false, "percent": -1, "ac": 0} }
+    Ptr a = ffi.malloc(4)
+    Ptr b = ffi.malloc(4)
+    int rc = l.HWCORE_GetBattery(a, b) as int
+    Dict d = {"ok": false, "percent": -1, "ac": 0}
+    if rc == 0 {
+        d["ok"] = true
+        d["percent"] = ffi.read_int(a, 0)
+        d["ac"] = ffi.read_int(b, 0)
+    }
+    ffi.free(a)
+    ffi.free(b)
+    return d
+}
+
+// 显卡风扇转速（NVAPI tach）；桌面风扇请用 sio_fan_speed
+export func gpu_fan_speed(int index): int {
+    var l = lib()
+    if l == null { return -1 }
+    Ptr p = ffi.malloc(4)
+    int v = -1
+    if (l.HWCORE_GetFanSpeed(index, p) as int) == 0 { v = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+export func board_temp_count(): int {
+    var l = lib()
+    if l == null { return 0 }
+    Ptr p = ffi.malloc(4)
+    int n = 0
+    if (l.HWCORE_GetBoardTempCount(p) as int) == 0 { n = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return n
+}
+
+export func board_temp(int index): float {
+    var l = lib()
+    if l == null { return NO_TEMP }
+    Ptr p = ffi.malloc(8)
+    float v = NO_TEMP
+    if (l.HWCORE_GetBoardTemp(index, p) as int) == 0 { v = ffi.read_double(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// ★ 2026-11-29：电压通道数（EC 家族返回 0）
+export func sio_volt_count(): int {
+    var l = lib()
+    if l == null { return 0 }
+    Ptr p = ffi.malloc(4)
+    int n = 0
+    if (l.HWCORE_GetSioVoltCount(p) as int) == 0 { n = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return n
+}
+
+// ★ 2026-11-29：第 index 路电压（伏）；读失败返回 -1
+export func sio_volt(int index): float {
+    var l = lib()
+    if l == null { return -1.0 }
+    Ptr p = ffi.malloc(8)
+    float v = -1.0
+    if (l.HWCORE_GetSioVolt(index, p) as int) == 0 { v = ffi.read_double(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// ★ 2026-11-29：电压通道名编号（EC 家族 1..14；其它厂商 0 = 无名字）
+export func sio_volt_name_id(int index): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.HWCORE_GetSioVoltNameId(index) as int
+}
+
+export func sio_fan_count(): int {
+    var l = lib()
+    if l == null { return 0 }
+    Ptr p = ffi.malloc(4)
+    int n = 0
+    if (l.HWCORE_GetSioFanCount(p) as int) == 0 { n = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return n
+}
+
+export func sio_fan_speed(int index): int {
+    var l = lib()
+    if l == null { return -1 }
+    Ptr p = ffi.malloc(4)
+    int v = -1
+    if (l.HWCORE_GetSioFanSpeed(index, p) as int) == 0 { v = ffi.read_int(p, 0) }
+    ffi.free(p)
+    return v
+}
+
+// SIO 芯片信息：{ok: bool, chipId: int, revision: int, basePort: int}
+export func sio_info(): Dict {
+    var l = lib()
+    if l == null { return {"ok": false} }
+    Ptr a = ffi.malloc(4)
+    Ptr b = ffi.malloc(4)
+    Ptr c = ffi.malloc(4)
+    int rc = l.HWCORE_GetSioInfo(a, b, c) as int
+    Dict d = {"ok": false, "chipId": 0, "revision": 0, "basePort": 0}
+    if rc == 0 {
+        d["ok"] = true
+        d["chipId"] = ffi.read_int(a, 0)
+        d["revision"] = ffi.read_int(b, 0)
+        d["basePort"] = ffi.read_int(c, 0)
+    }
+    ffi.free(a)
+    ffi.free(b)
+    ffi.free(c)
+    return d
+}
+
+// ★ 2026-11-29：**诊断** —— 白名单外的 SIO 芯片也会报出探测到的原始 id/rev/端口
+//   返回 {ok: bool, chipId: int, revision: int, cfgPort: int}
+//   ok=false ⇒ 两对配置端口都没响应（多半是 RwDrv 没起来，看 sio_drv_diag()）
+//   ok=true 且 sio_info() 的 ok=false ⇒ 读到了芯片但**不在白名单**（把 chipId 报给维护者即可加支持）
+export func sio_raw_id(): Dict {
+    var l = lib()
+    if l == null { return {"ok": false, "chipId": 0, "revision": 0, "cfgPort": 0} }
+    Ptr a = ffi.malloc(4)
+    Ptr b = ffi.malloc(4)
+    Ptr c = ffi.malloc(4)
+    int rc = l.HWCORE_GetSioRawId(a, b, c) as int
+    Dict d = {"ok": false, "chipId": 0, "revision": 0, "cfgPort": 0}
+    if rc == 0 {
+        d["ok"] = true
+        d["chipId"] = ffi.read_int(a, 0)
+        d["revision"] = ffi.read_int(b, 0)
+        d["cfgPort"] = ffi.read_int(c, 0)
+    }
+    ffi.free(a)
+    ffi.free(b)
+    ffi.free(c)
+    return d
+}
+
+// ★ 2026-11-29：温度通道名编号（1=PECI_0 2=CPUTIN 3=SYSTIN 4..7=AUXTIN0..3；0=未知）
+export func sio_temp_name_id(int index): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.HWCORE_GetSioTempNameId(index) as int
+}
+
+// ★ 2026-11-29：型号编号（0=未知 1=NCT610 2=NCT6771F 3=NCT6776F 4=NCT6779D 5=NCT6791D
+//   6=NCT6792D 7=NCT6792DA 8=NCT6793D 9=NCT6795D 10=NCT6796D 11=NCT6796DR 12=NCT6797D
+//   13=NCT6798D 14=NCT6799D 15=NCT6701D 16=NCT6683D 17=NCT6686D 18=NCT6687D）
+export func sio_model_id(): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.HWCORE_GetSioModelId() as int
+}
+
+// ★ 2026-11-29：**RwDrv 装载诊断** {stage, sysErr}
+//   stage: 0=未尝试 1=设备已打开 2=CreateFile 失败 3=装服务失败 4=装好但设备仍开不了 5=IOCTL 失败
+//   sysErr: 对应 Win32 错误码（5=拒绝访问 / 577=签名校验失败 / 1058=服务被禁用 / 2=找不到设备）
+export func sio_drv_diag(): Dict {
+    var l = lib()
+    if l == null { return {"stage": -1, "sysErr": 0} }
+    Ptr a = ffi.malloc(4)
+    Ptr b = ffi.malloc(4)
+    int rc = l.HWCORE_GetSioDrvDiag(a, b) as int
+    if rc != 0 {
+        ffi.free(a)
+        ffi.free(b)
+        return {"stage": -1, "sysErr": 0}
+    }
+    int stage = ffi.read_int(a, 0)
+    int err = ffi.read_int(b, 0)
+    ffi.free(a)
+    ffi.free(b)
+    return {"stage": stage, "sysErr": err}
+}

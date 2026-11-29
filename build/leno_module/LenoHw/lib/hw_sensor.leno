@@ -1,0 +1,115 @@
+// hw_sensor.leno -- 传感器（CPU/GPU/磁盘/主板温度、机箱风扇、SIO 芯片）
+//
+// 设计口径（用户要求）：**每个硬件一个函数**，不要一个 GetAll 大杂烩 ——
+// 温度可以高频轮询、风扇可以低频，各自独立失败互不影响。
+//
+// 不可用一律返回 NO_TEMP（-1000.0）或 -1，不返回 0 冒充真实值：
+//   · CPU 温度无驱动时退 ACPI（偏低 10~15℃，能拿到但不是结温）
+//   · 主板温度 / 机箱风扇只有在装了 RwDrv 且芯片是 NCT6683D/6686D/6687D 时才有
+//   · 显卡风扇多数消费卡不提供转速（NVAPI tach 返回 -104）
+import "hw_native.leno" as nat
+
+export func NO_TEMP(): float { return nat.NO_TEMP }
+
+// 温度是否算"拿到了"
+export func okTemp(float v): bool { return v > -100.0 }
+
+// ---------- CPU ----------
+// 真实核心温度（MSR 0x19C + TjMax）；无驱动退 ACPI thermal zone
+export func cpuTemp(): float { return nat.cpu_temp() }
+
+// CPU 详情 JSON（品牌/基频/缓存/TjMax/倍频/每核温度/封装功耗）
+export func cpuJson(): string { return nat.cpu_json(8192) }
+
+// ---------- 显卡 ----------
+export func gpuCount(): int { return nat.gpu_count() }
+export func gpuTemp(int index): float { return nat.gpu_temp(index) }
+export func gpuLoad(int index): int { return nat.gpu_load(index) }
+export func gpuFanSpeed(int index): int { return nat.gpu_fan_speed(index) }
+
+// ---------- 磁盘 ----------
+export func diskCount(): int { return nat.disk_count() }
+export func diskTemp(int index): float { return nat.disk_temp(index) }
+// {ok, health, hours}
+export func diskHealth(int index): Dict { return nat.disk_health(index) }
+
+// ★ 2026-11-29：CPU 总占用 / 内存占用（%）；读不到 -1
+export func cpuLoad(): int { return nat.cpu_load() }
+export func memLoad(): int { return nat.mem_load() }
+// ★ 2026-11-29：电池 {ok, percent, ac}
+export func battery(): Dict { return nat.battery() }
+
+// ---------- 主板（SIO/EC：Nuvoton NCT6683D/6686D/6687D） ----------
+export func boardTempCount(): int { return nat.board_temp_count() }
+export func boardTemp(int index): float { return nat.board_temp(index) }
+
+// 全部主板温度（跳过不可用通道）
+export func boardTemps(): Array {
+    Array out = []
+    int n = boardTempCount()
+    int i = 0
+    while i < n {
+        float t = boardTemp(i)
+        if okTemp(t) { out.add(t) }
+        i = i + 1
+    }
+    return out
+}
+
+export func sioFanCount(): int { return nat.sio_fan_count() }
+// 0 = 未接 / 停转；-1 = 通道不可用
+export func sioFanSpeed(int index): int { return nat.sio_fan_speed(index) }
+
+// {ok, chipId, revision, basePort}；chipId 0xD5=NCT6687D / 0xD3=NCT6683D / 0xD2=NCT6686D
+export func sioInfo(): Dict { return nat.sio_info() }
+
+// ★ 2026-11-29 诊断：{ok, chipId, revision} —— 芯片不在白名单时也能报出原始 id
+//   ok=false ⇒ 没进 SIO 配置空间（RwDrv 没起来 / 没管理员权限）
+//   ok=true 且 sioInfo().ok=false ⇒ 读到了芯片但未支持
+export func sioRawId(): Dict { return nat.sio_raw_id() }
+
+// ★ 2026-11-29：RwDrv 装载诊断 {stage, sysErr}（见 nat.sio_drv_diag 的 stage 说明）
+export func sioDrvDiag(): Dict { return nat.sio_drv_diag() }
+
+// ★ 2026-11-29：温度通道名编号（1=PECI_0 2=CPUTIN 3=SYSTIN 4..7=AUXTIN0..3；0=未知）
+export func boardTempNameId(int index): int { return nat.sio_temp_name_id(index) }
+
+// ★ 2026-11-29：型号编号（见 nat.sio_model_id 的对照；0=未知）
+export func sioModelId(): int { return nat.sio_model_id() }
+
+// ★ 2026-11-29：电压通道（EC 家族 0 路；读失败 -1）
+export func voltCount(): int { return nat.sio_volt_count() }
+export func volt(int index): float { return nat.sio_volt(index) }
+export func voltNameId(int index): int { return nat.sio_volt_name_id(index) }
+
+// 第一路有数的机箱风扇（通常 CPU_FAN）：0 = 全都 0（未接），-1 = 通道不可用
+export func firstFanSpeed(): int {
+    int n = sioFanCount()
+    int i = 0
+    while i < n {
+        int v = sioFanSpeed(i)
+        if v > 0 { return v }
+        i = i + 1
+    }
+    if n == 0 { return -1 }
+    return 0
+}
+
+// ---------- 一次取齐（界面/报告用） ----------
+// 返回 {cpu, gpu, gpuLoad, disk, board, board2, fan, sioOk, chipId}
+// 缺点：拿不到的项是 NO_TEMP/-1，调用方自己判断；要单点高频轮询请用上面的单项函数
+export func snapshot(): Dict {
+    float cpu = cpuTemp()
+    float gpu = gpuTemp(0)
+    int load = gpuLoad(0)
+    float disk = diskTemp(0)
+    float b0 = boardTemp(0)
+    float b2 = boardTemp(2)
+    int fan = firstFanSpeed()
+    Dict sio = sioInfo()
+
+    Dict d = {"cpu": cpu, "gpu": gpu, "gpuLoad": load, "disk": disk,
+              "board": b0, "board2": b2, "fan": fan,
+              "sioOk": sio["ok"], "chipId": sio["chipId"]}
+    return d
+}
