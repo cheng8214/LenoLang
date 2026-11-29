@@ -247,9 +247,8 @@ clib sdl3 {
     bool SDL_GetRenderOutputSize(Ptr[u8] renderer, Ptr[i32] w, Ptr[i32] h)
 
     Ptr[u8]  SDL_GetKeyboardState(Ptr[i32] numkeys)
-    // ★ 2026-11-29：当前**拥有键盘焦点的窗口**（null = 焦点在别的程序）。
-    //   用途：模态框打开时判断"用户是不是点到别的窗口上了" ⇒ 把模态框提回最前
-    //   （纯 SDL，跨平台；不用猜 z 序、也不用改窗口归属 ✓）
+    // ★ 2026-11-29：当前拥有键盘焦点的窗口（null = 焦点在别的程序）。
+    //   模态框找"父窗口"时优先用它 —— 用户刚点的那个窗口才是真正的宿主 ✓
     Ptr[u8]  SDL_GetKeyboardFocus()
     u16  SDL_GetModState()
     bool SDL_PollEvent(Ptr[u8] event)
@@ -327,6 +326,15 @@ clib sdl3 {
     bool SDL_SetWindowSize(Ptr[u8] window, i32 w, i32 h)
     bool SDL_SetWindowPosition(Ptr[u8] window, i32 x, i32 y)
     bool SDL_SetWindowAlwaysOnTop(Ptr[u8] window, bool on_top)
+    // ★ 2026-11-29：**拥有者关系**（SDL 3.2.0 起；随包 DLL/SO 都有该符号）。
+    //   模态框是独立顶层窗口，用户一点主窗口，OS 就把主窗口提到它上面 ⇒
+    //   主窗口被模态锁死、弹框又被盖住，两边都点不动。
+    //   建立拥有者关系后由 **OS 自己**保证"被拥有窗口在拥有者之上"，不靠事件时序 ✓
+    //   ⚠ 只能在拥有者**可见**时设：拥有者被隐藏（收进托盘）时，被拥有的窗口会一起消失
+    //     —— 用户实测过"设置框根本弹不出来"，所以调用方有可见性守卫（见 sdl_dialog.runModal ✓）
+    bool SDL_SetWindowParent(Ptr[u8] window, Ptr[u8] parent)
+    // 读回拥有者（null = 没有）。自测/断言用 ✓
+    Ptr[u8] SDL_GetWindowParent(Ptr[u8] window)
     bool SDL_SetWindowFullscreen(Ptr[u8] window, bool fullscreen)
     bool SDL_RaiseWindow(Ptr[u8] window)
     bool SDL_ShowWindow(Ptr[u8] window)
@@ -649,6 +657,20 @@ export func stopTextInput(Ptr[u8] window): bool   { return lib().SDL_StopTextInp
 export func textInputActive(Ptr[u8] window): bool { return lib().SDL_TextInputActive(window) }
 export func setTextInputArea(Ptr[u8] window, Ptr[u8] rect, int cursor): bool {
     return lib().SDL_SetTextInputArea(window, rect, cursor)
+}
+
+// ★ 2026-11-29：设置**拥有者关系**（纯 SDL，跨平台）。两个参数都必须是 `SDL_Window*`
+//   （**不是** HWND）—— 传错类型时 SDL 只返回 false、不报错（本轮踩过 ✓）。
+//   返回 false = 后端未实现/参数无效 ⇒ 调用方保持原有行为，别当异常。
+export func setWindowParent(Ptr[u8] child, Ptr[u8] parent): bool {
+    if child == null or parent == null { return false }
+    return lib().SDL_SetWindowParent(child, parent)
+}
+
+// 窗口是否处于隐藏状态（收进托盘那种）。给"拥有者关系只在拥有者可见时建立"用 ✓
+export func isWindowHidden(Ptr[u8] window): bool {
+    if window == null { return true }
+    return (lib().SDL_GetWindowFlags(window) & 0x00000008) != 0     // SDL_WINDOW_HIDDEN
 }
 
 export func getMouseState(): int { return lib().SDL_GetMouseState(null, null) }

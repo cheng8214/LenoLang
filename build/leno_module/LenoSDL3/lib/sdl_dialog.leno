@@ -55,6 +55,26 @@ export func createDialogWindow(Dict style): Window {
 //   详见 sdl_window 的 run()：`_runLoopActive` 是模块级的，同一进程只能有一个循环。
 export func runModal(Window win, any onEvent, any onRender): bool {
     wnd.pushModal(win.getID())
+    // ★ 2026-11-29（用户实测）：给模态框建立 **OS 拥有者关系**，由 OS 保证它压在父窗口之上。
+    //   症状：弹出模态框后点主窗口 ⇒ 对话框掉到后面；主窗口已被模态锁死（事件全丢弃）
+    //   ⇒ 看不到框、又操作不了主窗口，应用等于卡死。
+    //   为什么不用"always-on-top"：会让框在切到别的应用时还浮在最上层；
+    //   而 raise 一次的做法依赖事件时序，OS 随后的激活仍会把主窗口压回来 ✗。
+    //   ⚠ **拥有者隐藏时不设**（收进托盘）：被拥有的窗口会跟着一起消失 ——
+    //     用户实测过"设置框根本弹不出来"✗（sdl_core.isWindowHidden ✓）
+    Ptr[u8] ph = wnd.modalParentHandle(win.getID())
+    if ph != null and win.getHandle() != null {
+        if core.isWindowHidden(ph) {
+            // 父窗口当前隐藏（收进托盘）⇒ 先记账，等它可见再补关系
+            //   （拥有者隐藏时建关系 ⇒ 被拥有的对话框会一起消失，用户实测过 ✗）
+            wnd.setModalPendingParent(win.getID(), ph)
+        } else if core.setWindowParent(win.getHandle(), ph) {
+            // 父窗口置顶 ⇒ 模态框也必须置顶（否则它仍在非 topmost 带，照样被盖）
+            if (core.getWindowFlags(ph) & WindowFlag.ALWAYS_ON_TOP) != 0 {
+                win.setAlwaysOnTop(true)
+            }
+        }
+    }
     return win.run(onEvent, onRender)
 }
 

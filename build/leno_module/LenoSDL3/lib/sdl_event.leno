@@ -265,6 +265,12 @@ export struct Event {
     //   原来本函数对滚轮也读 motion.x/y ⇒ 拿到错位数据 ⇒ 调用方（如 TitleBar 的窗口边缘
     //   判定）把它当鼠标坐标用 ⇒ **一滚滚轮，光标就变成左右/斜向的缩放箭头**（用户实测 ✓）。
     //   滚轮事件自带真实位置（wheel.mouse_x / mouse_y）⇒ 这里按事件类型分流，语义正确 ✓
+    // ★ 2026-11-29：事件时间戳（SDL3 纳秒）。**本框架自测注入**的事件一律写 1
+    //   （见 sdl_window 的 `_pushMouseEvent`）⇒ 调用方用 `> 1` 判"真实事件" ✓
+    //   用途：模态期间核对"这条指针事件的坐标到底是不是本窗口的"
+    //   （OS 偶尔把点击投给置顶的对话框、坐标却是另一个窗口的 ⇒ 见 sdl_window）
+    func getTimestamp(): int { return _int(ev().button.timestamp) }
+
     func mousePos(): [float, float] {
         var e = ev()
         int t = sdl3_type()

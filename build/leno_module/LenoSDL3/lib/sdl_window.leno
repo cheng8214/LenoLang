@@ -584,7 +584,7 @@ func _findTitleBarHeight(Array[Widget] widgets): float {
 }
 
 // 推入模态窗口（runModal 内部调用）
-export func pushModal(int w) { _modalStack.add(w) }
+export func pushModal(int w) { _modalStack.add(w); _modalDownSeen = false; _modalHoverDirty = false }
 // 弹出栈顶：仅当栈顶匹配时才弹出（防止重复弹/弹错）
 export func popModalIfTop(int w) {
     if _modalStack.len() > 0 and _modalStack[_modalStack.len() - 1] == w { _modalStack.pop() }
@@ -607,36 +607,84 @@ func _modalParent(int wid): int {
     return -1
 }
 
-// ★ 2026-11-29：模态框**永远压在主窗口之上**的守护（纯 SDL，不改窗口归属）
-//   症状（用户实测）：模态框弹出后点主窗口 ⇒ 对话框掉到后面；主窗口已被模态锁死
-//   （事件全丢弃）⇒ 看不到框、又操作不了主窗口，应用等于卡死。
-//   做法：模态期间，只要有**本进程的窗口**持有键盘焦点（= 用户点回了应用），
-//         就把栈顶模态框设为置顶；焦点跑到别的程序（GetKeyboardFocus == null）时撤掉
-//         ⇒ 不会像"无条件 always-on-top"那样，切到别的应用还浮在最上面 ✓
-//   为什么不用 `SDL_SetWindowParent`（拥有者关系）：它会改变窗口归属 ——
-//         主窗口收进托盘（隐藏）时，被拥有的对话框会跟着一起消失，用户实测
-//         "设置对话框根本弹不出来" ✗。这里只动 z 序，不碰归属 ✓
-var _modalTopWid = -1        // 当前已被设为置顶的模态窗口 id（-1 = 没有）
-
-func _modalTopGuard() {
-    if not _isModal() {
-        // 模态全关：窗口已销毁，无需还原（下次开框会重新设）
-        _modalTopWid = -1
-        return
+// ★ 2026-11-29：模态窗口的**父/拥有者窗口句柄**（`runModal` 建拥有者关系用）
+//   取法（按优先级）：
+//     ① 嵌套模态 ⇒ 栈里上一个模态窗
+//     ② 当前**拥有键盘焦点**的窗口（= 用户刚点的那个，最像"父窗口"）
+//     ③ 第一个**可见**的非虚拟窗口（跳过 HIDDEN 的辅助窗：拥有者隐藏会把对话框一起藏掉 ✗）
+//   返回 null = 没有合适的父窗口（主窗口还没注册 / 收进托盘了 / Android 虚拟子窗口 ✓）
+export func modalParentHandle(int wid): Ptr[u8] {
+    if isVirtual(wid) { return null }
+    int pi = _modalParent(wid)
+    if pi >= 0 {
+        int j = _virtIndex(pi)
+        if j >= 0 and not _virtOn(j) and not core.isWindowHidden(_runHnds[j]) { return _runHnds[j] }
     }
-    int mt = _modalTop()
-    int mi = _virtIndex(mt)
-    if mi < 0 or _virtOn(mi) { return }          // 虚拟子窗口（Android）没有独立 OS 窗口
-    bool ours = _lib.SDL_GetKeyboardFocus() != null
-    if ours {
-        if _modalTopWid != mt {
-            _lib.SDL_SetWindowAlwaysOnTop(_runHnds[mi], true)
-            _modalTopWid = mt
+    Ptr[u8] fk = _lib.SDL_GetKeyboardFocus()
+    if fk != null {
+        for _runWids.len() to i {
+            if _runHnds[i] == fk and _runWids[i] != wid and not _virtOn(i)
+                and not core.isWindowHidden(_runHnds[i]) {
+                return _runHnds[i]
+            }
         }
-    } else if _modalTopWid == mt {
-        _lib.SDL_SetWindowAlwaysOnTop(_runHnds[mi], false)
-        _modalTopWid = -1
     }
+    for _runWids.len() to i {
+        if _virtOn(i) { continue }
+        if _runWids[i] == wid { continue }
+        if core.isWindowHidden(_runHnds[i]) { continue }
+        return _runHnds[i]
+    }
+    // 全都不可见（典型：从托盘菜单打开设置）⇒ 也给一个候选，交给调用方"等它可见再挂" ✓
+    for _runWids.len() to i {
+        if _virtOn(i) { continue }
+        if _runWids[i] == wid { continue }
+        return _runHnds[i]
+    }
+    return null
+}
+
+// ★ 2026-11-29：模态框 z 序由 **OS 拥有者关系** 保证（见 sdl_dialog.runModal 的说明）。
+//   这里只留一个"孤儿抬起"守卫：模态框收到没有配对的 up 就丢掉（按下落在别的窗口上时会出现 ✓）
+var _modalDownSeen = false   // 模态框本次是否收到过按下（用于丢弃没有配对的抬起 ✓）
+var _modalHoverDirty = false // 是否已经给模态框补发过"指针离开"（见 `_pushHoverClear` ✓）
+
+// ★ 2026-11-29：给模态框补发一条"指针在窗口外"的 motion。
+//   为什么：挂错窗口的 motion 被丢弃后，之前被它点亮的 hover 会**卡住**（不再有事件来清）⇒
+//   补一条坐标远在窗外的 motion，让控件自己把 hover/tooltip 清掉 ✓（时间戳 1 = 自测注入，
+//   跳过几何核对 ✓）
+func _pushHoverClear(int wid) {
+    var e = SDL_Event.malloc()
+    e.motion.type = core.EventType.MOUSE_MOTION
+    e.motion.timestamp = 1
+    e.motion.windowID = wid
+    e.motion.which = 0
+    e.motion.x = -10000.0
+    e.motion.y = -10000.0
+    _lib.SDL_PushEvent(e)
+    e.free()
+}
+// 待补的拥有者关系：从托盘打开设置时主窗口往往是**隐藏**的（拥有者隐藏会把框一起藏掉 ✗）
+//   ⇒ 先记下来，等父窗口一可见就补上（见 `_modalParentCatchUp` ✓）
+var _modalPendWid = -1
+Ptr[u8] _modalPendParent = null
+
+export func setModalPendingParent(int wid, Ptr[u8] ph) {
+    _modalPendWid = wid
+    _modalPendParent = ph
+}
+
+// 每帧调用（只有"待补"时才有开销）：父窗口一旦可见，立刻建立拥有者关系
+func _modalParentCatchUp() {
+    if _modalPendWid <= 0 or _modalPendParent == null { return }
+    int i = _virtIndex(_modalPendWid)
+    if i < 0 { _modalPendWid = -1; _modalPendParent = null; return }   // 框已经关了
+    if core.isWindowHidden(_modalPendParent) { return }
+    if not _virtOn(i) {
+        core.setWindowParent(_runHnds[i], _modalPendParent)
+    }
+    _modalPendWid = -1
+    _modalPendParent = null
 }
 
 // ★ 自测/自动化用：向指定窗口**注入一次鼠标点击**（坐标为**客户区**坐标，不含标题栏 ✓）
@@ -786,6 +834,7 @@ func _pushMouseEvent(bool pressed, int wid, float x, float y, int button = 1, in
         e.button.down = 0
     }
     e.button.windowID = wid
+    e.button.timestamp = 1                          // ★ 2026-11-29：= 1 表示"自测注入"
     e.button.which = which                          // 0 = 真鼠标 / 0xFFFFFFFF = 触摸合成（见 isTouchLike ✓）
     e.button.button = button                        // 1 = 左键 / 2 = 中键 / 3 = 右键（默认左键 ✓）
     e.button.clicks = clicks                        // 1 = 单击 / 2 = 双击（SDL 自己也是这么报的 ✓）
@@ -2671,12 +2720,61 @@ pri func _tickDt(int wid): float {
                 // 模态：仅栈顶窗口接收事件，其余全部跳过（含主窗口 + 下层模态）
                 // 注意：必须继续 poll 前进事件队列，否则 ev.has 恒为 true 导致 while 死循环（窗口假死）
                 if _isModal() and wid != _modalTop() {
-                    // 用户点击了非模态窗口（如父窗口标题栏），OS 已把父窗口提到前面；
-                    // 立刻把模态窗口 raise 回来，防止对话框被遮挡
-                    if ev.isWindowFocusGained() or ev.isMouseButtonDown() {
-                        raiseWindow(_modalTop())
-                    }
+                    // ★ 2026-11-29：**不在这里 raise 模态框**。
+                    //   z 序由 OS 拥有者关系保证（见 sdl_dialog.runModal）；这里每收到一次
+                    //   "主窗口按下/获得焦点"就 raise 一次，会让 OS 把随后的焦点/指针消息
+                    //   **补发给对话框** ⇒ 点了后面窗口的按钮，框里却响应（用户实测）。
+                    //   ⇒ 只丢弃事件，不动 z 序 ✓
                     ev.poll(); continue
+                }
+                // ★ 2026-11-29：模态框收到**挂错窗口**的指针事件 ⇒ 丢弃。
+                //   症状（用户实测）：模态框置顶后，点主窗口的"返回/前进"键，
+                //   设置框的页签却跟着切换。
+                //   原因：这次点击被投给了模态框（windowID=模态框），但坐标还是
+                //   **主窗口的客户区坐标** ⇒ 按框的坐标系去命中，正好落在页签那一行。
+                //   判据：`窗口位置 + 事件坐标` 必须 ≈ 当前全局鼠标位置；对不上
+                //   ⇒ 这条事件不是发生在框里的 ⇒ 丢掉 ✓（纯 SDL，跨平台）
+                //   ⚠ 自测注入的事件时间戳是 1（见 `_pushMouseEvent`），跳过本检查 ✓
+                if _isModal() and wid == _modalTop()
+                    and (ev.isMouseButtonDown() or ev.isMouseButtonUp()
+                         or ev.isMouseWheel() or ev.isMouseMotion())
+                    and ev.getTimestamp() > 1 {
+                    int _mi2 = _virtIndex(wid)
+                    if _mi2 >= 0 and not _virtOn(_mi2) {
+                        var[int, int](_wx, _wy) = core.getWindowPos(_runHnds[_mi2])
+                        var[float, float](_ex, _ey) = ev.mousePos()
+                        var[int, int](_gx, _gy) = core.getGlobalMouse()
+                        // 容差 16px：事件排队期间指针可能微动；而"挂错窗口"的偏差是
+                        // 两个窗口之间的位移（通常上百 px），不会被误放 ✓
+                        if maths.abs(_float(_wx) + _ex - _float(_gx)) > 16.0
+                            or maths.abs(_float(_wy) + _ey - _float(_gy)) > 16.0 {
+                            // motion 被丢掉 ⇒ 之前被它点亮的 hover 需要清一次（否则卡住）
+                            if ev.isMouseMotion() and not _modalHoverDirty {
+                                _pushHoverClear(wid)
+                                _modalHoverDirty = true
+                            }
+                            ev.poll(); continue
+                        }
+                    }
+                }
+                // 真有一条落在框里的 motion ⇒ hover 状态由控件自己维护，下次挂错再补清 ✓
+                //   （自己补发的那条时间戳是 1，不算"真实 motion"，否则会来回互相触发 ✗）
+                if _modalHoverDirty and ev.isMouseMotion() and ev.getTimestamp() > 1 {
+                    _modalHoverDirty = false
+                }
+                // ★ 2026-11-29：模态框只收到"抬起"、没收到"按下"的**孤儿 up** 丢弃。
+                //   场景：按下落在主窗口（已在上面被丢弃），抬起却落在对话框上
+                //   ⇒ 框里的 Slider / ScrollView / 按钮按下态会被一次没有配对的 up 影响。
+                //   正常的一对 down/up 不受影响（down 时置位 ✓）
+                if _isModal() and wid == _modalTop() {
+                    //   只认左键（右键/中键各有自己的语义，不参与配对 ✓）
+                    if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+                        _modalDownSeen = true
+                    } else if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
+                        bool _paired = _modalDownSeen
+                        _modalDownSeen = false
+                        if not _paired { ev.poll(); continue }
+                    }
                 }
                 // ★ Motion 事件合并：当前事件是鼠标移动时，连续 poll 直到找到最后一个
                 //   同窗口 motion 事件，中间的全部丢弃。若遇到非 motion 事件则暂存，
@@ -2723,6 +2821,8 @@ pri func _tickDt(int wid): float {
                             if _isModal() and _runWids[i] == _modalTop() {
                                 _restoreWid = _modalParent(_runWids[i])
                                 _modalStack.pop()
+                                _modalDownSeen = false
+                                _modalHoverDirty = false
                                 // ★ 模态对话框关闭时清除 tooltip 状态：
                                 //   对话框打开期间主窗口不接收 motion 事件，tipEndMotion 无法触发清除，
                                 //   导致对话框前的 tip 状态残留（_tipText 非空、_tipVisible 可能已为 true）。
@@ -2989,8 +3089,8 @@ pri func _tickDt(int wid): float {
             //   的请求（per-window）或因节流攒下来的 carry ⇒ 一律当"全脏"就把分窗收益漏回去了 ✗
             //   真正的兜底在下面：欠一帧但**没有任何窗口被点名**时才全画（首帧 / 渲染中又被请求）✓
             bool _fullFrame = false
-            // ★ 2026-11-29：模态期间"用户点回应用 ⇒ 模态框必须压在最上面"（见 `_modalTopGuard` ✓）
-            _modalTopGuard()
+            // ★ 2026-11-29：从托盘打开、主窗口当时隐藏的情形 —— 等它可见再补拥有者关系
+            _modalParentCatchUp()
             // ★ 2026-11-17：事件触发的重绘**按事件所属窗口**归属（不再一律全脏）。
             //   · 有归属（`_hadEventWid > 0`）⇒ 只脏那个窗口；
             //   · 无归属（SDL 全局事件 / `windowID()==0`）或 `LENO_GLOBAL_MARK=1` ⇒ 全脏（保守 / 逃生阀）。
