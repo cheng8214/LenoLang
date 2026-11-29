@@ -1,7 +1,7 @@
 # LenoHw — Leno 硬件信息模块
 
 读取本机硬件配置与实时传感器（温度 / 风扇），数据全部来自 `hwcore` 原生库的真实采集，
-没有任何写死的示例值。Windows 已实测可用；Linux 有源码分支但**未在真机验证**。
+没有任何写死的示例值。Windows 已实测可用；Linux 已在 Ubuntu 22.04 真机验证（静态信息）。
 
 ```
 import "Hw" as hw
@@ -139,7 +139,7 @@ copy /y D:\CLeno\LenoMoudleSrc\LenoHw\lib\win\hwcore.dll D:\CLeno\Leno\build\len
 cd /d/CLeno/LenoMoudleSrc/LenoHw/src   # 或在 Linux 上的等价归档路径
 ./build_so.sh
 # 产物：LenoHw/lib/linux/libhwcore.so → 拷回本模块的 lib/linux/
-# 然后 leno.toml 里补一行：linux = "lib/linux/libhwcore.so"
+# leno.toml 已声明 linux = "lib/linux/libhwcore.so"（无需再补）
 ```
 
 ## 平台状态（不夸大）
@@ -147,7 +147,7 @@ cd /d/CLeno/LenoMoudleSrc/LenoHw/src   # 或在 Linux 上的等价归档路径
 | 平台 | 状态 |
 |---|---|
 | Windows x64 | **已实测**：静态信息 + CPU/GPU/磁盘/主板温度 + 机箱风扇全部可用 |
-| Linux | 有 `src/hw_posix.c`（/sys、/proc 后端），**未在真机跑过**；且未实现 NVML(GPU 温度)、`/dev/port`(主板温度/风扇) |
+| Linux | **已实测（Ubuntu 22.04）**：静态信息（机型/CPU/内存/主板/BIOS/硬盘/网卡/声卡，/sys、/proc 后端）；未实现 NVML(GPU 温度)、`/dev/port`(主板温度/风扇) |
 | macOS | 同上，仅有 sysctl 骨架 |
 
 Linux 补完需要的通道：`modprobe msr` + `/dev/cpu/N/msr`（root）、`modprobe drivetemp` +
