@@ -247,6 +247,10 @@ clib sdl3 {
     bool SDL_GetRenderOutputSize(Ptr[u8] renderer, Ptr[i32] w, Ptr[i32] h)
 
     Ptr[u8]  SDL_GetKeyboardState(Ptr[i32] numkeys)
+    // ★ 2026-11-29：当前**拥有键盘焦点的窗口**（null = 焦点在别的程序）。
+    //   用途：模态框打开时判断"用户是不是点到别的窗口上了" ⇒ 把模态框提回最前
+    //   （纯 SDL，跨平台；不用猜 z 序、也不用改窗口归属 ✓）
+    Ptr[u8]  SDL_GetKeyboardFocus()
     u16  SDL_GetModState()
     bool SDL_PollEvent(Ptr[u8] event)
     bool SDL_WaitEventTimeout(Ptr[u8] event, i32 timeoutMS)

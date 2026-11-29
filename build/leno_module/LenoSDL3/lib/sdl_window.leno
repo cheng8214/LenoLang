@@ -607,6 +607,38 @@ func _modalParent(int wid): int {
     return -1
 }
 
+// ★ 2026-11-29：模态框**永远压在主窗口之上**的守护（纯 SDL，不改窗口归属）
+//   症状（用户实测）：模态框弹出后点主窗口 ⇒ 对话框掉到后面；主窗口已被模态锁死
+//   （事件全丢弃）⇒ 看不到框、又操作不了主窗口，应用等于卡死。
+//   做法：模态期间，只要有**本进程的窗口**持有键盘焦点（= 用户点回了应用），
+//         就把栈顶模态框设为置顶；焦点跑到别的程序（GetKeyboardFocus == null）时撤掉
+//         ⇒ 不会像"无条件 always-on-top"那样，切到别的应用还浮在最上面 ✓
+//   为什么不用 `SDL_SetWindowParent`（拥有者关系）：它会改变窗口归属 ——
+//         主窗口收进托盘（隐藏）时，被拥有的对话框会跟着一起消失，用户实测
+//         "设置对话框根本弹不出来" ✗。这里只动 z 序，不碰归属 ✓
+var _modalTopWid = -1        // 当前已被设为置顶的模态窗口 id（-1 = 没有）
+
+func _modalTopGuard() {
+    if not _isModal() {
+        // 模态全关：窗口已销毁，无需还原（下次开框会重新设）
+        _modalTopWid = -1
+        return
+    }
+    int mt = _modalTop()
+    int mi = _virtIndex(mt)
+    if mi < 0 or _virtOn(mi) { return }          // 虚拟子窗口（Android）没有独立 OS 窗口
+    bool ours = _lib.SDL_GetKeyboardFocus() != null
+    if ours {
+        if _modalTopWid != mt {
+            _lib.SDL_SetWindowAlwaysOnTop(_runHnds[mi], true)
+            _modalTopWid = mt
+        }
+    } else if _modalTopWid == mt {
+        _lib.SDL_SetWindowAlwaysOnTop(_runHnds[mi], false)
+        _modalTopWid = -1
+    }
+}
+
 // ★ 自测/自动化用：向指定窗口**注入一次鼠标点击**（坐标为**客户区**坐标，不含标题栏 ✓）
 //   与 `Window.requestClose()` 同一路数（那个的注释写着"自测/脚本触发关闭流程 —— 人手点 X
 //   没法自动化 ✓"）—— 点击同理：**人手点也没法进无人值守的断言** ⇒ 留一个门 ✓
@@ -2957,6 +2989,8 @@ pri func _tickDt(int wid): float {
             //   的请求（per-window）或因节流攒下来的 carry ⇒ 一律当"全脏"就把分窗收益漏回去了 ✗
             //   真正的兜底在下面：欠一帧但**没有任何窗口被点名**时才全画（首帧 / 渲染中又被请求）✓
             bool _fullFrame = false
+            // ★ 2026-11-29：模态期间"用户点回应用 ⇒ 模态框必须压在最上面"（见 `_modalTopGuard` ✓）
+            _modalTopGuard()
             // ★ 2026-11-17：事件触发的重绘**按事件所属窗口**归属（不再一律全脏）。
             //   · 有归属（`_hadEventWid > 0`）⇒ 只脏那个窗口；
             //   · 无归属（SDL 全局事件 / `windowID()==0`）或 `LENO_GLOBAL_MARK=1` ⇒ 全脏（保守 / 逃生阀）。
