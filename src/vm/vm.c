@@ -1,6 +1,7 @@
 #include "../include/leno_vm_runtime.h"
 #include "../include/string_table.h"
 #include "../include/native.h"
+#include "../include/leno_diag.h"     // 「没有方法」等文案的单一事实来源（与语义层共用 ✓）
 #include "../module/ffi/ffi_clib.h"
 #include <stdlib.h>
 #include <string.h>

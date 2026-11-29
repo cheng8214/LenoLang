@@ -676,6 +676,38 @@ void semantic_check_builtin_shadow(Semantic* s, const char* name, const char* wh
              name, what, what, name, what, name, name, what, name, name);
 }
 
+// ★ 2026-11-29：给「类型 'X' 没有方法 'y'」**追加"名字被遮蔽"的说明**（单一实现 ✓）
+//   现场（用户实测）：`import bytes` 之后又写了 `Array[int] bytes = …`，
+//   于是 `bytes.read_u32(...)` 报「类型 'Array[int]' 没有方法 'read_u32'」——
+//   完全看不出真因是"模块被变量挡住"（写 `import bytes` 也救不回来）。
+//   这里在**同一句错误**后面补明原因，位置就在报错行上，不用去翻声明 ✓
+//   判据：调用点已经确认"这个名字被当成变量用了"（否则走不到实例方法分支）
+//         ⇒ 只判断它是否命中某个导入别名 / 内置模块名，命中才追加 ✓
+//   宁漏勿误报：没有遮蔽就一个字都不加（out 原样返回 ✓）
+void semantic_append_shadow_hint(Semantic* s, const char* name, char* out, size_t cap) {
+    if (!s || !name || !name[0] || !out || cap == 0) return;
+    size_t used = strlen(out);
+    if (used + 16 >= cap) return;
+    int is_alias = 0;
+    for (int i = 0; i < s->imported_module_count; i++) {
+        ImportedModuleInfo* im = &s->imported_modules[i];
+        if (im->alias && strcmp(im->alias, name) == 0) { is_alias = 1; break; }
+    }
+    extern bool native_is_builtin_module(const char* name);
+    if (!is_alias && !native_is_builtin_module(name)) return;
+    if (is_alias) {
+        snprintf(out + used, cap - used,
+                 "（注：'%s' 在这里是**变量/字段**，模块别名被遮蔽 ⇒ `%s.方法(...)` 不指向模块；"
+                 "给这个变量改名（如 my_%s）后再把模块别名写回来）",
+                 name, name, name);
+    } else {
+        snprintf(out + used, cap - used,
+                 "（注：'%s' 在这里是**变量**，内置模块 '%s' 被遮蔽 ⇒ 模块成员不可达；"
+                 "给这个变量改名（如 my_%s）后 `%s.方法(...)` 才指向模块）",
+                 name, name, name, name);
+    }
+}
+
 // printf 名字骗人（WARN_PRINTF_NO_FORMAT）—— **唯一实现**（2026-10-10 加）
 // ----------------------------------------------------------------------------
 // 症状（速查 §三 ㉖ 实测）：`printf("%d = %s\n", 3, "x")` **一声不吭** ✗ —— `%d`/`%s`

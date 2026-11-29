@@ -1027,7 +1027,7 @@
                             }
                             if (!face_method_found) {
                                 error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                         "face '%s' 没有方法 '%s'",
+                                         LENO_FMT_FACE_NO_METHOD,
                                          receiver_type->struct_name, method_name);
                                 semantic_poison_expr(ast);   /* 根因已报 ⇒ 抑制下游级联 */
                             }
@@ -1185,7 +1185,7 @@
                                             mnames[q] = (m && m->kind == AST_FUNC_DEF) ? m->u.func.name : NULL;
                                         }
                                         error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                                         "类型 '%s' 没有方法 '%s'%s",
+                                                         LENO_FMT_NO_METHOD_HINT,
                                                          type_str, method_name,
                                                          get_similar_in_names(mnames, mcount, method_name));
                                         method_missing_reported = 1;
@@ -1219,9 +1219,9 @@
                                     // cstruct 没有方法，编译时报错
                                     const char* type_str = type_to_string(receiver_type);
                                     error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                        "类型 '%s' 没有方法 '%s'\n"
-                                        "  提示: cstruct 只有字段，没有方法",
-                                        type_str, method_name);
+                                        LENO_FMT_NO_METHOD_HINT,
+                                        type_str, method_name,
+                                        "\n  提示: cstruct 只有字段，没有方法");
                                     method_missing_reported = 1;
                                     semantic_poison_expr(ast);
                                 }
@@ -1264,7 +1264,7 @@
                                 // 分级提示走**共享实现** ✓（`slice*` 优先 ✓ 其次相似名 ✓
                                 // 顺序为什么是这样、我第一版怎么踩的 ⇒ 见 semantic_type_utils.c）
                                 error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                         "类型 '%s' 没有方法 '%s'%s",
+                                         LENO_FMT_NO_METHOD_HINT,
                                          type_str, method_name,
                                          semantic_no_such_method_hint(receiver_type, method_name));
                                 semantic_poison_expr(ast);
@@ -1871,7 +1871,7 @@
                     }
                     if (!face_method_found) {
                         error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                 "face '%s' 没有方法 '%s'",
+                                 LENO_FMT_FACE_NO_METHOD,
                                  obj_type->struct_name, method_name);
                     }
                 }

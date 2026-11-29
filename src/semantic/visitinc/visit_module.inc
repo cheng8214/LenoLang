@@ -1824,20 +1824,30 @@
                                          method_name, tn, hint);
                                 semantic_poison_expr(ast);
                             } else {
-                                error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                         "类型 '%s' 没有方法 '%s'%s",
-                                         type_to_string(obj_sym->type), method_name,
+                                char _hint[512];
+                                snprintf(_hint, sizeof(_hint), "%s",
                                          get_similar_struct_method_hint(s, tn, method_name));
+                                // ★ 2026-11-29：如果接收者名字其实是**被遮蔽的模块名**
+                                //   （`bytes.read_u32` 而 bytes 是变量），把话直接说清
+                                semantic_append_shadow_hint(s, ast->u.module_call.module_name,
+                                                            _hint, sizeof(_hint));
+                                error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                         LENO_FMT_NO_METHOD_HINT,
+                                         type_to_string(obj_sym->type), method_name, _hint);
                                 semantic_poison_expr(ast);
                             }
                         } else {
                             // ★ 2026-10-10（A 组第 7 条）：改走**共享分级提示** ✓
                             //   （`slice*` ⇒ 切片提示优先 ✓ 其次相似名 ✓）—— 实测 `arr.slice(0,1)`
                             //   走的正是**这一处**（不是 visit_expr 那处 ✓），所以两处必须同一份 ✓
-                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                     "类型 '%s' 没有方法 '%s'%s",
-                                     type_to_string(obj_sym->type), method_name,
+                            char _hint2[512];
+                            snprintf(_hint2, sizeof(_hint2), "%s",
                                      semantic_no_such_method_hint(obj_sym->type, method_name));
+                            semantic_append_shadow_hint(s, ast->u.module_call.module_name,
+                                                        _hint2, sizeof(_hint2));
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                     LENO_FMT_NO_METHOD_HINT,
+                                     type_to_string(obj_sym->type), method_name, _hint2);
                             semantic_poison_expr(ast);
                         }
                     }

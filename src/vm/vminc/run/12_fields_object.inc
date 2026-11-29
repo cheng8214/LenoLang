@@ -641,7 +641,8 @@
             ObjFunction* fn = NULL;
             if (unlikely(!def || !struct_method_lookup(def, name, &pre, &fn))) {
                 char msg[256];
-                snprintf(msg, sizeof(msg), "类型 '%s' 没有方法 '%s'",
+                // 文案走 leno_diag.h 的唯一宏（与编译期同一份 ✓）
+                snprintf(msg, sizeof(msg), LENO_FMT_NO_METHOD,
                          (def && def->name) ? def->name : "?", name->chars);
                 if (!throw_runtime_error(msg, line)) return -1;
                 frame = &vm.frames[vm.frame_cnt - 1];

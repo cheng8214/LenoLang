@@ -7,6 +7,7 @@
 #include "include/native.h"
 #include "include/module_loader.h"
 #include "include/module_symbol_table.h"
+#include "include/leno_diag.h"      // 「没有方法」等诊断文案的单一事实来源 ✓
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -148,6 +149,12 @@ void semantic_check_alias_shadow(Semantic* s, const char* name, const char* what
 //   `bytes.某方法(...)` 就再也不是模块调用了 ⇒ 报一条 warning 说清（不改语义 ✓）。
 //   登记点：变量声明（visit_var.inc）与形参（semantic_visit_func.c）✓
 void semantic_check_builtin_shadow(Semantic* s, const char* name, const char* what, int line, int column);
+
+// ★ 2026-11-29：给「类型 'X' 没有方法 'y'」这类错误**追加一句"名字被遮蔽了"**（单一实现 ✓）
+//   现场：`import bytes` 之后又有变量 `bytes`，`bytes.read_u32(...)` 报的是
+//   「类型 'Array[int]' 没有方法 'read_u32'」——完全看不出真因是"模块被变量遮蔽"。
+//   行为：out 里已有内容则**追加**（没有遮蔽就一个字都不加，宁漏勿误报 ✓）
+void semantic_append_shadow_hint(Semantic* s, const char* name, char* out, size_t cap);
 
 // printf 名字骗人（WARN_PRINTF_NO_FORMAT，2026-10-10 加）：`printf` 只做"**不换行打印**"、
 // **不做 % 格式化** ✗（实测：`printf("%d = %s\n", 3, "x")` 不报错、`%d` 原样打出 ✓）
