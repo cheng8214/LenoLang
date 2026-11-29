@@ -1120,6 +1120,13 @@ struct Symbol {
     TypeInfo** struct_field_types;
     int struct_field_count;
     char* struct_type_name;     // struct 类型名称（如 "Point"）
+    // ★ 2026-11-29：这个**类型符号**是通过 `use 模块.类型` 导入时来自哪个模块别名。
+    //   为什么要记来源：`use a.Box` 与 `use b.Box` 的裸名都是 "Box"，原来只比
+    //   `struct_name` 就当成"同一类型的重复导入"**静默放行** ⇒ 第一个 use 赢，
+    //   第二个模块的类型彻底不可达，`--check` 还一声不吭（实测：运行时才报、
+    //   甚至形状一致时连运行时都不报）。有了来源就能区分"同一个 Box 导入两次"
+    //   与"两个不同模块的 Box 撞名穿过来了" ✓
+    char* imported_from_module;
     int* struct_field_null_default;  // 字段默认值是否为 null（用于空指针检查）
     // 泛型 struct 类型参数（仅当 struct 有泛型参数时使用）
     char** struct_type_params;       // 类型参数名数组（如 ["T", "U"]）

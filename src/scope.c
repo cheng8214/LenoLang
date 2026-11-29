@@ -152,6 +152,8 @@ void scope_free(Scope* scope) {
             }
             // 释放 struct / cstruct 字段元数据（都是本符号独占的副本）
             if (sym->struct_type_name) free(sym->struct_type_name);
+            // ★ 2026-11-29：use 导入来源（`use a.Box` 的 "a"），用于同裸名冲突诊断
+            if (sym->imported_from_module) free(sym->imported_from_module);
             if (sym->struct_field_names) {
                 for (int j = 0; j < sym->struct_field_count; j++) {
                     free(sym->struct_field_names[j]);

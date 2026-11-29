@@ -601,17 +601,54 @@ void semantic_check_not_precedence(Ast* operand, int line, int column, int kind)
 //   报错是"在字段 bang 上找不到方法 create_bang_page" ✗ —— **看不出是遮蔽** ✗
 //   ⇒ 排查烧掉好几轮编译循环 ✓（改名 `as bangpg` 后当场通过 ✓）。
 // 为什么值得报：这种冲突**几乎从不合法** ✓（模块别名与字段/局部量同名 ⇒ 模块成员在该位置
-//   不可达 ✗），报出来没有误伤成本 ✓ ⇒ 用 **warning**（不改语义，只把话说清 ✓）。
-// what：中文名词（"字段" / "局部变量" ✓），用来把句子说成"又是这里的字段" ✓
+//   不可达 ✗），报出来没有误伤成本 ✓
+// ★ 2026-11-29 升级为**编译错误**：此前只报 warning，于是 Aria 的 `pw` / LenoMusic 的 `bang`
+//   都不是被编译器拦下、而是靠人肉排查才发现的（编译能过、行为变了）。显式别名是作者自己
+//   起的名字，撞名 100% 是笔误 ⇒ 直接报错，改一个名字的成本远低于排查一次"方法找不到"。
+// who/what：中文名词（"字段" / "局部变量" ✓），用来把句子说成"又是这里的字段" ✓
+// 这个导入的别名是不是"默认别名"（没写 `as`，名字由模块名/文件名推出来）
+//   ★ 2026-11-29：升级成编译错误时要放过这一类 —— `import bytes` 的别名天然就叫 `bytes`，
+//   而 `bytes` 又是极常见的变量名（Aria / 本仓模块里都有）。真正的坑是**作者自己起的**
+//   别名被遮蔽（`import … as pw` 之后又来个局部 `pw`）⇒ 默认别名只保留 warning ✓
+static int alias_is_default_name(const ImportedModuleInfo* im) {
+    if (!im || !im->alias) return 1;
+    const char* base = NULL;
+    if (im->real_name && im->real_name[0]) {
+        base = im->real_name;                       // 原生模块：`import maths as m` ⇒ "maths"
+    } else if (im->file_path && im->file_path[0]) {
+        const char* p = im->file_path;              // 用户模块：取文件名去掉 .leno
+        const char* slash = strrchr(p, '/');
+        const char* bslash = strrchr(p, '\\');
+        if (slash && (!bslash || slash > bslash)) p = slash + 1;
+        else if (bslash) p = bslash + 1;
+        base = p;
+    }
+    if (!base) return 0;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", base);
+    char* dot = strrchr(buf, '.');
+    if (dot && (strcmp(dot, ".leno") == 0 || strcmp(dot, ".lenosymc") == 0)) *dot = '\0';
+    return strcmp(im->alias, buf) == 0;
+}
+
 void semantic_check_alias_shadow(Semantic* s, const char* name, const char* what, int line, int column) {
     if (!s || !name || !what) return;
     for (int i = 0; i < s->imported_module_count; i++) {
         ImportedModuleInfo* im = &s->imported_modules[i];
         if (!im->alias || strcmp(im->alias, name) != 0) continue;
-        warning_add_at_fmt(WARN_MODULE_ALIAS_SHADOWED, line, column,
+        if (alias_is_default_name(im)) {
+            // 默认别名（`import bytes` 这种）⇒ 只警告，不打断编译（见上面函数注释 ✓）
+            warning_add_at_fmt(WARN_MODULE_ALIAS_SHADOWED, line, column,
+                     "「%s」是**模块的默认别名**，这里又拿它当%s —— 名字解析优先给%s，"
+                     "所以在本作用域里 `%s.某方法(...)` 会被当成%s的实例方法调用，模块用不了。"
+                     "两个都要用就给%s换个名（如 my_%s）",
+                     name, what, what, name, what, what, name);
+            return;
+        }
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
                  "「%s」既是**模块别名**（import … as %s ✓）又是这里的%s —— 名字解析优先给%s，"
-                 "**模块成员在这个位置不可达** ✗（症状：`%s.某方法(...)` 报「在该对象上找不到方法」、"
-                 "看不出是遮蔽 ✗）。改法二选一：给模块别名改名（如 `as %spg` ✓），或给这处%s改名 ✓",
+                 "**模块成员在这个位置不可达**（症状：`%s.某方法(...)` 报「在该对象上找不到方法」，"
+                 "看不出是遮蔽）。改法二选一：给模块别名改名（如 `as %spg` ✓），或给这处%s改名 ✓",
                  name, name, what, what, name, name, what);
         return;
     }

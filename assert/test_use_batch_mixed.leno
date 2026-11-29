@@ -7,8 +7,9 @@ use c.(Point, Color)
 // 单行导入（与批量混用）
 use c.Rect
 use c.Size
-// 另一个模块的批量导入
-use a.(Point)
+// ★ 2026-11-29：**不再** `use a.(Point)` —— 裸名 Point 已被 c 的导入占用，
+//   再从 a 导入是**编译错误**（第二个会静默不可达；见 semantic_import_use_symbol ✓）
+//   ⇒ 另一个模块的同名类型一律用全限定名（下面 `a.Point pa` ✓）
 
 main() {
     Point p = new c.Point(x = 1, y = 2)
@@ -23,8 +24,8 @@ main() {
     Size s = {w: 50, h: 75}
     assert_eq(s["w"], 50)
 
-    // a 模块也有 Point
-    Point pa = new a.Point(x = 99, y = 88)
+    // a 模块也有 Point（裸名是 c 的 ⇒ 这里必须写全限定 `a.Point`）
+    a.Point pa = new a.Point(x = 99, y = 88)
     assert_eq(pa.x, 99)
 
     print("test_use_batch_mixed passed")

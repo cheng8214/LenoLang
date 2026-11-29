@@ -287,8 +287,9 @@ main() {
         + "    var a = new App()\n"
         + "    print(\"ok\\n\")\n"
         + "}\n")
-    // 2026-11-05：落点改到**字段自己那一行**（struct App 在第 4 行、字段在第 5 行）
-    ce.expect_warning(pe2, "M4：别名被字段遮蔽", "[模块别名被遮蔽]", 5)
+    // ★ 2026-11-29：升级为**编译错误**（显式别名被同名字段遮蔽 ⇒ 模块成员在该位置不可达，
+    //   原来只报 warning ⇒ 编译能过、运行行为变了，靠人肉排查才发现 ✗）
+    ce.expect_error(pe2, "M4：别名被字段遮蔽（现为错误）", "既是**模块别名**", 5)
 
     // E3（M5a）：把**内建类型**写进 use 列表 ⇒ 报错要**点名说清**（不是干巴巴"期望类型名"✗）
     var pe3 = dirs.join(work, "m5a_builtin.leno")
@@ -306,6 +307,22 @@ main() {
         + "    print(_str(alias) + \"\\n\")\n"
         + "}\n")
     ce.expect_error(pe4, "M5b：保留字当变量名", "是**保留字**", 2)
+
+    // E5（M6，2026-11-29）：两个模块各导出同名 struct，`use` 两个裸名 ⇒ **编译错误**
+    //   原来只比裸名（struct_name）就当"同一类型的重复导入"静默放行 ⇒ 第一个赢、
+    //   第二个模块的类型彻底不可达（--check 通过，运行时才报且无行号 ✗）
+    var d6a = dirs.join(work, "m6_a.leno")
+    files.write(d6a, "export struct Same { int v = 1 }\n")
+    var d6b = dirs.join(work, "m6_b.leno")
+    files.write(d6b, "export struct Same { float w = 2.0 }\n")
+    var p6u = dirs.join(work, "m6_use_conflict.leno")
+    files.write(p6u,
+        "import \"./m6_a.leno\" as a\n"
+        + "import \"./m6_b.leno\" as b\n"
+        + "use a.Same\n"
+        + "use b.Same\n"
+        + "main() {\n    Same s = new Same()\n    print(_str(s.v) + \"\\n\")\n}\n")
+    ce.expect_error(p6u, "M6：两个模块同名类型都 use", "裸名只代表一个类型", 4)
 
     // E5（M2）：**函数类型字段**的调用按声明签名推返回类型 ✓
     //   修前：返回值是 any ⇒ `string s = b.f()` 报「期望 string，实际 any」✗

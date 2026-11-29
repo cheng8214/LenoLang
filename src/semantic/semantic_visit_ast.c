@@ -653,19 +653,30 @@ int semantic_import_use_symbol(Semantic* s, const char* module_name, const char*
                     // scope_define 返回 NULL 可能是因为同名冲突
                     Symbol* existing = scope_resolve_local(s->current, symbol_name);
                     if (existing && existing->type && (existing->type->kind == TYPE_STRUCT || existing->type->kind == TYPE_CSTRUCT)) {
-                        // 检查是否是同一类型的重复导入（来自 import_type_deps 的隐式导入）
-                        // 如果现有符号是同一类型名，允许重复 use（跳过不报错）
-                        if (existing->type->struct_name && strcmp(existing->type->struct_name, symbol_name) == 0) {
-                            // 同一类型的重复导入，静默跳过
+                        // 是否"同一个类型的重复导入"（隐式依赖导入 + 显式 use / 两个别名指向同一文件）
+                        //   ★ 2026-11-29：必须连带比**来源模块**。原来只比裸名（struct_name）⇒
+                        //   `use a.Box` 之后 `use b.Box` 被判成"重复导入"**静默放行**，第一个赢、
+                        //   第二个模块的类型彻底不可达（实测：--check 通过，运行时才报且无行号；
+                        //   两份形状/默认值一致时连运行时都不报 ✗）。
+                        const char* prev_src = existing->imported_from_module;
+                        int same_source = (prev_src == NULL) || (strcmp(prev_src, module_name) == 0);
+                        if (existing->type->struct_name && strcmp(existing->type->struct_name, symbol_name) == 0
+                            && same_source) {
+                            // 同一类型、同一来源的重复导入，静默跳过
             return 1;
                         }
                         error_add_at_fmt(ERR_SEMANTIC, line, column,
-                                 "类型导入失败：'%s' 已在当前作用域中定义（来自其他模块的 use），请使用模块名限定访问",
-                                 symbol_name);
+                                 "类型导入失败：裸名 '%s' 已被模块 '%s' 的导入占用，这次又要从 '%s' 导入 —— "
+                                 "裸名只代表一个类型（第二个会静默不可达）。请改用全限定写法 '%s.%s'，"
+                                 "或给其中一个类型改名（export struct 名建议带模块语义前缀）",
+                                 symbol_name, prev_src ? prev_src : "(隐式依赖)", module_name,
+                                 module_name, symbol_name);
                     }
             return 0;
                 }
                 if (sym) {
+                    // ★ 2026-11-29：记来源模块别名（见 leno_vm.h 的 imported_from_module 说明 ✓）
+                    sym->imported_from_module = strdup(module_name);
                     // 字段与泛型参数：走**唯一实现**（与 import_type_deps 那份收成一份 ——
                     // 此前两份的字段重建深度不同：那份**不用 type_info**，实测把
                     // Array[Array[int]] 搬成 Array[Array]。见 semantic_type_utils.c 的
