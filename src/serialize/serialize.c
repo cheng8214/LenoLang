@@ -2987,6 +2987,29 @@ static int module_cache_deps_closure_valid(const char* cache_dir, char** dep_pat
     return 1;
 }
 
+// 供**符号表缓存**校验（★ 2026-11-29）：从 `src_path` 出发，按 .lenomc 的依赖清单递归校验传递闭包
+//   为什么符号表也要这一套：它原来只比「直接依赖」的源码哈希 —— 改**叶子模块**时
+//   （例：给 SDL3 的 `sdl_overlay_dialog.leno` 里的 struct 加一个字段），直接依赖 `SDL3.leno`
+//   的源码根本没变 ⇒ 旧 .lenosymc 被判"有效" ⇒ 反序列化出**旧的 struct 成员表**，
+//   与重编后的新定义在类型表里撞车：
+//     「跨模块同名struct 'OverlayDialog' … 成员不完全相同」
+//   实测：不删缓存编译报 8 处；删缓存即好 —— 正是这条判据漏了传递闭包（.lenomc 早就按闭包判定 ✓）
+//   返回 1 = 成立；0 = 失效（读不到依赖清单同样算失效，fail-closed ✓）
+int module_cache_deps_closure_valid_for(const char* src_path) {
+    const char* cache_dir = module_loader_get_cache_dir();
+    if (!cache_dir || !src_path) return 0;
+    char** paths = NULL;
+    uint32_t count = 0;
+    if (module_cache_read_dep_paths(cache_dir, src_path, &paths, &count) != 0) return 0;
+    DepSeenSet seen;
+    memset(&seen, 0, sizeof(seen));
+    int ok = module_cache_deps_closure_valid(cache_dir, paths, count, &seen);
+    dep_seen_free(&seen);
+    for (uint32_t i = 0; i < count; i++) free(paths[i]);
+    free(paths);
+    return ok;
+}
+
 // ④ 运行中可执行文件的指纹（见 leno_serialize.h 的说明 / §8.112）
 //    口径：size + mtime + 内容 FNV-1a(64)。返回 0 表示「取不到」——调用方按 fail-closed 处理。
 //

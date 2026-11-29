@@ -832,6 +832,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
         if (!module_source_snapshot_matches(dep_path, 0, dep_stored_hash, 0)) {
             free(dep_path); fclose(f); return -1;
         }
+        // ★ 2026-11-29：只比「直接依赖」的源码**不够** —— 改的是**叶子模块**时（例：给 SDL3 的
+        //   `sdl_overlay_dialog.leno` 里的 struct 加一个字段），直接依赖 `SDL3.leno` 的源码
+        //   根本没变 ⇒ 这里判"缓存有效" ⇒ 反序列化出**旧的 struct 成员表**，与重编后的新定义
+        //   在类型表里撞车：「跨模块同名struct 'OverlayDialog' … 成员不完全相同」
+        //   （实测：不删缓存编译报 8 处，删缓存即好 ✓）
+        //   ⇒ 按 .lenomc 的依赖清单递归校验一遍（与模块缓存同一口径，见
+        //     `module_cache_deps_closure_valid_for`）。
+        if (!module_cache_deps_closure_valid_for(dep_path)) {
+            free(dep_path); fclose(f); return -1;
+        }
         // 记录依赖路径到 table（供上层传递依赖收集使用）
         module_symbol_table_add_dep(table, dep_path);
         free(dep_path);

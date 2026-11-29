@@ -746,6 +746,12 @@ int module_cache_read_source_snapshot(const char* cache_dir, const char* src_pat
 int module_source_snapshot_matches(const char* src_path, uint64_t size, uint64_t hash,
                                    int check_size);
 
+// ③b 从某模块源码出发，按 .lenomc 的依赖清单**递归**校验整条依赖闭包是否仍成立。
+//    符号表缓存（.lenosymc）用它 —— 它自己只存了「直接依赖」的哈希，改叶子模块时判不出来
+//    （详见 serialize.c 里该函数的注释）。
+//    返回 1=成立，0=失效（读不到依赖清单同样判失效，fail-closed ✓）
+int module_cache_deps_closure_valid_for(const char* src_path);
+
 // ④ 取「**运行中的可执行文件**」的指纹（size + mtime + 内容 FNV-1a）。
 //    返回 >0 = 指纹；0 = 取不到（调用方必须按 fail-closed 处理：把缓存判为失效）。
 //
