@@ -1,0 +1,96 @@
+// test_overlay_ctx_menu.leno —— 浮层对话框（OverlayDialog）里控件的右键菜单必须**看得见**（2026-11-29）
+//
+// 事故（Aria 实测）：设置浮层里的编辑框右击，**什么菜单都没出现**。
+//   根因不是事件（菜单确实打开了），而是**绘制顺序**：浮层对话框画在"第二遍弹层"
+//   （ComboBox 下拉 / 菜单下拉 / TitleBar 弹层 / 右键上下文菜单）**之后** ⇒ 面板把菜单整块盖住 ✗
+// 修法：层次改成 控件 → toast/tip → 浮层 → 第二遍弹层 → 虚拟子窗口 → overlay
+//   （"面板上飘着背景残留的下拉"改由 OverlayDialog.show/hide 主动收起，见 _drop_popups）
+//
+// 本测试钉住：
+//   ① 浮层里 Edit 右键 ⇒ 菜单打开、淡入到 1
+//   ② 面板内的**绝对坐标子控件**（add_at 的 Edit）同样如此
+//   ③ 存一张 PNG 供人眼确认"菜单确实画在面板之上"（像素级靠这张图，不写脆断言）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_overlay_ctx_menu.leno
+import dirs
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, OverlayDialog, VBox, Edit)
+
+int gFail = 0
+int gShot = 0            // 1 = 下一帧截图
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "overlay ctx menu test", w: 900, h: 600})
+    if not win.ok { print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n"); return }
+    int wid = win.getID()
+
+    // 全屏形态（= Aria 的设置页）：面板铺满客户区 ⇒ 一旦顺序错了，菜单 100% 被盖住
+    OverlayDialog d = SDL3.createOverlayDialog({fullscreen: true, title: "设置", dismiss_on_scrim: false})
+    VBox body = SDL3.createVBox({x: 0, y: 0, w: 900, h: 540, pad_x: 8, pad_y: 8, spacing: 8})
+    Edit ed = SDL3.createEdit({w: 320, h: 36, text: "浮层里的输入框"})
+    body.add(ed, {grow: 0, shrink: 0, basis: 36, align: 0})
+    d.set_body(body)
+
+    // ② 绝对坐标子控件：面板(0,0) + 标题 40 + (24, 120)
+    Edit ed2 = SDL3.createEdit({w: 320, h: 36, text: "add_at 的输入框"})
+    d.add_at(ed2, 24.0, 120.0)
+    win.addOverlayDialog(d)
+
+    // ③ 居中小卡片 + 输入框贴近面板底 ⇒ 菜单**探出面板边界**，点露在外面的那截不能算"点遮罩"
+    //   卡片 440×240 在 900×600 里 ⇒ 面板(230,180..420)；Edit 相对 (24,160) ⇒ 绝对 y 380..416
+    OverlayDialog d2 = SDL3.createOverlayDialog({w: 440, h: 240, title: "小卡片", dismiss_on_scrim: true})
+    Edit ed3 = SDL3.createEdit({w: 320, h: 36, text: "贴底的输入框"})
+    d2.add_at(ed3, 24.0, 160.0)
+    win.addOverlayDialog(d2)
+
+    win.addTimerOnce(120, func() { d.show() })
+    // ① body 里的 Edit：面板(0,0) + 标题 40 + pad 8 ⇒ 输入框在 y≈48..84，点 (100, 60)
+    win.addTimerOnce(400, func() { SDL3.testRightClickAt(wid, 100.0, 60.0) })
+    win.addTimerOnce(750, func() {
+        check(ed.isContextMenuOpen(), "① 浮层 body 里的 Edit 右键菜单已打开")
+        float f = SDL3.menuFade()
+        check(f > 0.9, "① 淡入到 1（面板会被绘制）：" + _str(f))
+        gShot = 1
+    })
+    // 关掉菜单，换 add_at 的 Edit：面板(0,0) + 标题 40 + (24,120) ⇒ 点 (120, 170)
+    win.addTimerOnce(1100, func() { SDL3.testClickAt(wid, 700.0, 560.0) })
+    win.addTimerOnce(1400, func() { SDL3.testRightClickAt(wid, 120.0, 170.0) })
+    win.addTimerOnce(1750, func() {
+        check(ed2.isContextMenuOpen(), "② add_at 子控件的 Edit 右键菜单已打开")
+        d.hide()                        // 换成小卡片那条用例（同一窗口、栈式模态）
+    })
+    // ③ 小卡片里的输入框贴面板底：右键 (300,400)，菜单 400..574（菜单高 ≈174）⇒ 下半截在面板外
+    win.addTimerOnce(1950, func() { d2.show() })
+    win.addTimerOnce(2200, func() { SDL3.testRightClickAt(wid, 300.0, 400.0) })
+    win.addTimerOnce(2450, func() {
+        check(ed3.isContextMenuOpen(), "③ 小卡片里的 Edit 右键菜单已打开")
+        // 点"全选"（菜单内 y≈548..574，**在面板底 420 之外**）
+        SDL3.testClickAt(wid, 340.0, 560.0)
+    })
+    win.addTimerOnce(2700, func() {
+        check(d2.is_open(), "③ 点探出面板的菜单项后，面板没被当成「点遮罩」关掉")
+        check(not ed3.isContextMenuOpen(), "③ 菜单项确实被处理了（菜单已关闭）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+
+    win.setOverlay(func(Renderer r) {
+        if gShot == 0 { return }
+        gShot = 0
+        var sz = win.getSize()
+        var shot = r.readPixelsAt(0, 0, sz.w, sz.h)
+        string p = dirs.join(_tmpdir(), "leno_overlay_ctx_menu.png")
+        bool ok = false
+        if shot != null { ok = SDL3.saveImagePNG(shot, p) }
+        print("[INFO] 截图 ok=" + _str(ok) + "（" + p + "）\n")
+    })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

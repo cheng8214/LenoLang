@@ -26,6 +26,7 @@ int gMainClicks = 0
 int gBodyClicks = 0
 int gCloseCount = 0
 int gKeyHits = 0            // 背景 Canvas 收到的按键次数
+int gOpenClicks = 0         // root 子树里那颗"开浮层"按钮被点了几次
 int gShot = 0               // 0 = 未截 / 1 = 浮层开着 / 2 = 浮层关闭后
 
 func check(bool cond, string what) {
@@ -78,6 +79,22 @@ main() {
     // 内层浮层（嵌套用：设置页 → 确认框）：300×160 居中
     OverlayDialog dl2 = SDL3.createOverlayDialog({w: 300, h: 160, title: "确认2"})
     win.addOverlayDialog(dl2)
+
+    // ⑨ 回归：**在按钮的 onClick 里打开浮层**（派发过程中新建控件）
+    //   2026-11-29 的真实 bug：同一条 mouse-down 会继续派发给"刚出生的浮层"
+    //   ⇒ 浮层以为"点了面板外面" ⇒ 自己把自己关掉 ⇒ 用户看到"点了设置毫无反应" ✗
+    //   ⚠ 按钮必须挂在 **root 子树**里：真实应用的齿轮就在顶栏 VBox 中，
+    //     而快照必须在 `rootWid?.process` **之前**取（根子树的回调也能新建控件）
+    OverlayDialog d3 = SDL3.createOverlayDialog({w: 300, h: 180, title: "由按钮打开"})
+    win.addOverlayDialog(d3)
+    VBox troot = SDL3.createVBox({x: 0, y: 0, w: 900, h: 600, pad_x: 690, pad_y: 520, spacing: 6})
+    Button opener = SDL3.createButton({w: 150, h: 34, text: "开浮层"})
+    opener.on_click(func() {
+        gOpenClicks = gOpenClicks + 1
+        d3.show()
+    })
+    troot.add(opener, {grow: 0, shrink: 0, basis: 34, align: 0})
+    win.setRoot(troot)
 
     // 卡片 440×240 在 900×600 里 ⇒ (230, 180)
     var r0 = d.get_panel_rect()
@@ -168,6 +185,13 @@ main() {
     win.addTimerOnce(1060, func() {
         check(not d.is_open(), "ESC 后收起")
         check(gCloseCount == 2, "onClose 再回调一次（" + _str(gCloseCount) + " 次）")
+        // ⑨ 点 root 子树里的按钮（它 onClick 里 show 浮层）：浮层应保持打开
+        //   按钮在 root(0,0) + pad(690,520) ⇒ 中心 ≈ (765, 545)
+        SDL3.testClickAt(wid, 765.0, 545.0)
+    })
+    win.addTimerOnce(1200, func() {
+        check(gOpenClicks == 1, "按钮确实被点到了（" + _str(gOpenClicks) + " 次）")
+        check(d3.is_open(), "按钮 onClick 里打开的浮层没被同一条点击关掉（⑨ 回归）")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

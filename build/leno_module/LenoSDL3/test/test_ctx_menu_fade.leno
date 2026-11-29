@@ -1,0 +1,45 @@
+// test_ctx_menu_fade.leno —— 右键上下文菜单"打开后可见"的回归（2026-11-29）
+//
+// 事故：菜单淡入改成 `tick(dt)` 推进后，**所有右键菜单都不显示了**（Aria 实测报的）。
+//   根因：tick 只由窗口对 `_runWidgets` / root 调用，而上下文菜单**根本不在窗口控件数组里**
+//     · 控件内嵌菜单（Edit / Table / TreeView）走 `menu.registerContextMenu` ⇒ 只在 `_ctxMenuRegistry`
+//     · 窗口级菜单走 `setContextMenu` ⇒ 只在 `_runCtxBar`
+//   它们都由第二遍 `renderContextMenus` → `renderPopup` 绘制 ⇒ 没人 tick ⇒ `_menuFade` 永远 0
+//   ⇒ `drawPanel` 的 `if f < 0.01 { return }` 整块跳过 ⇒ 菜单"打开了但看不见"（事件还被它吃掉）
+// 修法：推进放回 `renderPopup()`（谁画谁推进）；`tick()` 只汇报"还在动"，不 step（避免双推）。
+//
+// 本测试钉住（`test_menu_fade` 用的是 addMenuBar，在控件数组里，**测不到这条路径** ✗）：
+//   Edit 内嵌菜单右键弹出后，`menuFade()` 必须走到 1（= drawPanel 不会被 `f < 0.01` 拦掉）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_ctx_menu_fade.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Edit, Window)
+
+int gFail = 0
+
+func check(bool c, string w) {
+    if c { print("[PASS] " + w + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + w + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "ctx menu fade test", w: 520, h: 360})
+    if not win.ok { print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n"); return }
+
+    Edit ed = win.addEdit({text: "右键我", x: 30, y: 70, w: 300, h: 36})
+    int wid = win.getID()
+
+    win.addTimerOnce(200, func() { SDL3.testRightClickAt(wid, 60.0, 88.0) })
+    win.addTimerOnce(700, func() {
+        check(ed.isContextMenuOpen(), "Edit 右键菜单已打开")
+        float f = SDL3.menuFade()
+        check(f > 0.9, "淡入到 1（面板会被绘制，不是「打开但看不见」）：" + _str(f))
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

@@ -143,13 +143,15 @@ Array[Ptr[u8]] _activeHnds = []
 Array[MenuBar] _activeMenus = []
 
 export struct MenuBar impl Widget, Themeable, Tickable {
-    // ★ 2026-11-27：菜单淡入交给窗口统一推进（Tickable）✓（关闭时不必推进）
+    // ★ 2026-11-27：菜单淡入由窗口统一推进（Tickable）✓
+    // ★ 2026-11-29：**tick 不再推进进度**（只汇报"还在动"）——
+    //   上下文菜单 / 窗口级右击菜单不在窗口控件数组里 ⇒ 根本收不到 tick ⇒
+    //   进度停在 0 ⇒ 面板按 `f < 0.01` 整体不画（"右击菜单全都不出现"✗）。
+    //   推进已移回 `renderPopup()`（任何弹层绘制都必经它，含 TitleBar 嵌入菜单）✓
+    //   若这里也 step，会与 renderPopup 里的 pump **双推** ⇒ 淡入快一倍 ✗
     func tick(float dt): bool {
-        if dt <= 0.0 or open < 0 { return false }
-        if _menuFade.step(dt) { core.markFrameRedraw() }
-        bool mv = _menuFade.is_moving()
-        if mv { core.requestRedraw() }
-        return mv
+        if open < 0 { return false }
+        return _menuFade.is_moving()
     }
 
     float x = 0.0, y = 0.0, w = 600.0, h = 28.0
@@ -755,7 +757,15 @@ export struct MenuBar impl Widget, Themeable, Tickable {
     // 第二遍：把下拉面板（含子菜单）画在最上层，并登记弹层捕获区
     func renderPopup(Renderer r) {
         if not _loaded or open < 0 { return }
-        // 进度在 tick() 里推进 ✓
+        // ★ 2026-11-29：**淡入必须在这里推进**（谁画谁推进），不能只靠 tick()
+        //   实测事故：改为 tick() 推进后，**所有右键上下文菜单都不显示了** ✗
+        //   根因：tick() 只由窗口对 `_runWidgets` / root 调用，而右键菜单根本不在窗口控件数组里
+        //     · 控件内嵌菜单（Edit / Table / TreeView）走 `registerContextMenu` ⇒ 只在 `_ctxMenuRegistry`
+        //     · 窗口级菜单走 `setContextMenu` ⇒ 只在 `_runCtxBar`
+        //   它们都由第二遍 `renderContextMenus` / `renderPopup` 绘制 ⇒ 没人 tick ⇒ `_menuFade` 永远 0
+        //   ⇒ `drawPanel` 的 `if f < 0.01 { return }` 直接跳过整块面板（菜单"打开了但看不见"）
+        //   ⚠ 该行不能删：删了会退化成"右键菜单永不淡入也永不显示"的静默故障
+        if _menuFade.pump() { core.requestRedraw() }   // 淡入没走完就续帧 ✓
         var items = menus[open]
         var g = panelRect(open)
         float px = g[0], py = g[1], pw = g[2], ph = g[3]

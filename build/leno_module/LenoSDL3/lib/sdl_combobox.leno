@@ -823,6 +823,18 @@ export func renderComboBoxes(Renderer r, Ptr[u8] hwnd) {
         }
     }
 }
+// ★ 2026-11-29：收起本窗口所有已展开的下拉层（浮层对话框开关时用，见 sdl_overlay_dialog)
+//   为什么要它：第二遍弹层现在画在浮层对话框**之后**（面板里的下拉必须可见），
+//   那"背景里没关的下拉"就会飘在面板上、而模态已拦事件 ⇒ 点不掉的幽灵层 ✗
+export func closeComboBoxes(Ptr[u8] hwnd) {
+    for _comboPopupRegistry.len() to i {
+        var cb = _comboPopupRegistry[i]
+        if not cb.isOpen() { continue }
+        if hwnd == null or cb.getWindowHandle() == null or cb.getWindowHandle() == hwnd {
+            cb.close()
+        }
+    }
+}
 // 摘除某个下拉框（在 ComboBox.dispose 时调用；置于文件末尾以便引用 _comboPopupRegistry）
 func _unregisterComboBox(ComboBox c) {
     for _comboPopupRegistry.len() to k { if _comboPopupRegistry[k] == c { _comboPopupRegistry.remove(k); break } }

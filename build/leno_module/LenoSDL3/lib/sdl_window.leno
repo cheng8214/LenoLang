@@ -114,8 +114,9 @@ use ovd.OverlayDialog
 use tbarlib.TitleBar
 use cnv.Canvas
 
-// 浮层对话框的层级：远高于普通控件（MenuBar/TitleBar 都是 0）⇒ 一定画在最上面
-//   ⚠ 仍低于"第二遍绘制"的 ComboBox 下拉 / 菜单下拉（见 sdl_overlay_dialog 头部第 ② 条）
+// 浮层对话框的层级：远高于普通控件（MenuBar/TitleBar 都是 0）⇒ 一定画在这些控件之上
+//   ⚠ 仍**低于**"第二遍绘制"的 ComboBox 下拉 / 菜单下拉 / 右键上下文菜单 —— 面板里的弹层
+//     必须看得见（见 `_drawTree` 末尾的顺序说明，以及 sdl_overlay_dialog 头部第 ③ 条 ✓）
 export const float OVERLAY_DIALOG_Z = 9000.0
 
 // ★ 注册扩展窗口句柄下发回调：布局容器（HBox/VBox/AnchorBox）遇到 Splitter/Panel/TabControl/
@@ -2412,43 +2413,24 @@ pri func _tickDt(int wid): float {
                 }
             }
         }
-        // 第二遍：所有展开的下拉框画在最上层（按窗口隔离；含经 panel/tab/布局添加的，由 registerComboBox 兜底）
-        cbb.renderComboBoxes(ren, _runHnds[i])
-        // 第二遍：所有展开的下拉菜单画在最上层
-        var mns = _runMenus[i]
-        for mns to mn { mn.renderPopup(ren) }
-        // ★ 第二遍：TitleBar 的嵌入式 MenuBar 弹层（set_center_menu 嵌入的菜单下拉）
-        var ws2 = _runWidgets[i]
-        for ws2 to w2 {
-            if w2 is TitleBar { TitleBar tb2 = w2; tb2.renderPopup(ren) }
-        }
-        // 第二遍：所有展开的控件内嵌右击上下文菜单（Edit 经 panel.add 添加时未进 _menus，
-        // 在此兜底绘制到最上层，避免被同级控件遮挡）
-        menu.renderContextMenus(ren, _runHnds[i], _runW[i], _runH[i])
-        core.clearDispatchWindow()      // 本窗口的弹层都登记完了 ⇒ 撤上下文 ✓
-        // Toast 浮层（2026-10-30）：在控件与弹层之后、Tooltip 之前。
+        // ★★ 2026-11-29（Aria 实测反哺）：层次改成 **控件 → toast/tip → 浮层对话框 → 第二遍弹层 → 虚拟子窗口 → overlay** ★★
+        //   为什么调：右键上下文菜单 / ComboBox 下拉 / 菜单下拉 / TitleBar 弹层都是"第二遍"绘制的，
+        //   上一版把浮层对话框（OverlayDialog，设置页那种）画在它们**之后** ⇒ 面板里 Edit 的右击菜单、
+        //   面板里 ComboBox 的下拉全被面板盖住 ⇒ 用户看到"右击没有任何菜单出现"✗（菜单其实已打开，
+        //   连事件都在吃）。模态面板里**必须有可用的弹层**，所以弹层必须压在面板之上。
+        //   那"面板上飘着一个下拉列表"怎么办：改由 `OverlayDialog.show()` 主动收起背景残留的弹层
+        //   （见 sdl_overlay_dialog 的 show），不再是靠绘制顺序硬压 ✓
+        //   toast/tip 是"信息层"，压不住可交互层 ⇒ 放到面板之前（打开设置时 toast 照着旧行为被面板盖住）✓
+
+        // Toast 浮层（2026-10-30）：控件之上、浮层/弹层之下。
         //   tick 是全局状态更新，每帧只需一次（在首个窗口时调用，同 tipTick ✓）
         if i == 0 { tst.toastTick(_runWids[i]) }
         tst.toastRender(ren, _runW[i], _runH[i], _runWids[i])
-        // Tooltip 浮层：在所有控件与弹层之后绘制，浮在最上层；不拦截输入
+        // Tooltip 浮层：不拦截输入（开菜单时会主动 tipClear ⇒ 不会被菜单压住）
         if i == 0 { tip.tipTick() }
         tip.tipRender(ren, _runW[i], _runH[i], _runWids[i])
-        // ★ 2026-11-21：虚拟子窗口合成（**在叠加层之前**）
-        //   为什么放在 overlay 下面：overlay 的契约是"盖住一切"（HUD / 截图钩子），
-        //   把弹窗塞到它上面会让所有现有应用的截图钩子拍不到弹窗（Android 上只能靠截图取证 ✗）。
-        //   代价：HUD 会压在弹窗上 —— 这是刻意的，HUD 是"临时信息"，弹窗是"交互层"，
-        //   真要弹在 HUD 之上，可以在 overlay 回调里自己 `SDL3.isVirtual()` 判断后跳过绘制 ✓
-        _renderVirtChildren(i, ren)
-        // 叠加层：在所有控件/弹层/Tooltip 之上绘制（拖拽浮动框等）
-        var _ovl = _runOverlays[i]
 
-        // ★ 2026-11-29：**浮层对话框在这里补画**（常规 z 排序里已跳过它们）
-        //   为什么必须放到这么晚：ComboBox 下拉 / 菜单下拉 / TitleBar 弹层 / toast / tooltip
-        //   都是"第二遍"绘制的，只要浮层还在 z 排序里，这些层就会压在面板上面
-        //   （"对话框上飘着一个下拉列表"✗）。模态 UI 本来就该压住所有**可交互**层。
-        //   为什么又在 overlay 之前：`setOverlay` 是"最终绘制层"（HUD / 截图钩子 / 水印），
-        //   它**不参与命中测试**（压住浮层只是视觉，点击照样到浮层）⇒ 让它保持最上，
-        //   截图钩子才能拍到浮层区域（Aria 的 ARIA_SHOT 就是靠这层取证的 ✓）
+        // 浮层对话框（常规 z 排序里已跳过它们）：按 z 升序补画
         Array[int] ods = []
         for wn to k2 {
             if not (ws[k2] is OverlayDialog) { continue }
@@ -2461,7 +2443,33 @@ pri func _tickDt(int wid): float {
         }
         for ods.len() to k3 { ws[ods[k3]].render(ren) }
 
+        // 第二遍：所有展开的下拉框画在最上层（按窗口隔离；含经 panel/tab/布局添加的，由 registerComboBox 兜底）
+        cbb.renderComboBoxes(ren, _runHnds[i])
+        // 第二遍：所有展开的下拉菜单画在最上层
+        var mns = _runMenus[i]
+        for mns to mn { mn.renderPopup(ren) }
+        // ★ 第二遍：TitleBar 的嵌入式 MenuBar 弹层（set_center_menu 嵌入的菜单下拉）
+        var ws2 = _runWidgets[i]
+        for ws2 to w2 {
+            if w2 is TitleBar { TitleBar tb2 = w2; tb2.renderPopup(ren) }
+        }
+        // 第二遍：所有展开的控件内嵌右击上下文菜单（Edit 经 panel.add 添加时未进 _menus，
+        // 在此兜底绘制到最上层，避免被同级控件遮挡；浮层对话框里的 Edit 也走这里 ✓）
+        menu.renderContextMenus(ren, _runHnds[i], _runW[i], _runH[i])
+        core.clearDispatchWindow()      // 本窗口的弹层都登记完了 ⇒ 撤上下文 ✓
+
+        // ★ 2026-11-21：虚拟子窗口合成（**在叠加层之前**）
+        //   为什么放在 overlay 下面：overlay 的契约是"盖住一切"（HUD / 截图钩子），
+        //   把弹窗塞到它上面会让所有现有应用的截图钩子拍不到弹窗（Android 上只能靠截图取证 ✗）。
+        //   代价：HUD 会压在弹窗上 —— 这是刻意的，HUD 是"临时信息"，弹窗是"交互层"，
+        //   真要弹在 HUD 之上，可以在 overlay 回调里自己 `SDL3.isVirtual()` 判断后跳过绘制 ✓
+        _renderVirtChildren(i, ren)
+        // 叠加层：在所有控件/弹层/Tooltip 之上绘制（拖拽浮动框等）
+        var _ovl = _runOverlays[i]
+
         // 最终绘制层：HUD / 截图钩子（最上，但不拦事件 ✓）
+        //   `setOverlay` **不参与命中测试** ⇒ 压住浮层只是视觉、点击照样到浮层；
+        //   保持它在最上，截图钩子才能拍到浮层区域（Aria 的 ARIA_SHOT 就是靠这层取证的 ✓）
         if _ovl != null { _ovl(ren) }
     }
 
@@ -3065,9 +3073,21 @@ pri func _tickDt(int wid): float {
                             }
                         }
                         if not modalHit and not swallowed {
-                            rootWid?.process(ev)
+                            // ★★ 2026-11-29（Aria 实测反哺，重要）：**先快照、再派发** ★★
+                            //   `_runWidgets[j]` 是窗口的**实时**控件数组：只要某个回调在派发过程中
+                            //   新建了控件（`win.add(...)` / `addZ(...)`），那条事件就会**继续遍历到
+                            //   新控件**（数组变长）⇒ 症状：点齿轮开设置浮层，浮层在同一条
+                            //   mouse-down 里收到"点了面板外面"⇒ 自己把自己关掉（`dismiss_on_scrim`）
+                            //   ⇒ 用户看到的就是"点了设置毫无反应"✗（探针直接调 open_settings
+                            //   就不复现 —— 因为它不在派发过程中，所以一开始漏了这条）
+                            //   ⚠ 快照必须放在 `rootWid?.process(ev)` **之前**：齿轮这类按钮通常挂在
+                            //     root 子树里，它们 onClick 里新建的控件同样不该收到这一条事件
+                            //   语义上也该如此：**这条事件发生在它出生之前**，不该给它。
+                            Array[Widget] wsSnap = []
                             var ws = _runWidgets[j]
-                            for ws to w { w.process(ev) }
+                            for ws.len() to i2 { wsSnap.add(ws[i2]) }
+                            rootWid?.process(ev)
+                            for wsSnap to w { w.process(ev) }
                         }
                         // ★ 2026-10-13：**失焦即收起"浮层"**（右键上下文菜单 + 顶部菜单下拉）——
                         //   这些浮层不是由宿主控件画的，而是按 `isOpen()` **第二遍统一画** ✗（不看宿主在不在 ✓）

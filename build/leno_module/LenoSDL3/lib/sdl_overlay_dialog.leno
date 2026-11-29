@@ -23,11 +23,14 @@
 //      ⇒ 背景控件既收不到点击也收不到按键；打开时另外 `clear_focus()` 让背景 Edit 失焦 ✓
 //   ② **焦点链分层**：模态打开期间 `Window._focusables()` 只收浮层子树
 //      ⇒ Tab / Shift+Tab 只在浮层里转，不会跑回后台的按钮上 ✓
-//   ③ **画在所有可交互层之上**：`_drawTree` 把浮层排除在常规 z 排序之外，改到
-//      「下拉层 → 菜单 → toast → tooltip → 虚拟窗口」之后才画
-//      ⇒ ComboBox 下拉 / 菜单 / toast / tooltip 都压不住它 ✓
-//      唯一的例外是 `win.setOverlay(...)`（最后一层，HUD / 截图水印）—— 它**不参与命中测试**，
-//      压住浮层只是视觉、点击照样到浮层；保持它在最上，截图钩子才能取到浮层区域 ✓
+//   ③ **压在普通控件与 toast/tooltip 之上，但低于"第二遍弹层"**：`_drawTree` 把浮层排除在
+//      常规 z 排序之外，改到「控件 → toast/tip」之后画；而 **ComboBox 下拉 / 菜单下拉 /
+//      TitleBar 弹层 / 右键上下文菜单仍然画在浮层之后** ⇒ **面板里的弹层照常可见、可点** ✓
+//      （2026-11-29 修：此前浮层画在弹层之后，面板里 Edit 的右击菜单被整块盖住 ⇒
+//        Aria 报的"设置浮层里右击什么菜单都不出现"✗。代价"面板上飘着背景残留的下拉"
+//        改由 `show()/hide()` 里的 `_drop_popups()` 主动收起，不再靠绘制顺序硬压 ✓）
+//      唯一在浮层之上且不参与命中测试的是 `win.setOverlay(...)`（HUD / 截图水印）——
+//      保持它在最上，截图钩子才能取到浮层区域 ✓
 //   ④ **绝对坐标子控件也能用**：`d.add_at(btn, 12.0, 60.0)` 用**相对面板左上角**的坐标，
 //      每帧随面板平移（不必把内容硬塞进布局容器 ✓）；`set_body` 的布局容器路径照旧
 //   ⑤ **可以嵌套**：模态是按窗口的**栈**（`_moWidS` 并行数组）—— 设置浮层里再开确认框时，
@@ -44,6 +47,8 @@ import "sdl_core.leno" as core; use core.(Scancode, SDL_Rect)
 import "sdl_layout.leno" as lay
 import "sdl_opts.leno" as dochk
 import "sdl_animator.leno" as ani; use ani.Tween
+import "sdl_menu.leno" as menu          // 开关浮层时收起右键上下文菜单（见 _drop_popups）
+import "sdl_combobox.leno" as cbb       // 同上：ComboBox 下拉层
 
 // 面板落位时向上"浮"多少像素（淡入动画期间；0 时位置固定）
 const float SLIDE_IN = 10.0
@@ -98,6 +103,11 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
     pri bool hoverClose = false       // 指针在 ✕ 上
     pri bool hoverPanel = false       // 指针在面板内（is_hover 用 —— 不查全局鼠标，见 process）
     pri Tween _fade                   // 0 → 1（淡入；关闭时 snap 回 0，与 Scrim 同口径 ✓）
+    // ★ 2026-11-29（Aria 实测反哺）：打开时刻（ms）。用来吃掉"打开它的那一次点击"
+    //   为什么会这样：按钮的 onClick 在 **mouse-down** 里触发 ⇒ show() 之后，**同一条 down**
+    //   还会继续广播给本控件（它早就在窗口控件表里）⇒ 它算出"点在面板外"⇒ 自己把自己关掉 ✗
+    //   同帧判据（≤20ms）足够：人手不可能在 20ms 内点第二次
+    pri int _shownMs = 0
     pri Font? _ft = null              // 标题字体（title != "" 时才有）
     // 回调（null 安全：调用处都判空 ✓）
     pri func():void onClose = null    // ✕ / ESC / 点遮罩 ⇒ 先 hide 再回调
@@ -200,15 +210,27 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
     }
 
     // ==================== 开关 ====================
+    // ★ 2026-11-29：收起本窗口的"第二遍弹层"（右键上下文菜单 / ComboBox 下拉）
+    //   为什么必须有：第二遍弹层现在**画在浮层之后**（面板里 Edit 的右击菜单、ComboBox 下拉
+    //   必须盖在面板上，否则"右击菜单打开了却看不见"✗，见 sdl_window._drawTree 的顺序说明）。
+    //   代价是背景控件残留的弹层会飘在面板之上、而模态已经拦了事件 ⇒ 点不掉的幽灵 UI ✗
+    //   ⇒ 开门/关门时统一收掉（关门时同理：面板里的菜单不关会滞留在屏幕上 ✓）
+    pri func _drop_popups() {
+        if _hwnd == null { return }
+        menu.closeContextMenus(_hwnd)
+        cbb.closeComboBoxes(_hwnd)
+    }
     func show() {
         if not _loaded { return }
         if not visible { _fade.snap(0.0) }      // 每次"从隐藏到显示"都重新淡入
+        _shownMs = core.getTicks()              // 记住打开时刻（见 process 里那条 down 守卫）
         visible = true
         hoverClose = false
         hoverPanel = true
         _fade.set_target(1.0)
         layout()
         if _hostModal != null { _hostModal(1) }
+        _drop_popups()
         core.markFrameRedraw()
         core.requestRedraw()
     }
@@ -219,6 +241,7 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
         hoverPanel = false
         _fade.snap(0.0)
         if _hostModal != null { _hostModal(0) }
+        _drop_popups()
     }
     // ✕ / ESC / 点遮罩的唯一出口（先收起再回调 ⇒ 回调里再 show 也不会闪）
     func close() {
@@ -369,14 +392,24 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
                 hoverPanel = hp
                 core.markFrameRedraw()
             }
+            // ★ 2026-11-29：落在**弹层捕获区**里也算"面板内"（Aria 实测反哺）
+            //   面板里的 Edit/Table 弹出的右键菜单、ComboBox 下拉，**经常探出面板边界**
+            //   （居中小卡片 + 输入框靠近边缘时尤其明显）。上一版只有 `in_panel` 才转发 ⇒
+            //   菜单露在面板外那一截点了会被当成"点了遮罩"：`dismiss_on_scrim` 直接把面板关掉 ✗
+            //   （用户看到"菜单一点就整块消失、项也没生效"）
+            //   捕获区由弹层自己在渲染时登记（`core.setPopupCapture`），按窗口隔离 ✓
+            bool inPopup = core.inPopupCapture(mx, my)
             if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+                // ⚠ 打开它的那次点击还在同一帧派发（按钮 onClick 是在 down 里触发的）
+                //   ⇒ 这条 down 不能当成"用户点了面板外面"，否则浮层开门即关 ✗
+                if core.getTicks() - _shownMs <= 20 { return }
                 if hc { close(); return }
-                if not in_panel(mx, my) {
+                if not in_panel(mx, my) and not inPopup {
                     if dismissOnScrim { close() }
                     return
                 }
             }
-            if in_panel(mx, my) {
+            if in_panel(mx, my) or inPopup {
                 var b = _body
                 b?.process(ev)
                 for _kids.len() to i { _kids[i].process(ev) }
