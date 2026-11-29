@@ -1584,10 +1584,15 @@ export struct Window {
                 return
             }
             if op == 1 { clear_focus() }
-            // 矩形用**窗口当前逻辑尺寸**（每帧现取 ⇒ resize 后不会留旧快照 ✓）
-            set_modal(d, 0.0, 0.0, _float(_w), _float(_h))
+            // ★ 2026-11-29：必须用 `getSize()` **实时查**，不能用 `_w/_h` 字段 ——
+            //   那两个只在 init / registerOnly 时赋值，窗口 resize 后仍是旧值 ✗
+            //   （症状：先全屏再点「设置」，遮罩只盖住旧尺寸那一块、卡片也不居中）
+            Size msz = getSize()
+            set_modal(d, 0.0, 0.0, msz.w, msz.h)
         })
-        od.on_window_resize(_w, _h)         // 注册时就把尺寸给它（构造时还不知道窗口多大）
+        // 构造时还不知道窗口多大 ⇒ 注册时给一次（同样用实时尺寸 ✓）
+        Size osz = getSize()
+        od.on_window_resize(osz.w, osz.h)
         return d
     }
 
