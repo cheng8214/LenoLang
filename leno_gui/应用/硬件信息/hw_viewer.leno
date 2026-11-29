@@ -154,6 +154,14 @@ func sioName(int mid): string {
     return name
 }
 
+// 主板温度"读不到"的说明按平台不同（Linux 是 hwmon 没有，Windows 是驱动/Super-IO 问题）
+func boardTempUnavailable(): string {
+    if hw.platform() != 0 {
+        return "不可用（/sys/class/hwmon 里没有传感器；虚拟机通常为空）"
+    }
+    return "通道不可用（需要 RwDrv + 受支持的 Super-IO 芯片）"
+}
+
 // 主板温度串（带通道名）
 func boardTempsText(): string {
     int n = hw.boardTempCount()
@@ -183,6 +191,14 @@ func sioStatusText(): string {
         int chip = sio["chipId"] as int
         int bp = sio["basePort"] as int
         return sioName(hw.sioModelId()) + "（chipId 0x" + hex(chip, 2) + "，base 0x" + hex(bp, 4) + "）"
+    }
+    // ★ 2026-11-29：**非 Windows 平台没有 Super-IO / 驱动通道**（用户实测在 Ubuntu 虚拟机上
+    //   显示了 Windows 专属的 "RwDrv 未装载" ⇒ 误导）。Linux 的温度/风扇/电压走 hwmon，
+    //   虚拟机上通常一个传感器都没有，这里直接说清楚 ✓
+    if hw.platform() != 0 {
+        string sys = "Linux"
+        if hw.platform() == 2 { sys = "macOS" }
+        return "此平台无 Super-IO 驱动通道（" + sys + " 走 /sys/class/hwmon，虚拟机上通常为空）"
     }
     Dict raw = hw.sioRawId()
     if raw["ok"] as bool {
@@ -236,7 +252,7 @@ func rowsOverview(): Array {
     rows.add(["磁盘温度", f1(s["disk"] as float) + " ℃"])
     int n = hw.boardTempCount()
     if n > 0 { rows.add(["主板温度", boardTempsText()]) }
-    else { rows.add(["主板温度", "通道不可用"]) }
+    else { rows.add(["主板温度", boardTempUnavailable()]) }
     int fan = s["fan"] as int
     if fan > 0 { rows.add(["机箱风扇", _str(fan) + " RPM"]) }
     else if fan == 0 { rows.add(["机箱风扇", "未接 / 停转"]) }
@@ -376,7 +392,7 @@ func rowsBoard(): Array {
     rows.add(["主板", hw.board()])
     rows.add(["BIOS", hw.bios()])
     rows.add(["SIO 芯片", sioStatusText()])
-    rows.add(["主板温度", (if hw.boardTempCount() > 0 then boardTempsText() else "通道不可用")])
+    rows.add(["主板温度", (if hw.boardTempCount() > 0 then boardTempsText() else boardTempUnavailable())])
     Dict s = hw.snapshot()
     int fan = s["fan"] as int
     if fan > 0 { rows.add(["机箱风扇", _str(fan) + " RPM"]) }

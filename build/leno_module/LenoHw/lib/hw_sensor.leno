@@ -38,6 +38,8 @@ export func cpuLoad(): int { return nat.cpu_load() }
 export func memLoad(): int { return nat.mem_load() }
 // ★ 2026-11-29：电池 {ok, percent, ac}
 export func battery(): Dict { return nat.battery() }
+// ★ 2026-11-29：平台编号（0=Windows 1=Linux 2=macOS 3=其它）
+export func platform(): int { return nat.platform() }
 
 // ---------- 主板（SIO/EC：Nuvoton NCT6683D/6686D/6687D） ----------
 export func boardTempCount(): int { return nat.board_temp_count() }

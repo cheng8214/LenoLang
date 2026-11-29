@@ -68,6 +68,8 @@ export func cpuLoad(): int { return sns.cpuLoad() }
 export func memLoad(): int { return sns.memLoad() }
 // ★ 2026-11-29：电池 {ok, percent, ac}；无电池 ok=false
 export func battery(): Dict { return sns.battery() }
+// ★ 2026-11-29：平台编号（0=Windows 1=Linux 2=macOS 3=其它）
+export func platform(): int { return sns.platform() }
 
 export func boardTempCount(): int { return sns.boardTempCount() }
 export func boardTemp(int index): float { return sns.boardTemp(index) }

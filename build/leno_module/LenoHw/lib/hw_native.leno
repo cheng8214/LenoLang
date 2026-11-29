@@ -11,6 +11,7 @@
 //   于是 `l.HWCORE_GetCpuTemp(...)` 报「类型 'struct hwcore' 没有方法 …」✗
 //   ⇒ 声明与调用同文件，对外的都是 int/float/string/Dict ✓
 import ffi
+import strings
 
 clib hwcore {
     i32 HWCORE_InfoJson(Ptr buf, i32 cch, Ptr outLen)
@@ -29,6 +30,8 @@ clib hwcore {
     i32 HWCORE_GetMemLoad(Ptr percent)
     // ★ 2026-11-29：电池（笔记本）；无电池返回 -1
     i32 HWCORE_GetBattery(Ptr percent, Ptr onAc)
+    // ★ 2026-11-29：平台编号（0=Windows 1=Linux 2=macOS 3=其它）
+    i32 HWCORE_GetPlatform()
     i32 HWCORE_GetFanSpeed(i32 index, Ptr rpm)
     i32 HWCORE_GetBoardTempCount(Ptr count)
     i32 HWCORE_GetBoardTemp(i32 index, Ptr celsius)
@@ -261,6 +264,22 @@ export func mem_load(): int {
     if (l.HWCORE_GetMemLoad(p) as int) == 0 { v = ffi.read_int(p, 0) }
     ffi.free(p)
     return v
+}
+
+// ★ 2026-11-29：平台编号 0=Windows 1=Linux/macOS 3=其它
+//   ⚠ **故意不调原生库**：Linux 侧随包的 libhwcore.so 可能是旧版本（没有 GetPlatform 符号），
+//     一旦调用就是"未找到 native 函数"的运行期错误。用环境变量判断零依赖：
+//     Windows 必有 OS=Windows_NT；Linux/macOS 必有 HOME ✓
+export func platform(): int {
+    var os = _env("OS")
+    if os is string => w {
+        if strings.has(w, "Windows") { return 0 }
+    }
+    var home = _env("HOME")
+    if home is string => h {
+        if h != "" { return 1 }
+    }
+    return 3
 }
 
 // ★ 2026-11-29：电池 {ok, percent, ac}；无电池 ok=false
