@@ -46,7 +46,11 @@ main() {
     print("GPU 温度   : " + fmtT(hw.gpuTemp(0)) + "  负载 " + _str(hw.gpuLoad(0)) + "%")
     print("磁盘温度   : " + fmtT(hw.diskTemp(0)))
     Dict hp = hw.diskHealth(0)
-    print("磁盘健康   : " + _str(hp["health"]) + "% / 通电 " + _str(hp["hours"]) + " 小时")
+    if hp["ok"] == true {
+        print("磁盘健康   : " + _str(hp["health"]) + "% / 通电 " + _str(hp["hours"]) + " 小时")
+    } else {
+        print("磁盘健康   : 不可用")
+    }
     print("主板通道数 : " + _str(hw.boardTempCount()))
     Array bt = hw.boardTemps()
     string bts = ""

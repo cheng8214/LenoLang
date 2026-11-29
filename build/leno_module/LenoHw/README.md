@@ -147,7 +147,7 @@ cd /d/CLeno/LenoMoudleSrc/LenoHw/src   # 或在 Linux 上的等价归档路径
 | 平台 | 状态 |
 |---|---|
 | Windows x64 | **已实测**：静态信息 + CPU/GPU/磁盘/主板温度 + 机箱风扇全部可用 |
-| Linux | **已实测（Ubuntu 22.04）**：静态信息（机型/CPU/内存/主板/BIOS/硬盘/网卡/声卡，/sys、/proc 后端）；未实现 NVML(GPU 温度)、`/dev/port`(主板温度/风扇) |
+| Linux | **已实测（Ubuntu 22.04）**：静态信息（机型/CPU/内存/主板/BIOS/显卡/显示器/硬盘/网卡/声卡，含 PCI 名称解析、真实硬盘筛选）、CPU/内存占用、电池探测；未实现 NVML(GPU 温度/占用)、SATA SMART(磁盘温度/健康，无 smartmontools 即不可用)、`/dev/port`(主板温度/风扇) |
 | macOS | 同上，仅有 sysctl 骨架 |
 
 Linux 补完需要的通道：`modprobe msr` + `/dev/cpu/N/msr`（root）、`modprobe drivetemp` +
