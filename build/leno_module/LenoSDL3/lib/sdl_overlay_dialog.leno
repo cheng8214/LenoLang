@@ -111,6 +111,12 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
     pri Font? _ft = null              // 标题字体（title != "" 时才有）
     // 回调（null 安全：调用处都判空 ✓）
     pri func():void onClose = null    // ✕ / ESC / 点遮罩 ⇒ 先 hide 再回调
+    // ★ 2026-11-29（Aria 登录浮层需求）：应用级按键钩子
+    //   为什么补：浮层没有自己的 Window.onEvent（不是独立窗口）⇒ 表单里的 TAB 换焦点、
+    //   回车提交这类"窗口级兜底"没地方挂；TAB 尤其必须由应用接手 —— 鼠标点进 Edit 后
+    //   窗口的 focusIdx 仍是 -1（见 sdl_window._focusKey），框架会把 TAB 放行给 Edit，
+    //   而 Edit 自己不会换焦点 ✗。返回 true = 本事件已处理，不再往下转发 ✓
+    pri func(Event):bool onKey = null
     // 由 Window.addOverlayDialog 装的钩子：0 = 撤模态区 / 1 = 打开（含失焦）/ 2 = 仅按新尺寸重设矩形
     //   ⚠ 必须区分 1 和 2：resize 时也 clear_focus 会把浮层里正在输入的 Edit 弄失焦 ✗
     pri func(int):void _hostModal = null
@@ -200,6 +206,8 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
         core.markFrameRedraw()
     }
     func on_close(func():void cb) { onClose = cb }
+    // 应用级按键钩子（见字段处说明）；ESC 仍由框架先处理，钩子只接其余按键 ✓
+    func on_key(func(Event):bool cb) { onKey = cb }
     func set_scrim(int a) { scrimA = a; core.markFrameRedraw() }
     func set_fullscreen(bool f) {
         if fullscreen == f { return }
@@ -376,6 +384,12 @@ export struct OverlayDialog impl Widget, Tickable, Themeable {
             ev.consumeDismiss()
             close()
             return
+        }
+
+        // ①.5 应用级按键钩子：TAB 换焦点 / 回车提交这类"窗口级兜底"（见 onKey 字段说明）
+        //   放在 ESC 之后 ⇒ ESC 的关闭语义仍归框架，应用想拦 ESC 也拿不到（那是框架约定 ✓）
+        if onKey != null and (ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput()) {
+            if onKey(ev) { return }
         }
 
         // ② 鼠标：✕ / 遮罩 / 面板内转发给 body
