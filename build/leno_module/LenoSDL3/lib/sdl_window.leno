@@ -164,6 +164,11 @@ lay.setExtraPassResize(func(Widget c, Ptr[u8] hwnd, int ww, int hh) {
 
 export alias EventHandler  = func(Event):bool
 export alias RenderCallback = func(Renderer)
+// ★ 2026-11-29：**布局完成**回调（窗口宽、窗口高）
+//   背景：应用侧在 `on_tick` 里读 `scrollView.get_w()` 拿到的是**上一帧**布局结果 ——
+//   窗口刚 resize 时会读到旧宽 ⇒ 内容/列数按旧宽排，之后又不会重建 ⇒ 全屏后内容只占左上角 ✗
+//   框架在**根布局已按本帧尺寸排完**之后回调一次，应用在回调里置标记、下一拍重建即可 ✓
+export alias LayoutCallback = func(int, int)
 
 // ==================== 快捷键系统 ====================
 // 上层通过 win.addShortcut("Ctrl+C", func() { ... }) 注册快捷键，
@@ -242,6 +247,13 @@ Array[int]             _runW     = []     // 各窗口逻辑宽（背景填充 +
 Array[int]             _runH     = []     // 各窗口逻辑高
 Array[bool]            _runDialogHidden = []  // 对话框窗口是否创建时隐藏（首次渲染后 show）
 Array[bool]            _runTransparent = []    // 各窗口是否透明（跳过背景填充）
+// ★ 2026-11-29：布局完成回调（按**窗口 ID** 注册，与 `_run*` 数组解耦）
+//   为什么不用平行数组：`_run*` 有 3 处注册、1 处注销，每加一组都要同步改 4 个地方，
+//   漏一处就错位（框架里已经踩过 ✗）⇒ 单独一张小表，set 时登记、窗口销毁时清除 ✓
+Array[int]             _lyCbWid   = []
+Array[LayoutCallback]  _lyCbFn    = []
+Array[int]             _lyCbSeenW = []    // 上次已通知过的宽（0 = 还没通知过 ⇒ 首帧也会通知 ✓）
+Array[int]             _lyCbSeenH = []
 Array[RenderCallback]  _runOverlays = []    // 各窗口叠加层回调（在所有控件/弹层/Tooltip 之上、present 之前调用）
 Array[Array[Shortcut]]  _runShortcuts = []    // 各窗口快捷键列表
 Array[func():bool]       _runShortcutGuards = [] // 各窗口快捷键守卫回调
@@ -587,6 +599,36 @@ export func frameTotal(): int { return _frameTotal }
 //     SDL3.runModal(dlg, onEvent, onRender)
 //     if blocked { /* 这里才拿得到用户的选择 */ } else { /* 异步：等回调 */ }
 export func isRunLoopActive(): bool { return _runLoopActive }
+
+// ==================== 布局完成回调（★ 2026-11-29）====================
+// 用法：`win.set_layout_cb(func(int w, int h) { ... })`
+//   · 触发时机：该窗口**根布局已按本帧尺寸排完**、并且这一帧的绘制也跑完之后（每帧最多一次）
+//   · 只在窗口尺寸**变化**时触发（首帧也会触发一次，`seenW/H` 初始 0 ✓）
+//   · 回调里**只置标记**（如 `resizePending = true`），不要当场重建控件树 ——
+//     本帧已经画完，当场改树要等下一帧才生效，还容易和本帧的绘制状态打架 ✗
+export func setLayoutCb(int wid, LayoutCallback cb) {
+    for _lyCbWid.len() to i {
+        if _lyCbWid[i] == wid {
+            _lyCbFn[i] = cb
+            _lyCbSeenW[i] = 0
+            _lyCbSeenH[i] = 0
+            return
+        }
+    }
+    _lyCbWid.add(wid)
+    _lyCbFn.add(cb)
+    _lyCbSeenW.add(0)
+    _lyCbSeenH.add(0)
+}
+
+export func clearLayoutCb(int wid) {
+    for _lyCbWid.len() to i {
+        if _lyCbWid[i] == wid {
+            _lyCbWid.remove(i); _lyCbFn.remove(i); _lyCbSeenW.remove(i); _lyCbSeenH.remove(i)
+            return
+        }
+    }
+}
 Array[int] _modalStack = []   // 模态窗口栈（支持嵌套）
 var _exitRequested = false    // 程序化退出请求（requestExit ⇒ 主循环下一轮收尾返回）
 var _closeCanceled = false    // 本次关闭请求被拦截（Window.cancelClose ⇒ 不销毁窗口）
@@ -1138,6 +1180,11 @@ export struct Window {
     func redraw() {
         core.requestRedrawWindow(getID())
     }
+
+    // 注册「布局完成」回调（★ 2026-11-29）：窗口尺寸变化、且布局已按新尺寸排完后调用一次 ✓
+    //   典型用途：应用在回调里置 `resizePending = true`，下一拍重建内容 ——
+    //   那时 `scrollView.get_w()` 已经是**新宽**（不再读到上一帧的旧值 ✗）
+    func set_layout_cb(LayoutCallback cb) { setLayoutCb(getID(), cb) }
 
     func getHandle(): Ptr[u8] { return handle }
 
@@ -2365,6 +2412,21 @@ pri func _tickDt(int wid): float {
 
         // 先渲染根布局控件（背景层），再渲染 _widgets（按 z 值排序后层叠）
         rootWid?.render(ren)
+        // ★ 2026-11-29：**布局完成通知** —— 到这一步根布局已按本帧尺寸排完（含 ScrollView 的
+        //   `fit_w`），并且这一帧也画完了 ⇒ 只在这个时机回调，应用在回调里置标记、
+        //   下一拍重建就能拿到正确尺寸（在 tick 里直接读会是上一帧的旧宽 ✗）
+        //   只在尺寸**变化**时触发；首帧 `seenW/H` 为 0 ⇒ 也会通知一次 ✓
+        for _lyCbWid.len() to li {
+            if _lyCbWid[li] == _runWids[i] {
+                int lw = _runW[i]
+                int lh = _runH[i]
+                if lw != _lyCbSeenW[li] or lh != _lyCbSeenH[li] {
+                    _lyCbSeenW[li] = lw
+                    _lyCbSeenH[li] = lh
+                    _lyCbFn[li](lw, lh)
+                }
+            }
+        }
         // 自动渲染该窗口的所有控件（z 值小的先画，大的后画；同 z 值保持添加顺序）
         // ★ 跳过已作为 root 渲染的控件，避免双重渲染导致闪烁
         //   （如 TabControl 既被 setRoot 又在 _widgets 中，双重渲染时
@@ -2982,6 +3044,7 @@ pri func _tickDt(int wid): float {
                             // ★ 2026-11-08：窗口自己的定时器一并注销（必须在 remove 之前取 wid）
                             //   不注销会一直跑 ⇒ 每拍 requestRedraw ⇒ 空闲 CPU 白烧
                             timer.unregisterByWindow(_runWids[i])
+                            clearLayoutCb(_runWids[i])      // ★ 布局完成回调也一并注销（否则窗口 ID 复用会串 ✗）
                             _runWids.remove(i);  _runHnds.remove(i)
                             _runRens.remove(i); _runEvts.remove(i)
                             _runRends.remove(i); _runWidgets.remove(i); _runWidgetZ.remove(i); _runMenus.remove(i); _runRoots.remove(i); _runRootX.remove(i); _runRootY.remove(i); _runW.remove(i); _runH.remove(i)
