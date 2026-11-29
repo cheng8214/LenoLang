@@ -107,8 +107,16 @@ use crdlib.Card
 import "sdl_titlebar.leno" as tbarlib
 import "sdl_canvas.leno" as cnv
 import "sdl_opts.leno" as dochk    // ★ 2026-10-13：选项对账（本文件原来没接 ✗）
+// ★ 2026-11-29：浮层对话框（画在客户区里的模态面板，不建 OS 窗口）
+//   本文件只做三件事：层级（addOverlayDialog）、模态钩子、容器递归/主题/resize 的类型表
+import "sdl_overlay_dialog.leno" as ovd
+use ovd.OverlayDialog
 use tbarlib.TitleBar
 use cnv.Canvas
+
+// 浮层对话框的层级：远高于普通控件（MenuBar/TitleBar 都是 0）⇒ 一定画在最上面
+//   ⚠ 仍低于"第二遍绘制"的 ComboBox 下拉 / 菜单下拉（见 sdl_overlay_dialog 头部第 ② 条）
+export const float OVERLAY_DIALOG_Z = 9000.0
 
 // ★ 注册扩展窗口句柄下发回调：布局容器（HBox/VBox/AnchorBox）遇到 Splitter/Panel/TabControl/
 // SpinBox/GroupBox/ScrollView/ComboBox 等后续扩展类型时，通过此回调下发窗口句柄，无需在 sdl_layout 中
@@ -124,6 +132,8 @@ lay.setExtraPassWindow(func(Widget c, Ptr[u8] hwnd, int ww, int hh) {
         case is Panel, ScrollView, TabControl, SpinBox, GroupBox, GridLayout, ComboBox { c._bind_window(hwnd); return }
         case is Card { c._bind_window(hwnd); c.set_window_handle(hwnd); return }   // 卡片：子控件 IME + 右键菜单句柄 ✓
         case is TitleBar { c.set_window_handle(hwnd); return }
+        // ★ 2026-11-29：浮层对话框也是"容器"（句柄要传给 body 里的 Edit，IME 才不会落在 0,0）
+        case is OverlayDialog { c._bind_window(hwnd); return }
         // "句柄 + 尺寸"三件套：内嵌右键菜单要按窗口夹紧 ✓
         //   ★ 2026-10-08：ListBox 也把窗口尺寸收下 —— 它的右击上下文菜单要按窗口隔离绘制 ✓
         case is TreeView { c.set_window_handle(hwnd); if hasSize { c.set_window(ww, hh) }; return }
@@ -145,6 +155,9 @@ lay.setExtraPassResize(func(Widget c, Ptr[u8] hwnd, int ww, int hh) {
         case is Splitter { c._bind_window_size(hwnd, ww, hh); return }
         // ★ Scrim 必须跟着铺满（2026-10-13 修 ✓）：否则拉大窗口后右下露一条**没遮住且点得动** ✗
         case is Scrim { c.on_window_resize(ww, hh); return }
+        // ★ 2026-11-29：浮层对话框要**铺满**并重新登记模态区（否则拉大窗口后右下露一条没遮住、
+        //   而且那条点得动 ✗ —— 与 Scrim 当年那个毛病同源）
+        case is OverlayDialog { c.on_window_resize(ww, hh); return }
     }
 })
 
@@ -472,12 +485,18 @@ func _profAdd(int t0): int {
 //     （Aria 实测：弹出播放列表后再弹 msgBox，点「清空」第一下只关掉了播放列表，第二下才关对话框 ✗）
 //   修法：状态改成**模块级 + 记下所属窗口 ID**，派发时只对 `wid` 相同的窗口生效 ✓
 //   （单窗口应用行为完全不变 ✓）
-var _moWid = -1                  // 归属窗口 ID（-1 = 无）
-Widget? _moWidget = null         // 模态浮层持有者（见派发处的 modalHit ✓）
-var _moX = 0.0
-var _moY = 0.0
-var _moW = 0.0
-var _moH = 0.0
+// ★ 2026-11-29：模态状态从「单例」改成「**按窗口的栈**」
+//   起因：浮层里再弹一层浮层是必然场景（设置页 → 确认框 / 退出登录确认）。
+//   单例时后开的会把前一个**顶掉** ⇒ 关掉后者，前者还画在屏幕上却不再拦事件（背景能点 ✗）、
+//   焦点链也不再分层 ⇒ 表现就是"对话框还在，但点它后面的按钮有反应"。
+//   造一个**并行数组栈**：所有读者一律走 `_moTopIdx(wid)` / `_moTopWidget(wid)`，别直接摸下标 ✓
+Array[int]    _moWidS = []       // 每条归属窗口 ID
+Array[Widget] _moWs   = []       // 模态控件
+Array[float]  _moXs   = []       // 矩形（该窗口客户区坐标）
+Array[float]  _moYs   = []
+Array[float]  _moWws  = []
+Array[float]  _moHhs  = []
+
 var _outWid = -1                 // 归属窗口 ID（-1 = 无）
 func():void _outCb = null       // 点外部回调（见 set_click_outside）
 var _outArmed = false
@@ -486,9 +505,46 @@ var _outY = 0.0
 var _outW = 0.0
 var _outH = 0.0
 
+// 某窗口的模态栈**顶**下标（后打开的在上层；-1 = 该窗口没有模态控件）
+func _moTopIdx(int wid): int {
+    int i = _moWidS.len() - 1
+    while i >= 0 {
+        if _moWidS[i] == wid { return i }
+        i = i - 1
+    }
+    return -1
+}
+// 某窗口模态栈顶的控件（`_focusables` 用它做焦点分层）
+func _moTopWidget(int wid): Widget? {
+    int i = _moTopIdx(wid)
+    if i < 0 { return null }
+    var w = _moWs[i]
+    if w is Widget { return w }
+    return null
+}
+// 该窗口 + 该控件在栈里的下标（-1 = 没登记）
+func _moIdxOf(int wid, Widget w): int {
+    int i = _moWidS.len() - 1
+    while i >= 0 {
+        if _moWidS[i] == wid and _moWs[i] == w { return i }
+        i = i - 1
+    }
+    return -1
+}
+// 摘掉第 i 条（并行数组必须同步删 ✓）
+func _moPopAt(int i) {
+    if i < 0 or i >= _moWs.len() { return }
+    _moWidS.remove(i); _moWs.remove(i)
+    _moXs.remove(i); _moYs.remove(i); _moWws.remove(i); _moHhs.remove(i)
+}
+
 // 窗口销毁时把它的浮层状态一并摘掉（否则宽高/回调残留到下次同 ID 窗口 ✓）
 func _dropOverlayState(int wid) {
-    if _moWid == wid { _moWid = -1; _moWidget = null; _moW = 0.0; _moH = 0.0 }
+    while true {
+        int i = _moTopIdx(wid)
+        if i < 0 { break }
+        _moPopAt(i)
+    }
     if _outWid == wid { _outWid = -1; _outCb = null; _outArmed = false; _outW = 0.0; _outH = 0.0 }
 }
 
@@ -1189,6 +1245,9 @@ export struct Window {
             //   ⚠ 不需要进表的：`PopMenu`/`Tooltip`/`Dialog`（每帧现读 `getTheme()` ⇒ 本来就跟随 ✓）、
             //     `Scrim`（纯黑 alpha 遮罩 ⇒ 无颜色可切 ✓）；`Calendar`/`Steps` 设计上不依赖主题（配色全靠 opts ✓）
             case is Button, Label, Edit, Table, TreeView, ComboBox, MenuBar, TitleBar, Canvas, ListBox, Slider, SpinBox, BarChart, LineChart, PieChart, Card, ScrollView, TabControl, CheckBox, RadioButton, Toggle, ProgressBar, Spinner, Separator, RingProgress, ImageView, LinkButton { w.applyTheme(t) }
+            // ★ 2026-11-29：浮层对话框**必须单独一条**（合并 case 的方法调用按第一个类型的方法下标派发）
+            //   它自己会把主题递归下发给 body ✓
+            case is OverlayDialog { w.applyTheme(t) }
             case is Splitter {
                 w.applyTheme(t)
                 // 递归两侧子控件（_first / _second 为 Widget?）
@@ -1366,7 +1425,7 @@ export struct Window {
     // z 值默认 0.0；如需自定义层级用 addZ(w, z) 或 setWidgetZ(w, z)
     // ⚠ 控件级「模态浮层」/「点外部回调」的状态**不放在 Window 上**（放这里会让多窗口互相串：
     //   主窗口的矩形被拿去量对话框窗口的坐标 ⇒ 点按钮变成"点了外面"✗）
-    //   ⇒ 现为模块级 + 按窗口 ID 归属，见文件顶部 `_moWid` / `_outWid` 那段的 2026-11-13 注释 ✓
+    //   ⇒ 现为模块级 + 按窗口 ID 归属（模态是**栈**），见文件顶部 `_moWidS` / `_outWid` 那段注释 ✓
 
     func add(Widget w): Widget {
         widgets.add(w)
@@ -1398,12 +1457,25 @@ export struct Window {
     //   矩形要显式给：接口类型（Widget）上不能调 get_x/get_y（框架只支持 `?.process` 这种动态派发 ✓）
     func set_modal(Widget w, float x, float y, float ww, float hh) {
         // 记下**自己**的 wid：矩形是本窗口客户区坐标，派发时必须按窗口配对 ✓
-        _moWid = getID()
-        _moWidget = w; _moX = x; _moY = y; _moW = ww; _moH = hh
+        int wid = getID()
+        // 同一控件重复登记（resize / 重新 show）⇒ 原地更新矩形，**别压栈两次** ✗
+        int i = _moIdxOf(wid, w)
+        if i >= 0 {
+            _moXs[i] = x; _moYs[i] = y; _moWws[i] = ww; _moHhs[i] = hh
+            return
+        }
+        _moWidS.add(wid); _moWs.add(w)
+        _moXs.add(x); _moYs.add(y); _moWws.add(ww); _moHhs.add(hh)
     }
-    // 只清自己的（另一个窗口的浮层状态不能被误清 ✓）
+    // 撤本窗口**栈顶**那条（历史语义；只清自己的，别的窗口不受影响 ✓）
     func clear_modal() {
-        if _moWid == getID() { _moWid = -1; _moWidget = null; _moW = 0.0; _moH = 0.0 }
+        int i = _moTopIdx(getID())
+        if i >= 0 { _moPopAt(i) }
+    }
+    // 按控件撤（浮层关闭时用这个 —— 嵌套场景下不能盲弹栈顶，否则会误关下面那层 ✗）
+    func clear_modal_of(Widget w) {
+        int i = _moIdxOf(getID(), w)
+        if i >= 0 { _moPopAt(i) }
     }
 
     // 点外部回调（2026-10-29 反哺）：设了它以后，**左键按下且落在矩形外** ⇒ 调一次 cb，
@@ -1443,6 +1515,32 @@ export struct Window {
             }
         }
         return w
+    }
+
+    // ==================== 浮层对话框（★ 2026-11-29）====================
+    // 一次做完三件事，调用方不必自己记得任何一条：
+    //   ① `addZ(d, 9000)` —— 画在所有普通控件之上
+    //   ② `d._bind_window(handle)` —— body 里的 Edit 拿到句柄（IME 候选框位置）
+    //   ③ 装"开关模态"钩子 —— 打开时 `set_modal` 铺满客户区（鼠标事件**只**派发给它）
+    //      + `clear_focus()`（背景 Edit 全部 blur ⇒ 文本输入不会串到后台输入框）
+    //   ⚠ 钩子的 3 个操作码：0 = 撤模态区 / 1 = 打开 / 2 = 仅按当前窗口尺寸重设矩形
+    //     （resize 必须走 2：走 1 会把浮层里正在输入的 Edit 弄失焦 ✗）
+    func addOverlayDialog(Widget d): Widget {
+        addZ(d, OVERLAY_DIALOG_Z)
+        var od = d as OverlayDialog
+        if od == null { return d }          // 不是浮层对话框 ⇒ 等价于 addZ，不报错 ✓
+        od._bind_window(handle)
+        od._bind_host(func(int op) {
+            if op == 0 {
+                clear_modal_of(d)      // 按控件撤：嵌套时别把下面那层的模态也弹掉 ✗
+                return
+            }
+            if op == 1 { clear_focus() }
+            // 矩形用**窗口当前逻辑尺寸**（每帧现取 ⇒ resize 后不会留旧快照 ✓）
+            set_modal(d, 0.0, 0.0, _float(_w), _float(_h))
+        })
+        od.on_window_resize(_w, _h)         // 注册时就把尺寸给它（构造时还不知道窗口多大）
+        return d
     }
 
     // 设置已有控件的 z 值（用于运行时动态调整层级）
@@ -1501,6 +1599,14 @@ export struct Window {
     //   ⚠ 去重：同一个控件可能既在 `widgets`、又在某容器子树里 ⇒ 不去重会"两次 Tab 停靠"✗
     pri func _focusables(): Array[Widget] {
         Array[Widget] r = []
+        // ★ 2026-11-29：**控件级模态打开时焦点链只收它的子树**（浮层对话框就是靠这条分层）
+        //   否则 Tab / Shift+Tab 会在浮层与后台控件之间来回跳（键盘已经只发给浮层了，
+        //   焦点却跑到后台的按钮上 ⇒ 回车激活的是被遮住的控件 ✗）
+        var mw = _moTopWidget(getID())
+        if mw is Widget {
+            _collectFocus(mw, r)
+            return r
+        }
         for widgets.len() to i { _collectFocus(widgets[i], r) }
         if root != null { _collectFocus(root, r) }
         return r
@@ -1588,6 +1694,14 @@ export struct Window {
             }
             case is TabControl {
                 for w._pageLayouts.len() to i { _collectFocus(w._pageLayouts[i], out) }
+            }
+            // ★ 2026-11-29：浮层对话框的内容（body + add_at 的绝对坐标子控件）都进焦点链
+            //   —— 配合 `_focusables()` 的分层，Tab 才只在浮层里转
+            case is OverlayDialog {
+                var ob = w.content_widget()
+                if ob is Widget { _collectFocus(ob, out) }
+                var ok = w.extra_widgets()
+                for ok.len() to i { _collectFocus(ok[i], out) }
             }
         }
     }
@@ -2276,6 +2390,9 @@ pri func _tickDt(int wid): float {
             for wn to k {
                 var w = ws[order[k]]
                 if rootWid != null and w == rootWid { continue }
+                // ★ 2026-11-29：浮层对话框**不在这里画** —— 它要压在第二遍的弹层/菜单/toast/
+                //   tooltip/虚拟窗口/overlay **全部**之上（模态 UI 的语义）。见本函数末尾那一段。
+                if w is OverlayDialog { continue }
                 // ★ 2026-10-13：控件级不透明度 —— **只在此处包一层** ✓（控件侧零改动 ✓）
                 //   `op >= 1.0` 是绝大多数控件的路径 ⇒ 不引入任何多余调用 ✓
                 float op = 1.0
@@ -2322,13 +2439,34 @@ pri func _tickDt(int wid): float {
         //   代价：HUD 会压在弹窗上 —— 这是刻意的，HUD 是"临时信息"，弹窗是"交互层"，
         //   真要弹在 HUD 之上，可以在 overlay 回调里自己 `SDL3.isVirtual()` 判断后跳过绘制 ✓
         _renderVirtChildren(i, ren)
-        // 叠加层：在所有控件/弹层/Tooltip 之上绘制（拖拽浮动框等），present 之前最后一遍
+        // 叠加层：在所有控件/弹层/Tooltip 之上绘制（拖拽浮动框等）
         var _ovl = _runOverlays[i]
+
+        // ★ 2026-11-29：**浮层对话框在这里补画**（常规 z 排序里已跳过它们）
+        //   为什么必须放到这么晚：ComboBox 下拉 / 菜单下拉 / TitleBar 弹层 / toast / tooltip
+        //   都是"第二遍"绘制的，只要浮层还在 z 排序里，这些层就会压在面板上面
+        //   （"对话框上飘着一个下拉列表"✗）。模态 UI 本来就该压住所有**可交互**层。
+        //   为什么又在 overlay 之前：`setOverlay` 是"最终绘制层"（HUD / 截图钩子 / 水印），
+        //   它**不参与命中测试**（压住浮层只是视觉，点击照样到浮层）⇒ 让它保持最上，
+        //   截图钩子才能拍到浮层区域（Aria 的 ARIA_SHOT 就是靠这层取证的 ✓）
+        Array[int] ods = []
+        for wn to k2 {
+            if not (ws[k2] is OverlayDialog) { continue }
+            // 按 z 升序插入（同一窗口里几乎不会有第二个浮层，写直白点就行）
+            int pos = ods.len()
+            for ods.len() to p {
+                if wz[k2] < wz[ods[p]] { pos = p; break }
+            }
+            ods.insert(pos, k2)
+        }
+        for ods.len() to k3 { ws[ods[k3]].render(ren) }
+
+        // 最终绘制层：HUD / 截图钩子（最上，但不拦事件 ✓）
         if _ovl != null { _ovl(ren) }
     }
 
     // ★ 2026-11-21：把本窗口的虚拟子窗口合成上来
-    //   顺序（实测确认）：父控件 → 弹层 → toast/tip → **本函数** → 父窗口 overlay → present
+    //   顺序（实测确认）：父控件 → 弹层 → toast/tip → **本函数** → 浮层对话框 → overlay → present
     //   为什么在 overlay 之后：弹窗是"最上层"，而 overlay 的契约是"盖住一切"（HUD/截图钩子）——
     //   两者冲突时以**弹窗**为准（点不到的 HUD 等于不存在），截图钩子因此也能截到弹窗 ✓
     pri func _renderVirtChildren(int pi, Renderer ren) {
@@ -2880,24 +3018,32 @@ pri func _tickDt(int wid): float {
                         //   或因创建顺序/容器类型遗漏而未收到句柄的）都能拿到 _hwnd。
                         //   _bind_window 是幂等操作（重复设置同一句柄无副作用），开销可忽略。
                         if rootWid is Widget { _refreshWindowHandle(rootWid, _runHnds[j], _runW[j], _runH[j]) }
-                        // ★ 模态浮层（2026-10-29）：设了 `set_modal(w)` 且鼠标落在它矩形内 ⇒
-                        //   **只**把事件给它，跳过根布局与其它覆盖层 ✓
-                        //   为什么需要：窗口原本把同一事件广播给所有控件，浮层展开时点它上面的按钮，
-                        //   底下的 Table/Button 也会同时收到（穿透 ✗）；`inPopupCapture` 那套是
-                        //   "控件各自忽略"，会把**浮层自己内部**的控件也一起挡掉 ✗ ⇒ 只能在派发处拦。
+                        // ★ 控件级模态派发闸门（2026-10-29 引入；2026-11-29 **收紧成含键盘**）：
+                        //   指针事件 ⇒ 落在矩形内才给它（矩形外留给 set_click_outside 判"点外面"）；
+                        //   键盘 / 文本输入 ⇒ **无条件给它**，背景控件一个都收不到 ✓
+                        //   为什么必须拦键盘：不拦的话浮层里的 Edit 收到的同时，后台那个还没失焦的
+                        //   Edit 也会收到同一批字符（广播派发 ✗）⇒ 会"两边一起打字"。
+                        //   只拦这三类：窗口类事件（关闭/缩放/失焦）必须照常广播，否则窗口会卡死 ✗
                         bool modalHit = false
-                        // ⚠ 必须同时满足 `_moWid == wid`：矩形是**设它的那个窗口**的客户区坐标，
+                        // ⚠ 只认**本窗口**栈顶那一条：矩形是设它的那个窗口的客户区坐标，
                         //   拿它去量别的窗口的事件就是"点哪儿都在外面"（2026-11-13 修 ✓ 见顶部注释）
-                        if _moWidget != null and _moWid == wid
-                            and (ev.isMouseMotion() or ev.isMouseButtonDown()
-                                 or ev.isMouseButtonUp() or ev.isMouseWheel()) {
-                            var[float, float](mmx, mmy) = ev.mousePos()
-                            if ev.isMouseWheel() { mmx = ev.wheelMouseX(); mmy = ev.wheelMouseY() }
-                            // 矩形用 float 判（接口上调不了 get_x）；派发走 `?.process` 动态派发 ✓
-                            if mmx >= _moX and mmx <= _moX + _moW
-                                and mmy >= _moY and mmy <= _moY + _moH {
+                        //   嵌套浮层时只有最上面那层拿事件 —— 下面那层既收不到点击也收不到按键 ✓
+                        int mi = _moTopIdx(wid)
+                        if mi >= 0 {
+                            var mw = _moWs[mi]
+                            if ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput() {
                                 modalHit = true
-                                _moWidget?.process(ev)
+                                mw?.process(ev)
+                            } else if ev.isMouseMotion() or ev.isMouseButtonDown()
+                                      or ev.isMouseButtonUp() or ev.isMouseWheel() {
+                                var[float, float](mmx, mmy) = ev.mousePos()
+                                if ev.isMouseWheel() { mmx = ev.wheelMouseX(); mmy = ev.wheelMouseY() }
+                                // 矩形用 float 判（接口上调不了 get_x）；派发走 `?.process` 动态派发 ✓
+                                if mmx >= _moXs[mi] and mmx <= _moXs[mi] + _moWws[mi]
+                                    and mmy >= _moYs[mi] and mmy <= _moYs[mi] + _moHhs[mi] {
+                                    modalHit = true
+                                    mw.process(ev)
+                                }
                             }
                         }
                         // ★ 点外部（2026-10-29）：左键按下且落在矩形外 ⇒ 回调一次，并**吞掉这一下**
@@ -3061,7 +3207,7 @@ pri func _tickDt(int wid): float {
                 _runShortcuts = []; _runShortcutGuards = []
                 _winGap = []; _lastDrawAt = []     // ★ 窗口级动画限速表（2026-11-18）
                 // 浮层/点外部状态也归零（否则下次 run() 会带着上一次窗口的矩形 ✓）
-                _moWid = -1; _moWidget = null; _moW = 0.0; _moH = 0.0
+                _moWidS = []; _moWs = []; _moXs = []; _moYs = []; _moWws = []; _moHhs = []
                 _outWid = -1; _outCb = null; _outArmed = false; _outW = 0.0; _outH = 0.0
                 ev.uninit()
                 if _windowCount <= 0 { core.quit() }

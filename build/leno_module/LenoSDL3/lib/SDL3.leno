@@ -383,6 +383,17 @@ export func createVBox(Dict opts): VBox          { return lay.createVBox(opts) }
 export func createAnchorBox(Dict opts): AnchorBox { return lay.createAnchorBox(opts) }
 import "sdl_dialog.leno" as dlg
 import "sdl_colorpicker.leno" as cpk      // 颜色选择对话框（★ 2026-11-16 补，见下面的 pickColor）
+// ★ 2026-11-29：浮层对话框 —— 画在**主窗口客户区**里的模态面板，不建 OS 窗口
+//   两种形态：`{w, h, title}` = 居中卡片 / `{fullscreen: true}` = 铺满客户区（设置页）
+//   用法：createOverlayDialog → d.setBody(VBox) → win.addOverlayDialog(d) → d.show()
+import "sdl_overlay_dialog.leno" as ovd
+use ovd.OverlayDialog
+@optkeys(["x:num", "y:num", "w:num", "h:num", "fullscreen:bool", "pad:num", "title:string",
+          "show_title:bool", "title_h:num", "title_size:num", "show_close:bool", "close_w:num",
+          "radius:num", "shadow:bool", "scrim:int", "scrim_color:color", "bg_color:color",
+          "border_color:color", "text_color:color", "close_hover_color:color",
+          "dismiss_on_scrim:bool", "visible:bool"])
+export func createOverlayDialog(Dict opts): OverlayDialog { return ovd.createOverlayDialog(opts) }
 export func createDialogWindow(Dict style): Window { return dlg.createDialogWindow(style) }
 export func createModelessDialog(Dict style): Window { return dlg.createModelessDialog(style) }
 // ⚠ `runModal` **不保证阻塞到窗口关闭**：主循环已在跑时它只注册窗口就返回（见

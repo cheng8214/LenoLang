@@ -1,0 +1,543 @@
+// sdl_overlay_dialog.leno — 浮层对话框（画在窗口客户区里的模态面板，**不建 OS 窗口**）
+// ----------------------------------------------------------------------------
+// 为什么要有它（2026-11-29，Aria 设置框需求）：
+//   · 开第二个 OS 窗口的代价：Alt-Tab 多一条、从托盘打开时父窗口是隐藏的
+//     ⇒ 对话框"弹不出来"、Android 上根本拿不到第二个顶层窗口（框架只能降级成虚拟子窗口）
+//   · 而"单窗口 + 窗口内模态层"是 ContentDialog（WinUI）/ NSWindow sheet（macOS）/
+//     Flutter showDialog（ModalBarrier + DialogRoute）的共同做法 ✓
+//   ⇒ 本控件 = 遮罩 + 面板 + 标题行 + 一个 body 容器，全部画在**主窗口**里
+//
+// 两种形态（同一个控件，一个开关）：
+//   · 居中卡片：`fullscreen: false`（默认）—— 确认框 / 短表单，四周自动居中
+//   · 铺满客户区：`fullscreen: true` —— 设置页 / 向导（= Flutter 的 fullscreenDialog ✓）
+//
+// 用法（四行）：
+//   OverlayDialog d = SDL3.createOverlayDialog({w: 440, h: 240, title: "确认"})
+//   d.setBody(SDL3.createVBox({x: 0, y: 0, w: 1, h: 1, pad_x: 16, pad_y: 12, spacing: 8}))
+//   win.addOverlayDialog(d)          // 注册（addZ 9000）+ 绑定窗口句柄 + 装模态钩子
+//   d.show()                         // 打开；✕ / ESC / 点遮罩 ⇒ hide() + onClose()
+//
+// 模态的**完整**语义（2026-11-29 收紧，四条老限制已修）：
+//   ① **键盘也拦**：`Window.set_modal` 的派发闸门对**所有**事件生效 ——
+//      指针事件按矩形判（矩形内才给它）、非指针事件（键盘/文本输入）直接给它
+//      ⇒ 背景控件既收不到点击也收不到按键；打开时另外 `clear_focus()` 让背景 Edit 失焦 ✓
+//   ② **焦点链分层**：模态打开期间 `Window._focusables()` 只收浮层子树
+//      ⇒ Tab / Shift+Tab 只在浮层里转，不会跑回后台的按钮上 ✓
+//   ③ **画在所有可交互层之上**：`_drawTree` 把浮层排除在常规 z 排序之外，改到
+//      「下拉层 → 菜单 → toast → tooltip → 虚拟窗口」之后才画
+//      ⇒ ComboBox 下拉 / 菜单 / toast / tooltip 都压不住它 ✓
+//      唯一的例外是 `win.setOverlay(...)`（最后一层，HUD / 截图水印）—— 它**不参与命中测试**，
+//      压住浮层只是视觉、点击照样到浮层；保持它在最上，截图钩子才能取到浮层区域 ✓
+//   ④ **绝对坐标子控件也能用**：`d.add_at(btn, 12.0, 60.0)` 用**相对面板左上角**的坐标，
+//      每帧随面板平移（不必把内容硬塞进布局容器 ✓）；`set_body` 的布局容器路径照旧
+//   ⑤ **可以嵌套**：模态是按窗口的**栈**（`_moWidS` 并行数组）—— 设置浮层里再开确认框时，
+//      后开的拿事件；关掉它，下面那层**自动恢复**拦事件与焦点分层（单例时期这里会漏 ✗）
+//   ⑥ 控件自己不抢焦点：body 里的输入框要用户点一下才拿到焦点（与独立窗口一致 ✓）
+import maths
+import "sdl_renderer.leno" as ren; use ren.Renderer
+import "sdl_event.leno" as evt; use evt.Event
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
+use theme.Color
+import "sdl_font.leno" as fnt; use fnt.Font
+import "sdl_core.leno" as core; use core.(Scancode, SDL_Rect)
+import "sdl_layout.leno" as lay
+import "sdl_opts.leno" as dochk
+import "sdl_animator.leno" as ani; use ani.Tween
+
+// 面板落位时向上"浮"多少像素（淡入动画期间；0 时位置固定）
+const float SLIDE_IN = 10.0
+
+export struct OverlayDialog impl Widget, Tickable, Themeable {
+    // ==================== 几何 ====================
+    float x = 0.0, y = 0.0            // 全屏区域（= 窗口客户区原点，恒 0,0）
+    pri float _w = 0.0, _h = 0.0      // 全屏区域尺寸（由 on_window_resize / 注册时下发）
+    // 面板矩形：layout() 每帧算（render / 命中判定都用它，不要再手算第二份）
+    pri float px = 0.0, py = 0.0, pw = 0.0, ph = 0.0
+
+    // ==================== 形态 ====================
+    pri bool fullscreen = false       // true = 铺满客户区（设置页）/ false = 居中卡片
+    pri float cardW = 440.0, cardH = 240.0
+    pri float edgePad = 24.0          // 四周留白（fullscreen 默认 0；卡片默认 24）
+
+    // ==================== 标题行 ====================
+    pri string title = ""
+    pri bool showTitle = true
+    pri float titleH = 40.0
+    pri float titleSize = 15.0
+    pri bool showClose = true
+    pri float closeW = 40.0           // ✕ 热区宽度（贴右上角）
+
+    // ==================== 外观 ====================
+    pri Color bgColor = 0             // 0 = 未指定 ⇒ applyTheme 填（构造时已填主题色）
+    pri Color bdrColor = 0
+    pri Color txColor = 0
+    pri Color closeHoverColor = 0
+    // 显式配色的标记：`applyTheme` 只刷"没被调用方指定过"的那几项
+    //   （与 ComboBox 的 bgSet/bdrSet/txtSet 同一口径 ✓ —— 切主题时别冲掉应用精心配的色）
+    pri bool bgSet = false, bdSet = false, txSet = false, closeSet = false
+    pri float radius = 10.0
+    pri bool shadow = true
+    pri Color scrimColor = #000000FF
+    pri int scrimA = 140              // 遮罩不透明度（0 = 不要暗底）
+    pri bool dismissOnScrim = true    // 点面板外是否关闭（卡片默认 true；全屏建议传 false）
+
+    // ==================== 内容 ====================
+    Widget? _body = null              // 单一布局容器（自动跟随面板内区）
+    pri float bodyPad = 0.0
+    pri Ptr[u8] _hwnd = null          // 窗口句柄（下发给 body 里的 Edit 做 IME）
+    // 绝对坐标子控件：坐标是**相对面板左上角**（不含标题行），每帧随面板平移 ✓
+    //   ⇒ 不需要把内容硬塞进布局容器；也不会有"Panel.children 不跟着走"的问题（那是读不到子控件坐标）
+    pri Array[Widget] _kids = []
+    pri Array[float] _kx = []
+    pri Array[float] _ky = []
+
+    // ==================== 状态 ====================
+    bool visible = false
+    pri bool _loaded = false
+    pri bool hoverClose = false       // 指针在 ✕ 上
+    pri bool hoverPanel = false       // 指针在面板内（is_hover 用 —— 不查全局鼠标，见 process）
+    pri Tween _fade                   // 0 → 1（淡入；关闭时 snap 回 0，与 Scrim 同口径 ✓）
+    pri Font? _ft = null              // 标题字体（title != "" 时才有）
+    // 回调（null 安全：调用处都判空 ✓）
+    pri func():void onClose = null    // ✕ / ESC / 点遮罩 ⇒ 先 hide 再回调
+    // 由 Window.addOverlayDialog 装的钩子：0 = 撤模态区 / 1 = 打开（含失焦）/ 2 = 仅按新尺寸重设矩形
+    //   ⚠ 必须区分 1 和 2：resize 时也 clear_focus 会把浮层里正在输入的 Edit 弄失焦 ✗
+    pri func(int):void _hostModal = null
+
+    // ==================== 构造 ====================
+    func set(Dict opts) {
+        dochk.check("OverlayDialog", opts, _opt_keys())
+        Theme th = theme.getTheme()
+        bgColor = th.bgAlt
+        bdrColor = th.border
+        txColor = th.txt
+        closeHoverColor = th.btnDanger
+
+        // 形态
+        fullscreen = opts.get("fullscreen", false)
+        float ow = _float(opts.get("w", 440.0))
+        float oh = _float(opts.get("h", 240.0))
+        if fullscreen {
+            // 铺满：w/h 不再有意义（面板尺寸由窗口决定）
+            cardW = 0.0; cardH = 0.0
+        } else {
+            cardW = ow; cardH = oh
+        }
+        float defPad = 24.0
+        float defRadius = 10.0
+        if fullscreen { defPad = 0.0; defRadius = 0.0 }
+        edgePad = _float(opts.get("pad", defPad))
+        radius = _float(opts.get("radius", defRadius))
+
+        // 标题行
+        title = _str(opts.get("title", ""))
+        showTitle = opts.get("show_title", true)
+        titleH = _float(opts.get("title_h", 40.0))
+        titleSize = _float(opts.get("title_size", 15.0))
+        showClose = opts.get("show_close", true)
+        closeW = _float(opts.get("close_w", 40.0))
+        if title != "" and _ft == null { _ft = fnt.acquireFontAuto(titleSize) }
+
+        // 外观（显式给的颜色优先于主题 ✓）
+        if opts.get("bg_color") is Color => t { bgColor = t; bgSet = true }
+        if opts.get("border_color") is Color => t { bdrColor = t; bdSet = true }
+        if opts.get("text_color") is Color => t { txColor = t; txSet = true }
+        if opts.get("close_hover_color") is Color => t { closeHoverColor = t; closeSet = true }
+        if opts.get("scrim_color") is Color => t { scrimColor = t }
+        shadow = opts.get("shadow", true)
+        scrimA = _int(opts.get("scrim", 140))
+        dismissOnScrim = opts.get("dismiss_on_scrim", true)
+        if fullscreen { dismissOnScrim = opts.get("dismiss_on_scrim", false) }
+
+        x = _float(opts.get("x", 0.0))
+        y = _float(opts.get("y", 0.0))
+        _loaded = true
+        layout()
+    }
+
+    // ==================== 配置（运行时） ====================
+    // 设置内容容器：**单一**布局容器（VBox/HBox/AnchorBox/TabControl）
+    //   ⚠ 不接受 Panel 里的绝对坐标子控件（见文件头第 ④ 条）
+    func set_body(Widget c, float pad = 0.0) {
+        var ob = _body
+        if ob is Widget {
+            if ob != c { ob.dispose() }
+        }
+        _body = c
+        bodyPad = pad
+        if _hwnd != null { lay.passWindowHandle(c, _hwnd) }
+        layout()
+        core.markFrameRedraw()
+    }
+    // 供窗口递归（焦点链 / 主题 / 句柄下发）用
+    func content_widget(): Widget? { return _body }
+    func extra_widgets(): Array[Widget] { return _kids }
+    // 加一个**绝对坐标**子控件：(rx, ry) 相对面板左上角（标题行下面那一块）
+    //   面板居中 / 铺满 / 窗口 resize 时自动跟着走 ✓
+    func add_at(Widget c, float rx, float ry) {
+        _kids.add(c)
+        _kx.add(rx)
+        _ky.add(ry)
+        if _hwnd != null { lay.passWindowHandle(c, _hwnd) }
+        layout()
+        core.markFrameRedraw()
+    }
+    func set_title(string t) {
+        title = t
+        if t != "" and _ft == null { _ft = fnt.acquireFontAuto(titleSize) }
+        layout()
+        core.markFrameRedraw()
+    }
+    func on_close(func():void cb) { onClose = cb }
+    func set_scrim(int a) { scrimA = a; core.markFrameRedraw() }
+    func set_fullscreen(bool f) {
+        if fullscreen == f { return }
+        fullscreen = f
+        if f { edgePad = 0.0; radius = 0.0 } else { edgePad = 24.0; radius = 10.0 }
+        layout()
+        core.markFrameRedraw()
+    }
+
+    // ==================== 开关 ====================
+    func show() {
+        if not _loaded { return }
+        if not visible { _fade.snap(0.0) }      // 每次"从隐藏到显示"都重新淡入
+        visible = true
+        hoverClose = false
+        hoverPanel = true
+        _fade.set_target(1.0)
+        layout()
+        if _hostModal != null { _hostModal(1) }
+        core.markFrameRedraw()
+        core.requestRedraw()
+    }
+    func hide() {
+        if visible { core.markFrameRedraw() }
+        visible = false
+        hoverClose = false
+        hoverPanel = false
+        _fade.snap(0.0)
+        if _hostModal != null { _hostModal(0) }
+    }
+    // ✕ / ESC / 点遮罩的唯一出口（先收起再回调 ⇒ 回调里再 show 也不会闪）
+    func close() {
+        if not visible { return }
+        hide()
+        if onClose != null { onClose() }
+    }
+    func is_open(): bool { return visible }
+    func set_visible(bool v) { if v then show() else hide() }
+    func is_visible(): bool { return visible }
+    // 淡入进度（0~1）—— 自测断言用（与 Scrim.get_fade 同口径 ✓）
+    func get_fade(): float { return _fade.value() }
+
+    // 由 Window.addOverlayDialog 调用：装"开关模态"的钩子（避免本模块反向 import Window ✗）
+    func _bind_host(func(int):void cb) { _hostModal = cb }
+
+    // ==================== 布局 ====================
+    pri func layout() {
+        float ww = _w
+        float hh = _h
+        if ww <= 0.0 or hh <= 0.0 {
+            // 还没收到窗口尺寸（构造后、注册前）⇒ 用自然尺寸兜底，避免除零/负宽
+            if fullscreen { ww = 800.0; hh = 600.0 }
+            else { ww = cardW + 2.0 * edgePad; hh = cardH + 2.0 * edgePad }
+        }
+        if fullscreen {
+            px = edgePad
+            py = edgePad
+            pw = ww - 2.0 * edgePad
+            ph = hh - 2.0 * edgePad
+            if pw < 1.0 { pw = ww }
+            if ph < 1.0 { ph = hh }
+        } else {
+            pw = maths.min(cardW, ww - 2.0 * edgePad)
+            ph = maths.min(cardH, hh - 2.0 * edgePad)
+            if pw < 1.0 { pw = ww }
+            if ph < 1.0 { ph = hh }
+            px = (ww - pw) * 0.5
+            py = (hh - ph) * 0.5
+        }
+        _sync_body(0.0)
+        _sync_kids(0.0)
+    }
+
+    // 绝对坐标子控件：位置 = 面板左上角 + (rx, ry)；y 要加上标题行与淡入位移
+    pri func _sync_kids(float dy) {
+        float bx = px
+        float by = py + _title_h() + dy
+        for _kids.len() to i { _kids[i].set_pos(bx + _kx[i], by + _ky[i]) }
+    }
+
+    // 把 body 同步到"面板内区去标题行"（每帧一次，幂等 ✓）
+    pri func _sync_body(float dy) {
+        var b = _body
+        if b is Widget {
+            float bw = pw - 2.0 * bodyPad
+            float bh = ph - _title_h() - 2.0 * bodyPad
+            if bw < 0.0 { bw = 0.0 }
+            if bh < 0.0 { bh = 0.0 }
+            b.set_pos(px + bodyPad, py + _title_h() + dy + bodyPad)
+            b.set_size(bw, bh)
+        }
+    }
+
+    pri func _title_h(): float {
+        if showTitle { return titleH }
+        return 0.0
+    }
+
+    // ==================== 窗口通知 ====================
+    // 尺寸变了：重算面板 + **重新登记模态区**（set_modal 记的是快照矩形 ⇒ 不刷新就露一条）
+    //   注意用 2（只重设矩形）：这里 clear_focus 会把浮层里正在输入的 Edit 弄失焦 ✗
+    func on_window_resize(int ww, int hh) {
+        if _w == _float(ww) and _h == _float(hh) { return }
+        _w = _float(ww)
+        _h = _float(hh)
+        layout()
+        if visible and _hostModal != null { _hostModal(2) }
+        core.markFrameRedraw()
+    }
+    // 窗口句柄：下发给 body（Edit 的 IME / 右键菜单要用）
+    func _bind_window(Ptr[u8] hwnd) {
+        _hwnd = hwnd
+        var b = _body
+        if b is Widget { lay.passWindowHandle(b, hwnd) }
+    }
+
+    // ==================== 命中判定 ====================
+    pri func in_panel(float mx, float my): bool {
+        return mx >= px and mx <= px + pw and my >= py and my <= py + ph
+    }
+    pri func in_close(float mx, float my): bool {
+        if not showClose or _title_h() <= 0.0 { return false }
+        return mx >= px + pw - closeW and mx <= px + pw and my >= py and my <= py + titleH
+    }
+
+    // ==================== Widget 接口 ====================
+    func get_w(): float { return _w }
+    func get_h(): float { return _h }
+    func get_x(): float { return x }
+    func get_y(): float { return y }
+    func set_pos(float ppx, float ppy) {
+        x = ppx; y = ppy
+        core.markFrameRedraw()
+    }
+    func set_size(float sw, float sh) {
+        if _w == sw and _h == sh { return }
+        _w = sw; _h = sh
+        layout()
+        if visible and _hostModal != null { _hostModal(2) }
+        core.markFrameRedraw()
+    }
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + _w and my >= y and my <= y + _h
+    }
+    // hover 语义：指针在面板内或 ✕ 上（遮罩上不算 —— "停在空白处"没有交互 ✓）
+    func is_hover(): bool { return hoverClose or hoverPanel }
+
+    // 面板矩形快照（自测断言用；顺序 = x, y, w, h）
+    func get_panel_rect(): Array[float] { return [px, py, pw, ph] }
+
+    // ==================== 事件 ====================
+    func process(Event ev) {
+        if not _loaded or not visible { return }
+        layout()
+        float dy = (1.0 - _fade.value()) * SLIDE_IN
+        _sync_body(dy)
+        _sync_kids(dy)
+
+        // ① ESC ⇒ 关闭（Android 返回键由窗口的 AC_BACK 兜底，见 sdl_window）
+        if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+            ev.consumeDismiss()
+            close()
+            return
+        }
+
+        // ② 鼠标：✕ / 遮罩 / 面板内转发给 body
+        if ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() or ev.isMouseWheel() {
+            var[float, float](mx, my) = ev.mousePos()
+            if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
+            bool hc = in_close(mx, my)
+            if hc != hoverClose {
+                hoverClose = hc
+                core.markFrameRedraw()
+            }
+            bool hp = in_panel(mx, my)
+            if hp != hoverPanel {
+                hoverPanel = hp
+                core.markFrameRedraw()
+            }
+            if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+                if hc { close(); return }
+                if not in_panel(mx, my) {
+                    if dismissOnScrim { close() }
+                    return
+                }
+            }
+            if in_panel(mx, my) {
+                var b = _body
+                b?.process(ev)
+                for _kids.len() to i { _kids[i].process(ev) }
+            }
+            return
+        }
+
+        // ③ 其余键盘 / 文本输入 ⇒ 交给 body 与绝对坐标子控件（Edit 打字、退格、方向键）
+        if ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput() {
+            var b2 = _body
+            b2?.process(ev)
+            for _kids.len() to i { _kids[i].process(ev) }
+        }
+    }
+
+    // ==================== 每帧推进 ====================
+    func tick(float dt): bool {
+        if dt <= 0.0 or not visible { return false }
+        bool mv = false
+        if _fade.step(dt) { core.markFrameRedraw() }
+        if _fade.is_moving() { mv = true }
+        // 转发给内容（Tab 下划线 / 滚动惯性这些也在推进 ✓）
+        var b = _body
+        if b is Tickable => tk { if tk.tick(dt) { mv = true } }
+        for _kids.len() to i {
+            if _kids[i] is Tickable => kk { if kk.tick(dt) { mv = true } }
+        }
+        if mv { core.requestRedraw() }
+        return mv
+    }
+
+    // ==================== 渲染 ====================
+    func render(Renderer r) {
+        if not _loaded or not visible { return }
+        layout()
+        float f = _fade.value()
+        if f < 0.01 { return }
+        float dy = (1.0 - f) * SLIDE_IN
+        _sync_body(dy)
+        _sync_kids(dy)
+
+        // ① 遮罩（全窗；alpha 跟着淡入）
+        if scrimA > 0 and _w > 0.0 and _h > 0.0 {
+            r.setColor(theme.withAlpha(scrimColor, _int(_float(scrimA) * f)))
+            r.fillRect(x, y, _w, _h)
+        }
+
+        // ② 投影（卡片才有意义；两层就够，Button/虚拟窗口都是这个路子 ✓）
+        if shadow and not fullscreen {
+            r.setColor(#0000001C)
+            r.fillRoundedRect(px - 5.0, py + dy - 3.0, pw + 10.0, ph + 10.0, radius + 5.0)
+            r.setColor(#00000033)
+            r.fillRoundedRect(px - 2.0, py + dy - 1.0, pw + 4.0, ph + 4.0, radius + 2.0)
+        }
+
+        // ③ 面板底
+        r.setColor(bgColor)
+        r.fillRoundedRect(px, py + dy, pw, ph, radius)
+
+        // ④ 标题行（文字 + ✕ + 底部分隔线）
+        float th = _title_h()
+        if th > 0.0 {
+            if title != "" and _ft != null and _ft.ok {
+                var[float, float](_tw, thh) = _ft.measureString(title)
+                float ty = py + dy + (th - thh) * 0.5
+                // 标题只画一行、不做省略号（要折行/省略请把标题交给 body 里的 Label ✓）；
+                //   超长时会被 ✕ 压住 —— 调用方该给短标题（设置页那种两个字就够）
+                r.drawText(_ft, title, px + 14.0, ty, txColor)
+            }
+            if showClose {
+                float bw = closeW - 8.0
+                if hoverClose {
+                    r.setColor(closeHoverColor)
+                    r.fillRoundedRect(px + pw - closeW + 4.0, py + dy + 6.0, bw, th - 12.0, 6.0)
+                }
+                // ✕ 用矢量两笔（与 TitleBar 同一画法；不引字形、不怕字体缺符号 ✓）
+                float cx = px + pw - closeW * 0.5
+                float cy = py + dy + th * 0.5
+                float sz = th * 0.17
+                Color ic = txColor
+                if hoverClose { ic = #FFFFFFFF }
+                r.setColor(ic)
+                r.drawLine(cx - sz, cy - sz, cx + sz, cy + sz)
+                r.drawLine(cx + sz, cy - sz, cx - sz, cy + sz)
+            }
+            if title != "" or showClose {
+                r.setColor(#00000018)
+                r.fillRect(px, py + dy + th, pw, 1.0)
+            }
+        }
+
+        // ⑤ 内容（body + 绝对坐标子控件）：一起裁到面板内区
+        //   —— 内容超出不该画到遮罩/投影上（卡片形态内容多时最容易溢出）
+        bool hasContent = _kids.len() > 0 or _body != null
+        if hasContent {
+            float by = py + th + dy
+            float bh = ph - th
+            if bh < 0.0 { bh = 0.0 }
+            SDL_Rect cr = SDL_Rect.malloc()
+            cr.x = _int(px)
+            cr.y = _int(by)
+            cr.w = _int(pw) + 1
+            cr.h = _int(bh) + 1
+            r.pushClipRect(cr.to_ptr())
+            var b = _body
+            b?.render(r)
+            for _kids.len() to i { _kids[i].render(r) }
+            r.popClipRect()
+            cr.free()
+        }
+
+        // ⑥ 边框（画在最后 ⇒ 不被内容压住；圆角 0 时省略）
+        if radius > 0.0 {
+            r.setColor(bdrColor)
+            r.drawRoundedRect(px, py + dy, pw, ph, radius)
+        }
+    }
+
+    // ==================== 主题 ====================
+    func applyTheme(Theme t) {
+        // 与 ComboBox 同口径：应用显式设过的颜色**不被主题冲掉** ✓
+        if not bgSet { bgColor = t.bgAlt }
+        if not bdSet { bdrColor = t.border }
+        if not txSet { txColor = t.txt }
+        if not closeSet { closeHoverColor = t.btnDanger }
+        var b = _body
+        if b is Widget { lay.applyThemeChild(b, t) }
+        for _kids.len() to i { lay.applyThemeChild(_kids[i], t) }
+        core.markFrameRedraw()
+    }
+
+    func dispose() {
+        if _ft != null and _ft.ok { fnt.releaseFont(_ft) }
+        _ft = null
+        var b = _body
+        if b is Widget { b.dispose() }
+        _body = null
+        for _kids.len() to i { _kids[i].dispose() }
+        _kids = []
+        _kx = []
+        _ky = []
+        onClose = null
+        _hostModal = null
+    }
+}
+
+// 选项键（运行时对账 + 工厂的 @optkeys 编译期检查，两份必须同步 ✓）
+func _opt_keys(): Array[string] {
+    return ["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
+            "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
+            "bg_color", "border_color", "text_color", "close_hover_color",
+            "dismiss_on_scrim", "visible"]
+}
+
+// 工厂
+@optkeys(["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
+          "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
+          "bg_color", "border_color", "text_color", "close_hover_color",
+          "dismiss_on_scrim", "visible"])
+export func createOverlayDialog(Dict opts): OverlayDialog {
+    OverlayDialog d = new OverlayDialog()
+    d.set(opts)
+    return d
+}

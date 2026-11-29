@@ -1,0 +1,194 @@
+// test_overlay_dialog.leno —— 浮层对话框（OverlayDialog）行为回归（2026-11-29）
+//
+// 钉住八件事（全是**行为断言**，不依赖像素回读 ✓）：
+//   ① 两种形态的几何：居中卡片 = (窗口-卡片)/2；fullscreen = 整个客户区
+//   ② 打开后背景 Edit 失焦（addOverlayDialog 装的钩子调了 win.clear_focus）
+//   ③ **键盘只到浮层**：背景 Canvas（keep_focus 永不失焦）数不到按键（2026-11-29 收紧后）
+//   ④ 模态：点**面板外**的主窗口按钮 ⇒ 主按钮收不到（dismiss_on_scrim=false 时也不关）
+//   ⑤ 面板内的 body 按钮照常收到点击（事件转发了）
+//   ⑥ **焦点链分层**：打开后 focus_next() 落在浮层里的控件上，不会跑到后台按钮 ✓
+//   ⑦ `add_at()` 的绝对坐标子控件跟着面板走（窗口尺寸变了也跟着重新居中）
+//   ⑧ ✕ 与 ESC 走同一条关闭路径（hide + onClose 各一次）
+//
+// 另外存两张 PNG（`_tmpdir()`）供人眼确认绘制层级：
+//   · 打开时：`win.setOverlay` 画的红块**应被浮层盖住**（模态 UI 压住一切）
+//   · 关闭后：红块出现 ⇒ 证明 overlay 确实画了、只是先前在浮层之下 ✓
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_overlay_dialog.leno
+import maths
+import dirs
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, OverlayDialog, Scancode, Button, Edit, VBox, Canvas)
+
+int gFail = 0
+int gMainClicks = 0
+int gBodyClicks = 0
+int gCloseCount = 0
+int gKeyHits = 0            // 背景 Canvas 收到的按键次数
+int gShot = 0               // 0 = 未截 / 1 = 浮层开着 / 2 = 浮层关闭后
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "overlay dialog test", w: 900, h: 600})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+    int wid = win.getID()
+
+    // 背景：按钮（测模态吞点击）+ 输入框（测失焦）+ Canvas（测键盘不广播）
+    Button mb = SDL3.createButton({x: 10, y: 10, w: 100, h: 30, text: "主按钮"})
+    mb.on_click(func() { gMainClicks = gMainClicks + 1 })
+    win.add(mb)
+    Edit bgEdit = SDL3.createEdit({x: 10, y: 60, w: 100, h: 30, text: "后台"})
+    win.add(bgEdit)
+    Canvas cv = SDL3.createCanvas({x: 130, y: 10, w: 120, h: 80})
+    cv.set_keep_focus(true)          // 永不因"点了别处"失焦 ⇒ 只要键盘广播给它，就数得到
+    cv.focus()                       // 初始也得聚焦（`on_key` 只对已聚焦的画布回调）
+    cv.on_key(func(Event e): bool { if e.isKeyDown() { gKeyHits = gKeyHits + 1 }; return true })
+    win.add(cv)
+
+    // ---------- ① 居中卡片 ----------
+    OverlayDialog d = SDL3.createOverlayDialog({w: 440, h: 240, title: "确认",
+                                               dismiss_on_scrim: false})
+    VBox body = SDL3.createVBox({x: 0, y: 0, w: 440, h: 200, pad_x: 8, pad_y: 8, spacing: 6})
+    Button bb = SDL3.createButton({w: 120, h: 36, text: "浮层按钮"})
+    bb.on_click(func() { gBodyClicks = gBodyClicks + 1 })
+    body.add(bb, {grow: 0, shrink: 0, basis: 36, align: 0})
+    d.set_body(body)
+    // ⑦ 绝对坐标子控件：相对面板左上角 (12, 50)
+    Button atBtn = SDL3.createButton({w: 90, h: 28, text: "at"})
+    d.add_at(atBtn, 12.0, 50.0)
+    d.on_close(func() { gCloseCount = gCloseCount + 1 })
+    win.addOverlayDialog(d)
+
+    // 内层浮层（嵌套用：设置页 → 确认框）：300×160 居中
+    OverlayDialog dl2 = SDL3.createOverlayDialog({w: 300, h: 160, title: "确认2"})
+    win.addOverlayDialog(dl2)
+
+    // 卡片 440×240 在 900×600 里 ⇒ (230, 180)
+    var r0 = d.get_panel_rect()
+    check(maths.abs(r0[0] - 230.0) < 1.0 and maths.abs(r0[1] - 180.0) < 1.0,
+          "卡片居中（x=" + _str(r0[0]) + " y=" + _str(r0[1]) + "）")
+    check(maths.abs(r0[2] - 440.0) < 1.0 and maths.abs(r0[3] - 240.0) < 1.0,
+          "卡片尺寸 440×240（" + _str(r0[2]) + "×" + _str(r0[3]) + "）")
+    // add_at：面板(230,180) + 标题 40 + 相对 (12,50) ⇒ (242, 270)
+    check(maths.abs(atBtn.get_x() - 242.0) < 1.0 and maths.abs(atBtn.get_y() - 270.0) < 1.0,
+          "add_at 按面板偏移落位（" + _str(atBtn.get_x()) + "," + _str(atBtn.get_y()) + "）")
+
+    // ---------- ② 全屏形态 ----------
+    OverlayDialog full = SDL3.createOverlayDialog({fullscreen: true, title: "设置"})
+    win.addOverlayDialog(full)
+    var rf = full.get_panel_rect()
+    check(maths.abs(rf[0]) < 1.0 and maths.abs(rf[1]) < 1.0
+          and maths.abs(rf[2] - 900.0) < 1.0 and maths.abs(rf[3] - 600.0) < 1.0,
+          "fullscreen 铺满客户区（" + _str(rf[2]) + "×" + _str(rf[3]) + "）")
+
+    // 前置：浮层**未**打开时，键盘照常广播给背景 Canvas
+    //   ⚠ 用 A 而不是 SPACE：SPACE 会激活焦点控件（窗口焦点链）⇒ 干扰后面"body 按钮点一次"的断言
+    win.addTimerOnce(40, func() { SDL3.testKeyDown(wid, Scancode.A) })
+    win.addTimerOnce(120, func() {
+        check(gKeyHits == 1, "前置：未开浮层时背景能收到按键（" + _str(gKeyHits) + "）")
+        bgEdit.focus()
+        check(bgEdit.is_focused(), "前置：背景输入框已聚焦")
+        d.show()
+        check(d.is_open(), "show() 后 is_open")
+        check(not bgEdit.is_focused(), "打开浮层后背景输入框失焦（不串文本输入）")
+        // ⑥ 焦点链分层：Tab 只在浮层里转 ⇒ 第一个可聚焦控件是 body 里的按钮
+        win.focus_next()
+        check(bb.is_focused(), "焦点链分层：Tab 落在浮层内的按钮上")
+    })
+
+    // ③ 浮层打开时按键 ⇒ 背景 Canvas 不该收到
+    win.addTimerOnce(200, func() { SDL3.testKeyDown(wid, Scancode.A) })
+    // ④ 点面板外（主按钮 10,10~110,40 ⇒ 点 50,25）⇒ 模态吞掉
+    win.addTimerOnce(260, func() { SDL3.testClickAt(wid, 50.0, 25.0) })
+    win.addTimerOnce(360, func() {
+        check(gKeyHits == 1, "浮层打开时键盘不发给背景（Canvas 仍是 " + _str(gKeyHits) + " 次）")
+        check(gMainClicks == 0, "面板外点击被模态吞掉（主按钮 " + _str(gMainClicks) + " 次）")
+        check(d.is_open(), "dismiss_on_scrim=false ⇒ 点外部不关闭")
+        check(d.get_fade() > 0.9, "淡入已完成（" + _str(d.get_fade()) + "）")
+        gShot = 1
+        // ⑤ 点 body 里的按钮：面板(230,180) + 标题 40 + pad 8 ⇒ 按钮中心 ≈ (298, 246)
+        SDL3.testClickAt(wid, 298.0, 246.0)
+    })
+    win.addTimerOnce(480, func() {
+        check(gBodyClicks == 1, "面板内 body 按钮收到点击（" + _str(gBodyClicks) + " 次）")
+        // ⑦ 窗口尺寸变了 ⇒ 卡片重新居中，add_at 的子控件跟着走
+        d.on_window_resize(1000, 700)
+        var r1 = d.get_panel_rect()
+        check(maths.abs(r1[0] - 280.0) < 1.0 and maths.abs(r1[1] - 230.0) < 1.0,
+              "resize 后卡片重新居中（x=" + _str(r1[0]) + " y=" + _str(r1[1]) + "）")
+        check(maths.abs(atBtn.get_x() - 292.0) < 1.0 and maths.abs(atBtn.get_y() - 320.0) < 1.0,
+              "resize 后 add_at 子控件跟着走（" + _str(atBtn.get_x()) + "," + _str(atBtn.get_y()) + "）")
+        d.on_window_resize(900, 600)      // 还原，后面按原坐标点 ✕
+        // ★ 嵌套：外层开着时再开一层（设置页 → 确认框）。栈顶应是内层
+        dl2.show()
+    })
+    win.addTimerOnce(560, func() {
+        check(dl2.is_open(), "内层浮层已打开")
+        // 点背景主按钮（内层挡）+ 点内层 ✕：300×160 在 900×600 里 ⇒ 面板(300,220)，✕ 在 (580,240)
+        SDL3.testClickAt(wid, 50.0, 25.0)
+        SDL3.testClickAt(wid, 580.0, 240.0)
+    })
+    win.addTimerOnce(660, func() {
+        check(not dl2.is_open(), "内层 ✕ 后收起")
+        check(d.is_open(), "内层关闭后外层仍在")
+        check(gMainClicks == 0, "内层开着时背景点击被吞（" + _str(gMainClicks) + " 次）")
+        // ★ 关键：内层关掉后，**外层必须重新拿回模态**（单例时期这里会漏 ⇒ 背景能点 ✗）
+        SDL3.testClickAt(wid, 50.0, 25.0)
+    })
+    win.addTimerOnce(740, func() {
+        check(gMainClicks == 0, "内层关掉后外层仍拦事件（栈式模态 ✓）")
+        // ⑧ 点外层 ✕：(230+440-20, 180+20) = (650, 200)
+        SDL3.testClickAt(wid, 650.0, 200.0)
+    })
+    win.addTimerOnce(840, func() {
+        check(not d.is_open(), "点 ✕ 后收起")
+        check(gCloseCount == 1, "onClose 回调一次（" + _str(gCloseCount) + " 次）")
+        // ⚠ 这里**不能**立刻 show()：截图是在下一帧的 overlay 里做的，同一时刻重开会把
+        //   "关闭后"那张图又拍成打开状态（实测踩过 ✓）。重开挪到下一档。
+        gShot = 2
+    })
+    win.addTimerOnce(900, func() { d.show() })          // 重新打开，测 ESC
+    win.addTimerOnce(960, func() { SDL3.testKeyDown(wid, Scancode.ESCAPE) })
+    win.addTimerOnce(1060, func() {
+        check(not d.is_open(), "ESC 后收起")
+        check(gCloseCount == 2, "onClose 再回调一次（" + _str(gCloseCount) + " 次）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(8000, func() { check(false, "8 秒内没跑完 ✗"); SDL3.requestExit() })
+
+    // 叠加层：一块**不透明红**，故意盖住面板中心 (450,300) —— 用来验证"浮层压在 overlay 之上"
+    //   浮层开着：红块被面板盖住 ⇒ 截图中心是面板底色
+    //   浮层关闭：红块露出来 ⇒ 截图中心是纯红（证明 overlay 确实画了、只是层级更低）
+    win.setOverlay(func(Renderer r) {
+        r.setColor(#FF0000FF)
+        r.fillRect(300.0, 220.0, 300.0, 160.0)
+        if gShot != 0 {
+            int n = gShot
+            gShot = 0
+            var sz = win.getSize()
+            var shot = r.readPixelsAt(0, 0, sz.w, sz.h)
+            bool ok = false
+            string p = dirs.join(_tmpdir(), if n == 1 then "leno_overlay_on.png" else "leno_overlay_off.png")
+            if shot != null { ok = SDL3.saveImagePNG(shot, p) }
+            print("[INFO] 截图 " + _str(n) + " ok=" + _str(ok) + "（" + p + "）\n")
+        }
+    })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}
