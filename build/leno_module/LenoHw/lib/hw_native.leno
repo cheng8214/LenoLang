@@ -40,6 +40,12 @@ clib hwcore {
     i32 HWCORE_GetSioVolt(i32 index, Ptr volts)
     // ★ 2026-11-29：电压通道名编号（EC 家族 1..14；其它厂商 0）
     i32 HWCORE_GetSioVoltNameId(i32 index)
+    // ★ 2026-11-30：主板级通道名（LHM 板级表；0 = 有名字写进 buf）
+    i32 HWCORE_GetSioVoltName(i32 index, Ptr buf, i32 cch)
+    i32 HWCORE_GetSioTempName(i32 index, Ptr buf, i32 cch)
+    i32 HWCORE_GetSioFanName(i32 index, Ptr buf, i32 cch)
+    // ★ 2026-11-30：诊断 —— 0 = 命中 LHM 板级表（buf 给 "芯片@厂商/型号"）
+    i32 HWCORE_GetSioBoardMatch(Ptr buf, i32 cch)
     i32 HWCORE_GetSioFanCount(Ptr count)
     i32 HWCORE_GetSioFanSpeed(i32 index, Ptr rpm)
     i32 HWCORE_GetSioInfo(Ptr chipId, Ptr revision, Ptr basePort)
@@ -360,6 +366,36 @@ export func sio_volt_name_id(int index): int {
     return l.HWCORE_GetSioVoltNameId(index) as int
 }
 
+// ★ 2026-11-30：主板级通道名（LHM 板级表）—— 空串 = 这块板子没有该通道的名字
+func sio_name_of(int index, int kind): string {
+    var l = lib()
+    if l == null { return "" }
+    Ptr buf = ffi.malloc(96)
+    int rc = -1
+    if kind == 0 { rc = l.HWCORE_GetSioVoltName(index, buf, 96) as int }
+    eif kind == 1 { rc = l.HWCORE_GetSioTempName(index, buf, 96) as int }
+    else { rc = l.HWCORE_GetSioFanName(index, buf, 96) as int }
+    string s = ""
+    if rc == 0 { s = ffi.read_string(buf, 0) }
+    ffi.free(buf)
+    return s
+}
+
+export func sio_volt_name(int index): string { return sio_name_of(index, 0) }
+export func sio_temp_name(int index): string { return sio_name_of(index, 1) }
+export func sio_fan_name(int index): string { return sio_name_of(index, 2) }
+
+// ★ 2026-11-30：诊断 —— 0 = 命中 LHM 板级表；buf 里是 "IT8772E @ Gigabyte/Z68XP-UD3R"
+export func sio_board_match(): Dict {
+    var l = lib()
+    if l == null { return {"hit": false, "text": ""} }
+    Ptr buf = ffi.malloc(192)
+    int rc = l.HWCORE_GetSioBoardMatch(buf, 192) as int
+    string s = ffi.read_string(buf, 0)
+    ffi.free(buf)
+    return {"hit": rc == 0, "text": s}
+}
+
 export func sio_fan_count(): int {
     var l = lib()
     if l == null { return 0 }
@@ -443,6 +479,7 @@ export func sio_model_id(): int {
 
 // ★ 2026-11-29：**RwDrv 装载诊断** {stage, sysErr}
 //   stage: 0=未尝试 1=设备已打开 2=CreateFile 失败 3=装服务失败 4=装好但设备仍开不了 5=IOCTL 失败
+//          6=驱动可用但配置口无响应（★ 2026-11-30 新增；补过 LPC 译码窗口之后仍读不到）
 //   sysErr: 对应 Win32 错误码（5=拒绝访问 / 577=签名校验失败 / 1058=服务被禁用 / 2=找不到设备）
 export func sio_drv_diag(): Dict {
     var l = lib()

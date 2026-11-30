@@ -65,13 +65,25 @@ export func sioFanSpeed(int index): int { return nat.sio_fan_speed(index) }
 // {ok, chipId, revision, basePort}；chipId 0xD5=NCT6687D / 0xD3=NCT6683D / 0xD2=NCT6686D
 export func sioInfo(): Dict { return nat.sio_info() }
 
-// ★ 2026-11-29 诊断：{ok, chipId, revision} —— 芯片不在白名单时也能报出原始 id
-//   ok=false ⇒ 没进 SIO 配置空间（RwDrv 没起来 / 没管理员权限）
+// ★ 2026-11-29 诊断：{ok, chipId, revision, cfgPort} —— 芯片不在白名单时也能报出原始 id
+//   ok=false ⇒ **两对配置口都没响应**（RwDrv 没起来 / 没管理员权限 / 译码窗口没开）
 //   ok=true 且 sioInfo().ok=false ⇒ 读到了芯片但未支持
+//   ★ 2026-11-30：探测时会自动给配置口补 PCH 的 LPC 译码窗口（有的 BIOS 会关掉），
+//     所以 ok=false 现在真的是"读不到"，不再是"读到 0xFF 当成未支持"
 export func sioRawId(): Dict { return nat.sio_raw_id() }
 
 // ★ 2026-11-29：RwDrv 装载诊断 {stage, sysErr}（见 nat.sio_drv_diag 的 stage 说明）
+//   ★ 2026-11-30：stage=6 ⇒ 驱动可用，但配置口仍无响应
 export func sioDrvDiag(): Dict { return nat.sio_drv_diag() }
+
+// ★ 2026-11-30：**主板级通道名**（来自 LHM 板级表，空串 = 这块板子没这条通道的名字）
+//   为什么按主板：同一颗 SIO 芯片在不同厂商板子上，通道含义和电压分压比完全不同
+export func boardTempName(int index): string { return nat.sio_temp_name(index) }
+export func sioFanName(int index): string { return nat.sio_fan_name(index) }
+export func voltName(int index): string { return nat.sio_volt_name(index) }
+
+// ★ 2026-11-30：诊断 {hit, text} —— hit=true ⇒ 命中 LHM 板级表（text 如 "IT8772E @ Gigabyte/Z68XP-UD3R"）
+export func sioBoardMatch(): Dict { return nat.sio_board_match() }
 
 // ★ 2026-11-29：温度通道名编号（1=PECI_0 2=CPUTIN 3=SYSTIN 4..7=AUXTIN0..3；0=未知）
 export func boardTempNameId(int index): int { return nat.sio_temp_name_id(index) }

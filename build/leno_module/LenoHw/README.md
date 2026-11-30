@@ -83,7 +83,7 @@ D:\CLeno\LenoMoudleSrc\LenoHw\src\
 | `gpuFanSpeed(i): int` | 显卡风扇（多数消费卡返回 -1，硬件本身不给） |
 | `diskTemp(i)` / `diskCount()` | SSD 走存储属性 51/52 |
 | `diskHealth(i): Dict` | `{ok, health, hours}`；NVMe 寿命本机取不到则为 0 |
-| `boardTempCount()` / `boardTemp(i)` / `boardTemps()` | 主板 SIO 通道（NCT6683D/6686D/6687D，通常 7 路） |
+| `boardTempCount()` / `boardTemp(i)` / `boardTemps()` | 主板 SIO 通道（Nuvoton NCT67xx / ITE IT87xx / Winbond W836xx / Fintek F718xx） |
 | `sioFanCount()` / `sioFanSpeed(i)` / `firstFanSpeed()` | 机箱风扇；0 = 未接/停转，-1 = 通道不可用 |
 | `sioInfo(): Dict` | `{ok, chipId, revision, basePort}`，chipId `0xD5`=NCT6687D / `0xD3`=NCT6683D / `0xD2`=NCT6686D |
 | `snapshot(): Dict` | 一次取齐：`{cpu, gpu, gpuLoad, disk, board, board2, fan, sioOk, chipId}` |
@@ -155,7 +155,85 @@ Linux 补完需要的通道：`modprobe msr` + `/dev/cpu/N/msr`（root）、`mod
 
 ## 已知边界
 
-- 主板温度/风扇只支持 Nuvoton **NCT6683D / 6686D / 6687D**；ITE/Fintek 要另写分支。
+- 主板温度/风扇支持的 Super I/O：Nuvoton（NCT67xx banked + NCT6683D/6686D/6687D 的 EC 空间）、
+  ITE IT87xx（8613…8792）、Winbond W836xx、Fintek F718xx。认不出的芯片会通过
+  `sioRawId()` 报出原始 `chipId / revision / cfgPort`，加支持时照这个值补表即可。
+
+### 参考的开源实现（改 Super I/O 前先看这几处）
+
+寄存器表/换算/进门序列都是从 **LibreHardwareMonitor**（MPL-2.0）逐条对过来的，
+出问题时优先和下面这些文件比对，不要凭印象改：
+
+| 要查什么 | LHM 文件 |
+|---|---|
+| ITE 型号 id→型号、各型号通道数、风扇/电压寄存器与增益、0x0C/0x0B 位含义 | `Hardware/Motherboard/Lpc/IT87XX.cs` |
+| Nuvoton NCT67xx（EC 与 banked 两套协议） | `Lpc/Nct677X.cs` |
+| Winbond W836xx / Fintek F718xx | `Lpc/W836XX.cs`、`Lpc/F718XX.cs` |
+| 进门/退出魔数（含 ITE 第四拍 0x4E=0xAA、0x2E=0x55；0x4E 上的 ITE 不退）、Nuvoton 锁 | `Lpc/LpcPort.cs` |
+| 探测顺序、芯片 id 读取方式、**基址读两次 + (addr & 0xF007)==0 校验** | `Lpc/LpcIO.cs` |
+| 通道名（**是主板级的**，不是芯片级） | `Hardware/Motherboard/SuperIOHardware.cs` |
+
+已按它对齐/补齐的点：ITE 风扇 16 位模式门控（0x0C bit4/bit5/bit2）、IT8665E/IT8625E 第 6 路
+ALT 寄存器（0x93/0x94）、8 位模式 0x0B 分频、IT8686E 7 路温度、IT8638E、ITE 进门序列最后一拍
+按端口区分、基址双读校验、先裸读再进门（避免 IT8792 报 0x8883）。
+
+### 板级表：LHM 的几千行表是**自动搬过来的**，不是手抄
+
+Super I/O 的通道含义、电压分压比是 **主板厂商 × 主板型号** 级的（同样是 IT8772E，技嘉板的
+index7 是 +3VSB、华硕板可能是别的；`+12V` 有的板子要 ×4.09 才是真值）。所以：
+
+- `src/gen_lhm_boards.py` 从 LHM 的 `SuperIOHardware.cs` / `Identification.cs` **机械抽取**
+  1837 条板级配置（约 240 KB `src/hw_sio_boards.c`，内容相同的表自动去重）；
+- 认到芯片后按 SMBIOS Type2 的厂商/型号查表（与 LHM `Identification` 同口径：首个命中即用，
+  `StartsWith` / `Equals` / `Contains`），命中就用它的通道名、温度/风扇名和电压分压比
+  （`V = value + (value - Vf) * Ri / Rf`）；
+- 查表结果通过 `sioBoardMatch()` 暴露：`{hit, text}`，例如
+  `{"hit": false, "text": "IT8772E @ HUANANZHI/B75（未命中 LHM 板级表）"}`。
+  未命中不影响使用，只是名字/分压比按芯片默认（电压会显示成"1~2V"这种原始增益值）。
+
+重新生成（跟上游保持同步）：
+
+```
+# 1) 取 LHM 的两个源文件到任意目录
+Invoke-WebRequest https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/master/LibreHardwareMonitorLib/Hardware/Motherboard/SuperIOHardware.cs -OutFile D:\CLeno\LenoTemp\lhm\SuperIOHardware.cs
+Invoke-WebRequest https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/master/LibreHardwareMonitorLib/Hardware/Motherboard/Identification.cs    -OutFile D:\CLeno\LenoTemp\lhm\Identification.cs
+
+# 2) 重新生成数据文件（src/ 目录）
+python gen_lhm_boards.py D:\CLeno\LenoTemp\lhm
+```
+
+数据来自 LibreHardwareMonitor（MPL-2.0）；生成器只搬"事实数据"（通道号、名字、分压比），
+解析/匹配代码是本模块自己写的。**修改 `hw_sio_boards.c` 没意义——重跑生成器会覆盖**，
+要改就改 LHM 上游或改生成器。
+
+Nuvoton 的 I/O space 解锁（`SioNuvotonUnlock`，LDN 0x0B 的 0x28 bit4）也照 LHM / Linux
+`nct6775` 做了，只对 NCT6791D…6701D 这一批型号生效。
+
+### SIO 读不到时怎么排查（★ 2026-11-30 补）
+
+`主板温度 / 机箱风扇` 全不可用时，按 `sioDrvDiag()` 的 `stage` 走：
+
+| stage | 含义 | 处理 |
+|---|---|---|
+| 2 / 3 / 4 | RwDrv 设备不存在 / 服务装不上 / 装好仍打不开 | 用管理员权限跑；看 `sysErr`（5=拒绝访问，577=签名校验，1058=服务被禁用） |
+| 5 | 端口 IOCTL 失败 | 驱动装上了但端口通道不可用 |
+| 6 | 驱动可用，但 0x2E/0x4E 两对配置口都读不到 | 见下 |
+
+**实测案例（HUANANZHI B75，ITE IT8772E）**：驱动正常、CMOS/键盘口都能读，但 0x2E/0x4E 一律 0xFF。
+读 PCH 的 LPC 桥（D31:F0）发现 BIOS 只开了一个通用译码窗口（base 0x0A00，覆盖硬件监控块
+0x0A00-0x0A3F），**配置口 0x2E/0x4E 没有任何窗口覆盖** ⇒ 这些 I/O 周期根本不会转发到 LPC，
+PCH 直接回 0xFF。现在模块探测不到时会自己往 GEN2/GEN3/GEN4 里挑一个空闲槽位补一个最小
+窗口（不动 BIOS 在用的 GEN1），补完立刻就认出了芯片。
+—— 所以现场遇到 "chipId 0xFF / 端口 0x00" 先怀疑**译码窗口**，不要先怀疑芯片型号。
+
+顺带修掉的两个坑（同一次排查发现）：
+
+- **读寄存器会写 0**：原来所有端口读都走 RwDrv 的 `out+in` 组合 IOCTL（0x222828），
+  它在读之前会先写 `buf[8]`（调用处传 0）⇒ 读 HWM 里 RW 的寄存器（风扇分频 0x0B、
+  PWM 0x15-0x1A）时顺手清零。现在读走只读 IOCTL `0x222810`，写走 `0x222814`。
+- **ITE 认不到**：IT87xx 要先写 `0x87/0x01/0x55/0xAA` 才进配置模式，原来只写两次 0x87，
+  一旦芯片是"先解锁才给读"的就读回 0xFF，ITE 分支永远走不到。现在两套序列都试。
+
 - 显卡风扇转速：多数消费级卡不提供（NVAPI tach 返回 -104）。
 - NVMe 寿命百分比 / 通电小时：本机两条通道（STORAGE_PROPERTY / SCSI_MINIPORT）都被拒，返回 0。
 - 内存条真实速率（SMBus-SPD）未做，用的是 SMBIOS 标称值。
