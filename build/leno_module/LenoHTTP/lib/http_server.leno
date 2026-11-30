@@ -35,6 +35,15 @@ var MAX_REQ_PER_CONN = 100
 //   单个 recv 永远不超时 ⇒ 单线程服务被**一个连接**卡死（slowloris）✗
 var MAX_REQ_SECONDS = 10
 
+// 连接超时（2026-11-30 拆分"收/发"两种口径）：
+//   收：5s —— 防慢速连接长期占着 worker（slowloris）；
+//   发：180s —— **慢链路 / 公网隧道**下 64KB 一块可能要好几秒，5s 会让服务端在
+//        发送中途判定超时、直接断连接。实测：20MB 安装包经隧道下载到 ~13MB 就被截断，
+//        而同一个文件在局域网一次下完 ⇒ 不是文件/HTTP 的问题，是发送超时。
+//        发盘期间不读 socket，放宽 recv 无副作用；发完恢复 5s。
+var CONN_TIMEOUT_MS = 5000
+var SEND_TIMEOUT_MS = 180000
+
 // ==================== 监听 ====================
 // 返回 {ok, sock, host, port, err}；端口传 0 由系统分配（测试用）
 export func listen(string host, int port): Dict {
@@ -137,6 +146,7 @@ func _write_response(Socket c, Dict res, bool keep, bool acceptGzip, bool headOn
         if f == null { return false }
         f.seek(offset)
         var left = length
+        c.set_timeout(SEND_TIMEOUT_MS)       // 发大文件：慢链路/隧道下不能用 5s（见常量注释）
         while left > 0 {
             var want = 65536
             if left < want { want = left }
@@ -147,6 +157,7 @@ func _write_response(Socket c, Dict res, bool keep, bool acceptGzip, bool headOn
             left = left - n
             if n < want { break }
         }
+        c.set_timeout(CONN_TIMEOUT_MS)       // 恢复：keep-alive 下还要按 5s 收下一个请求
         f.close()
         return true
     }
@@ -219,7 +230,11 @@ func _write_response(Socket c, Dict res, bool keep, bool acceptGzip, bool headOn
     if not headOnly {
         for body.to_bytes() to b { out.add(b) }
     }
-    return c.send(strings.from_bytes(out))
+    // 小响应整包一次发：慢链路下也可能超过 5s（64KB 级别），同样用发送超时
+    c.set_timeout(SEND_TIMEOUT_MS)
+    bool sentBody = c.send(strings.from_bytes(out))
+    c.set_timeout(CONN_TIMEOUT_MS)
+    return sentBody
 }
 
 // 十进制长度：非法（含非数字 / 过长）⇒ -1。**不能用 _int**（`_int("abc")` 会抛）
@@ -461,7 +476,7 @@ export func handle_conn(Socket c, Dict app, int idle_ms = 300): Dict {
     //   都只应断掉**这一个连接**，不能让 accept 循环（整个服务）跟着退出 ✗
     try {
     c.set_nonblocking(false)
-    c.set_timeout(5000)          // 5s 收包超时：防慢速连接长期占着
+    c.set_timeout(CONN_TIMEOUT_MS)          // 5s 收包超时：防慢速连接长期占着（发送期间另行放宽）
     var carry = ""
     while count < MAX_REQ_PER_CONN {
         // keep-alive 的空闲等待：不再无条件 recv（那会占满 5s），先短 select 探一下
