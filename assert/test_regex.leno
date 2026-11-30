@@ -152,6 +152,12 @@ main() {
     assert_eq(parts4.len(), 1, "零宽模式 ⇒ 不分割（不崩、不丢字）")
     assert_eq(parts4[0], "ab", "零宽模式：原串原样")
 
+    // ---- limit 是 int48：2^32 不得截断成 0（那样会"一个都不切"）----
+    //   2026-11-30 修：limit 由 int 改 int64。旧实现 `(int)2^32 == 0` ⇒ `count < -1`
+    //   恒假 ⇒ 返回整串 1 段。越大 limit 语义 = "实际上限 = 全切" ⇒ 5 段。
+    assert_eq(regexs.split("a,b,c,d,e", ",", 4294967296).len(), 5, "limit=2^32 ⇒ 全切")
+    assert_eq(regexs.split("a,b,c,d,e", ",", 2).len(), 2, "limit=2 仍只切 2 段")
+
     print("split 测试通过!")
 
     // ========== 测试 escape ==========

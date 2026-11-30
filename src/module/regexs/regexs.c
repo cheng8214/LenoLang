@@ -1410,9 +1410,19 @@ static Value regex_split(int argc, Value* args) {
     ObjString* pattern_str = (ObjString*)val_as_obj(args[1]);
     
     // 限制分割次数（可选）
-    int limit = -1;
+    // ★ 2026-11-30：limit 用 int64（原 int）。Leno int 是 int48，limit=2^32 收进 int
+    //   会截成 0 ⇒ `count < limit-1` 立即为假 ⇒ **一个都不切**（实测 split(...,",",2^32)
+    //   返回整串 1 段，而预期是"实际上限 = 全切"）。参数是 TYPE_ANY ⇒ 顺带正确处理
+    //   bigint / float，避免 val_as_int 收到非 int 时取到垃圾。
+    int64_t limit = -1;
     if (argc >= 3) {
-        limit = val_as_int(args[2]);
+        if (val_is_int(args[2])) {
+            limit = val_as_int(args[2]);
+        } else if (val_is_bigint(args[2])) {
+            limit = bigint_to_int64(val_as_bigint(args[2]));
+        } else if (val_is_num(args[2])) {
+            limit = (int64_t)val_as_num(args[2]);
+        }
     }
     
     re_pool_idx = 0;
