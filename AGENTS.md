@@ -40,6 +40,8 @@ D:\CLeno\LenoDocsSrc\
    → deployd 停/起（`X-Name: lenodocs.exe`，`X-Args: 8095 0.0.0.0 4`）
 5. 发新版：zip 放 `LenoDocsSrc\dl\`（**不进仓库**）→ 改 `_tpl\dl_data.leno`（VERSION/DATE/TITLE/NOTES/FILES.sha256）
    → 重新 build → 第 3 步推 `site`，再推一次 `dl`（`-src D:\CLeno\LenoDocsSrc\dl -dst D:\AriaServer\docs\dl`）
+6. 应用安装包（如 Aria）同样放 `dl\`；页面下载按钮用 `/dlc/<文件名>`（记一次数再 302 到 `/dl/...`），
+   次数由 exe 旁的 `downloads.log` 汇总、`/api/stats` 输出；页面上写 `<span data-dl="文件名">` 即自动填
 
 访问：局域网 `http://192.168.1.150:8095/` · 公网 `https://s4.v100.vip:19416/`
 （TLS 在隧道服务商侧终结，回源 `127.0.0.1:8095`；服务绑 `0.0.0.0`，两边都通）
