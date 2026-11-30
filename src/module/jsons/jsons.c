@@ -419,9 +419,15 @@ static int json_utf8_write(int cp, char* out) {
     return 4;
 }
 
-static Value json_parse_string_token(JsonToken* token) {
+// 返回解码后的字符串；`*ok` 置 1 表示成功。**非法转义 / 截断的 `\uXXXX` 一律失败** ——
+//   旧实现对未知转义（如 `\x`）原样保留、对截断的 `\u12` 静默吞掉，等于把非法 JSON
+//   当合法数据读进来（静默错值 ✗，与本模块"解析失败返回 null"的口径不一致）。
+static Value json_parse_string_token(JsonToken* token, int* ok) {
+    *ok = 0;
     char* decoded = malloc(token->len + 1);
+    if (!decoded) return val_null();
     int j = 0;
+    int bad = 0;
     
     for (int i = 0; i < token->len; i++) {
         if (token->start[i] == '\\' && i + 1 < token->len) {
@@ -439,36 +445,44 @@ static Value json_parse_string_token(JsonToken* token) {
                     // `\uXXXX` = 6 个字符（'\' 'u' + 4 位十六进制）
                     //   ★ 2026-10-09 修：旧实现只写 `code < 128`（ASCII）⇒ 中文等码点被**静默丢掉**
                     //     （`{"name":"\u5c4b\u9876"}` 解出空串 ✗）。现在一律按 UTF-8 编码写出 ✓
-                    if (i + 6 <= token->len) {
-                        int code = json_hex4(token->start + i + 2);
-                        if (code >= 0) {
-                            i += 5;  // 跳过这 6 个字符（for 循环还会 i++ ✓）
-                            // 代理对（surrogate pair）：高位 D800-DBFF + 紧邻的 `\uDC00-\uDFFF`
-                            //   ⇒ 合成一个码点再编码（emoji 那种；不合成会写出两个非法码点 ✗）
-                            if (code >= 0xD800 && code <= 0xDBFF &&
-                                i + 6 < token->len &&
-                                token->start[i + 1] == '\\' && token->start[i + 2] == 'u') {
-                                int lo = json_hex4(token->start + i + 3);
-                                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                                    code = 0x10000 + ((code - 0xD800) << 10) + (lo - 0xDC00);
-                                    i += 6;
-                                }
-                            }
-                            j += json_utf8_write(code, decoded + j);
+                    if (i + 6 > token->len) { bad = 1; break; }   // 截断的 \uXXXX
+                    int code = json_hex4(token->start + i + 2);
+                    if (code < 0) { bad = 1; break; }             // 非十六进制
+                    i += 5;  // 跳过这 6 个字符（for 循环还会 i++ ✓）
+                    // 代理对（surrogate pair）：高位 D800-DBFF + 紧邻的 `\uDC00-\uDFFF`
+                    //   ⇒ 合成一个码点再编码（emoji 那种；不合成会写出两个非法码点 ✗）
+                    if (code >= 0xD800 && code <= 0xDBFF &&
+                        i + 6 < token->len &&
+                        token->start[i + 1] == '\\' && token->start[i + 2] == 'u') {
+                        int lo = json_hex4(token->start + i + 3);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            code = 0x10000 + ((code - 0xD800) << 10) + (lo - 0xDC00);
+                            i += 6;
                         }
                     }
+                    // ★ 2026-11-30：**孤立代理**（`\ud800` / `\udc00`）不能写进 UTF-8 ——
+                    //   旧实现会写出 ED A0 80 这种非法序列（打印成 `���`）。按 WHATWG 的
+                    //   "UTF-8 编码时替换"口径给 U+FFFD ✓
+                    if (code >= 0xD800 && code <= 0xDFFF) code = 0xFFFD;
+                    j += json_utf8_write(code, decoded + j);
                     break;
                 }
-                default: decoded[j++] = token->start[i]; break;
+                default: bad = 1; break;                          // 不认识的转义 ⇒ 失败
             }
+            if (bad) break;
         } else {
             decoded[j++] = token->start[i];
         }
+    }
+    if (bad) {
+        free(decoded);
+        return val_null();
     }
     decoded[j] = '\0';
     
     ObjString* str = str_new(decoded, j);
     free(decoded);
+    *ok = 1;
     return val_obj((Object*)str);
 }
 
@@ -490,7 +504,12 @@ static Value json_parse_object(JsonParser* parser) {
         
         JsonToken key_token = parser->current;
         json_parser_advance(parser);
-        Value key_val = json_parse_string_token(&key_token);
+        int key_ok = 0;
+        Value key_val = json_parse_string_token(&key_token, &key_ok);
+        if (!key_ok) {
+            parser->has_error = true;
+            return val_null();
+        }
         ObjString* key = (ObjString*)val_as_obj(key_val);
         
         if (!json_parser_match(parser, JSON_TOKEN_COLON)) {
@@ -557,7 +576,10 @@ static Value json_parse_value(JsonParser* parser) {
         case JSON_TOKEN_STRING: {
             JsonToken token = parser->current;
             json_parser_advance(parser);
-            return json_parse_string_token(&token);
+            int ok = 0;
+            Value sv = json_parse_string_token(&token, &ok);
+            if (!ok) parser->has_error = true;
+            return sv;
         }
         case JSON_TOKEN_NUMBER: {
             // ★ 2026-10-10（B 组第 11 条）：整数文本用**精确的 int64** ✓（超出 int48 会自动
@@ -622,6 +644,13 @@ static Value jsons_decode_func(int argc, Value* args) {
     
     Value result = json_parse_value(&parser);
     
+    // ★ 2026-11-30：**尾随垃圾必须判失败**。旧实现只看"第一个值解析成功了没"⇒
+    //   `{"a":1}xyz`、`1 2`、NDJSON（`{...}\n{...}`）都会被静默读成第一个值 ✗
+    //   （数据截断/拼接时最难查的一类）。空白由词法层吃掉，这里要求正好到 EOF。
+    if (!parser.has_error && parser.current.type != JSON_TOKEN_EOF) {
+        parser.has_error = true;
+    }
+
     if (parser.has_error) {
         return val_null();
     }

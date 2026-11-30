@@ -149,5 +149,32 @@ main()
     //   超 int64 的整数文本（>19 位）仍退回 double ✓ —— 文档写明的边界 ✓（本轮不接大整数串入口 ✓）
     assert_eq((jsons.encode(jsons.decode("12345678901234567890")) != "null"), true)
 
+    // 测试11: **严格性**（★ 2026-11-30 修）
+    //   ① 尾随垃圾：`{"a":1}xyz` / `1 2` / NDJSON 一律 null ——
+    //      旧实现只看"第一个值解析成功没"⇒ 静默返回第一个值（数据截断/拼接时最难查 ✗）
+    //   ② 非法/截断转义：`\x` / `\u12` / `\u12zz` 一律 null ——
+    //      旧实现把 `\x` 原样保留成 `\x`、把截断的 `\u12` 静默吞掉 ✗
+    //   ③ 孤立代理：`\ud800` / `\udc00` ⇒ U+FFFD ——
+    //      旧实现直接写 ED A0 80（非法 UTF-8，打印成 `���`）✗
+    assert_eq(jsons.decode("{\"a\":1}xyz"), null)
+    assert_eq(jsons.decode("1 2"), null)
+    assert_eq(jsons.decode("{\"a\":1}\n{\"a\":2}"), null)
+    var sp = jsons.decode("1 ")
+    if sp is int => spi {
+        assert_eq(spi, 1)                       // 尾随**空白**仍然合法 ✓
+    } else {
+        assert_eq(1, 0)
+    }
+    assert_eq(jsons.decode("\"\\x\""), null)
+    assert_eq(jsons.decode("\"\\u12\""), null)
+    assert_eq(jsons.decode("\"\\u12zz\""), null)
+    var lone = jsons.decode("\"a\\ud800b\"")
+    if lone is string => ls {
+        assert_eq(ls.len(), 3, "孤立代理 ⇒ 一个 U+FFFD")
+        assert_eq(ls.byte_len(), 5, "a(1) + U+FFFD(3) + b(1)")
+    } else {
+        assert_eq(1, 0)
+    }
+
     print("test_json passed")
 }
