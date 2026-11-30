@@ -32,6 +32,12 @@ main() {
     // ④ 浮点大值：roundi 升 bigint（不再静默 0）
     assert_eq(maths.roundi(1e20) == 100000000000000000000, true, "④roundi(1e20) 精确")
 
+    // ④b 超 1e38 的**有限** double：roundi 也必须给精确 bigint（与 _int 同口径）
+    //    原来内部缓冲只按 |d| < 1e38 取 ⇒ `maths.roundi(1e300)` 静默返回 null，
+    //    而 `_int(1e300)` 是精确的 301 位整数（两者都是"取整"，不该两套口径）✗
+    assert_eq(maths.roundi(1e300) == _int(1e300), true, "④b roundi(1e300) 与 _int 一致")
+    assert_eq(maths.roundi(-1e300) == _int(-1e300), true, "④b roundi(-1e300) 与 _int 一致")
+
     // ⑤ mod：超出 int 范围必须报错（不能静默给垃圾）
     var caught = ""
     try {

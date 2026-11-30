@@ -1512,19 +1512,20 @@ int bigint_is_zero(ObjBigInt* bigint);
 //   · NaN / ±inf ⇒ val_null()（调用方按"转不了"处理）
 // ============================================================================
 
-// 浮点 → 整数 Value：int48 内给 int；更大且整数值给 bigint；NaN/inf/超 1e38 给 null
+// 浮点 → 整数 Value：int48 内给 int；更大且整数值给 bigint；NaN/inf 给 null
 static inline Value val_int_from_double(double d) {
     if (d != d) return val_null();                              // NaN
     if (d > 1.7976931348623157e308 || d < -1.7976931348623157e308) return val_null();
     if (d > -9223372036854775808.0 && d < 9223372036854775808.0) {
         return val_int_safe((int64_t)llround(d));
     }
-    if (d > -1e38 && d < 1e38) {                                // %.0f 在 40 字节内可控
-        char buf[48];
-        snprintf(buf, sizeof(buf), "%.0f", d);
-        return val_bigint_from_string(buf);
-    }
-    return val_null();
+    // ★ 2026-11-30：超 int64 的**有限** double 一律给出精确 bigint。
+    //   原来这里卡在 `|d| < 1e38`（因为用了 48 字节小缓冲）⇒ 实测 `maths.roundi(1e300)`
+    //   静默返回 null，而 `_int(1e300)` 能给出精确的 301 位整数（两者都是"取整"，不该两套口径）。
+    //   double 本身是整数，`%.0f` 就是它的精确十进制展开；缓冲按最大 ~1.8e308（309 位）取。
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%.0f", d);
+    return val_bigint_from_string(buf);
 }
 
 // 任意数值 Value → 整数 Value（bigint 原样、int 原样、float 见上）

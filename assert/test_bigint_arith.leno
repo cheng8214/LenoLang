@@ -152,5 +152,17 @@ main() {
     }
     assert_eq(div_bad, 0)
 
+    // ==================== INT64_MIN / -1 与 % -1（2026-11-30 修的 SIGFPE 崩溃）====================
+    // 背景：-2^63 在语言里是 bigint（超出 int48）。bigint_div / bigint_mod 的 int64 快路径
+    //   直接做 `a_val / b_val` / `a_val % b_val`；当 a_val = INT64_MIN、b_val = -1 时
+    //   在 C 里是 UB —— x86 上触发 SIGFPE，#**进程直接崩、连 try/catch 都拦不住** ✗。
+    //   修复：除法改走按 limb 的长除法（数学结果 = 2^63，正确产出 bigint）；取模余数为 0。
+    // 用变量（而非字面量）参与运算，避免被常量折叠绕过运行期路径 ✓。
+    var imin = -9223372036854775808
+    var nm1 = -1
+    assert_eq(_str(imin / nm1), "9223372036854775808")
+    assert_eq(imin % nm1, 0)
+    assert_eq(nm1 * (imin / nm1) + imin % nm1, imin)   // 恒等式 (a/b)*b + a%b == a
+
     print("OK")
 }

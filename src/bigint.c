@@ -841,6 +841,13 @@ Value bigint_mod(ObjBigInt* a, ObjBigInt* b) {
     if (can_use_int64) {
         int64_t a_val = bigint_to_int64(a);
         int64_t b_val = bigint_to_int64(b);
+
+        // ★ INT64_MIN % -1：C 里是 UB（x86 上 % 直接触发 SIGFPE，不受 try/catch 约束）。
+        //   数学余数为 0，提前返回，避免把进程打崩。
+        if (a_val == INT64_MIN && b_val == -1) {
+            return val_int(0);
+        }
+
         int64_t result = a_val % b_val;
 
         // 调整余数符号（Python/JavaScript 风格：结果与除数同号）
@@ -1014,6 +1021,11 @@ Value bigint_div(ObjBigInt* a, ObjBigInt* b) {
     if (can_use_int64) {
         int64_t a_val = bigint_to_int64(a);
         int64_t b_val = bigint_to_int64(b);
+        // ★ INT64_MIN / -1：C 里是 UB（x86 上 / 直接触发 SIGFPE，不受 try/catch 约束）；
+        //   数学结果 = 2^63 超出 int64 ⇒ 交给按 limb 计算的长除法，正确产出 bigint。
+        if (a_val == INT64_MIN && b_val == -1) {
+            return bigint_div_internal(a, b);
+        }
         int64_t result = a_val / b_val;
         return val_int_safe(result);
     }
