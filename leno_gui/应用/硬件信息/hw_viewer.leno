@@ -479,7 +479,7 @@ func rowsDisk(): Array {
         }
         rows.add(["磁盘健康", line])
     } else {
-        rows.add(["磁盘健康", "未读取（NVMe 本机通道不支持）"])
+        rows.add(["磁盘健康", "未读取（该盘的 SMART 通道不支持：SATA 盘需要 ATA SMART，NVMe 需要系统允许协议查询）"])
     }
     Dict s = hw.snapshot()
     rows.add(["磁盘温度", f1(s["disk"] as float) + " ℃"])

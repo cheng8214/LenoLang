@@ -209,6 +209,41 @@ python gen_lhm_boards.py D:\CLeno\LenoTemp\lhm
 Nuvoton 的 I/O space 解锁（`SioNuvotonUnlock`，LDN 0x0B 的 0x28 bit4）也照 LHM / Linux
 `nct6775` 做了，只对 NCT6791D…6701D 这一批型号生效。
 
+### 磁盘 SMART（★ 2026-11-30 修好 NVMe 与 SATA）
+
+本机实测（aigo NVMe 128G + ST3250318AS 250G）：
+
+```
+health[0] = {ok:true, health:37,  hours:21315, writtenGb:86512.9}   41 ℃   NVMe
+health[1] = {ok:true, health:96,  hours:35601, writtenGb:132.3}     31 ℃   SATA HDD
+```
+
+**SATA（ATA SMART）三个前提**，缺一个就读不到：
+
+1. 句柄要 **GENERIC_READ | GENERIC_WRITE**（只读句柄发 `SMART_RCV_DRIVE_DATA` 会被拒）；
+2. 先发 **SMART ENABLE OPERATIONS（0xD8）**，再发 **READ DATA（0xD0）**（很多盘默认没使能）；
+3. 属性表每条 12 字节：`id / flag(2) / 当前值 normalized / 最差值 / raw(6)` ——
+   **normalized 在 e[3]，不是 e[2]**（e[1..2] 是 flag）。本机实测踩过这个。
+
+健康度口径：关键属性（5/187/197/198/199）的最小 normalized 值，有 231/233 就用它
+（100 = 未劣化）；累计写入取属性 241（Total LBAs Written，单位 512 字节）。
+
+
+
+NVMe 健康度/通电小时/累计写入走 `IOCTL_STORAGE_QUERY_PROPERTY` 的协议专有查询，
+本机（Win10 21H2 + aigo NVMe）实测踩了三个坑，写在这里免得重踩：
+
+| 坑 | 现象 | 正确做法 |
+|---|---|---|
+| 输入里 `STORAGE_PROTOCOL_SPECIFIC_DATA` 的位置 | `ERROR_INVALID_PARAMETER`(87) | 放在 `FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters)` = **8**，不是结构体末尾(12) |
+| `PropertyId` | 同上 87 | 对 `\\.\PhysicalDriveN` 用 **StorageDeviceProtocolSpecificProperty**（Adapter 那个要适配器句柄） |
+| 返回描述符的 `Version` | 以为必须是 1，直接判失败 | 本机返回的是 **48**（描述符头长度）；改成校验"偏移+长度自洽" |
+
+字段偏移（NVMe SMART/Health Log, page 0x02）：温度 `log[1..2]`（开尔文）、
+剩余余量 `log[3]`、**已用百分比 `log[5]`**、累计写入 `log[0x30..0x3F]`、通电小时
+`log[0x80..0x83]`。原来错写成 0x15 / 0x90 / 0x78，读出来是别的字段。
+本机实测：41 ℃ / 已用 63% ⇒ 健康度 37% / 通电 21315 h / 写入 86.5 TB（三项互相自洽）。
+
 ### SIO 读不到时怎么排查（★ 2026-11-30 补）
 
 `主板温度 / 机箱风扇` 全不可用时，按 `sioDrvDiag()` 的 `stage` 走：
