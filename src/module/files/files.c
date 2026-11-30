@@ -359,7 +359,14 @@ static Value file_method_tell(int argCount, Value* args) {
         return val_null();
     }
 
-    long pos = ftell(file->fp);
+#ifdef _WIN32
+    // ★ 2026-11-30：Windows 的 `ftell` 是 **32 位** `long` —— 位置 >2GB 时直接返回 -1
+    //   （实测：`seek(3e9)` 返回 0 成功、紧接着 `tell()` 却是 -1、`len()` 变 0，
+    //   因为 `len` 里同样用 `ftell` 取当前值/文件尾）。必须走 `_ftelli64`。
+    long long pos = _ftelli64(file->fp);
+#else
+    long long pos = (long long)ftell(file->fp);
+#endif
     // ⚠ `long` 在 LP64（Linux/macOS）是 64 位 ⇒ `val_int((int)pos)` 会截断（2026-10-12 修）。
     //   ★ 2026-11-30：并非"文件偏移到不了 int48" —— xfs/btrfs 单文件可达 8EiB，
     //     稀疏文件的偏移/大小可以 >2^47（128TiB）⇒ 必须走 val_int_safe 升 bigint，
@@ -381,10 +388,20 @@ static Value file_method_len(int argCount, Value* args) {
         return val_null();
     }
 
-    long current = ftell(file->fp);
+#ifdef _WIN32
+    // ★ 2026-11-30：同 tell —— `ftell` 在 Windows 是 32 位 long，>2GB 时返回 -1；
+    //   这里既用它取"当前位置"（用于回填），也用它取"文件尾"（len 的返回值），
+    //   两处都必须换成 `_ftelli64` / `_fseeki64`，否则 3GB 稀疏文件 len() 报 0。
+    long long current = _ftelli64(file->fp);
+    _fseeki64(file->fp, 0, SEEK_END);
+    long long size = _ftelli64(file->fp);
+    _fseeki64(file->fp, current, SEEK_SET);
+#else
+    long long current = (long long)ftell(file->fp);
     fseek(file->fp, 0, SEEK_END);
-    long size = ftell(file->fp);
-    fseek(file->fp, current, SEEK_SET);
+    long long size = (long long)ftell(file->fp);
+    fseek(file->fp, (long)current, SEEK_SET);
+#endif
 
     // 同上：`long` 在 LP64 是 64 位 ⇒ 走 val_int_safe（>2^47 的文件在 xfs/btrfs 可达）
     return val_int_safe((int64_t)size);
