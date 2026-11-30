@@ -209,6 +209,23 @@ main()
     wok.close()
     assert_eq(files.read(wokPath), "hello", "写进去的内容能读回来")
 
+    // ---- seek 不能 32 位截断（2026-11-30 修）----
+    //   旧 `int pos = (int)value_to_double(args[1])` ⇒ seek(3e9) 变成负数（fseek 失败返回 -1，
+    //   写回位置 0）、seek(2^32) 变成 0（静默不动）—— 大文件/稀疏文件定位全错。
+    var bigPath = dirs.join(_tmpdir(), "leno_seek_big_contract.bin")
+    var bf = files.open(bigPath, "wb+")
+    assert_eq(bf.seek(3000000000), 0, "seek 到 3GB（>int32）必须成功")
+    assert_eq(bf.tell(), 3000000000, "tell 报 3GB")
+    bf.write("X")
+    assert_eq(bf.tell(), 3000000001, "写 1 字节后位置 3GB+1")
+    bf.close()
+    var bg = files.open(bigPath, "rb")
+    assert_eq(bg.len(), 3000000001, "文件长度 3GB+1（稀疏）")
+    assert_eq(bg.seek(3000000000), 0, "重新打开后仍可定位到 3GB")
+    assert_eq(bg.read(1), "X", "3GB 处读到的就是写的那个字节")
+    bg.close()
+    files.delete(bigPath)
+
     // 清理
     dirs.delete(work)
 

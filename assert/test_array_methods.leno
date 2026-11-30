@@ -35,6 +35,24 @@ main()
     ins4.insert(999, 7)
     assert_eq(_str(ins4), "[1, 2, 3, 7]", "正向越界夹到末尾")
 
+    // ---- int48 > INT32_MAX 的索引不能因 (int) 截断而插错位置（2026-11-30 修）----
+    //   旧实现 `(int)val_as_num(...)` 对 2^32 是 UB（实测 INT_MIN）⇒ 被当负数插到头部 ✗
+    var hug = [1, 2, 3]
+    hug.insert(4294967296, 9)
+    assert_eq(_str(hug), "[1, 2, 3, 9]", "超大索引按夹取插到末尾")
+    bool rmThrew = false
+    try {
+        var t = [1, 2, 3]
+        t.remove(4294967297)     // 越界；截断成 1 会误删第二个元素（静默删错）
+    } catch e {
+        rmThrew = true
+    }
+    assert_eq(rmThrew, true, "超大索引 remove 必须报越界，不能截断成别的下标")
+
+    // ---- join 对 bigint：与 _str 一致（旧实现落到 [object]），长 bigint 也不溢出 ----
+    Array[int] bigv = [9223372036854775807, 1]
+    assert_eq(bigv.join(","), "9223372036854775807,1", "join 展开 bigint")
+
     // 测试 remove
     var removed = arr.remove(0)
     assert_eq(removed, 0)

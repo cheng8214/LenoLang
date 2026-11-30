@@ -195,6 +195,21 @@ main() {
         fail(10)
     }
 
+    // ---- 11) int48 下标 > INT32_MAX：必须按真实下标报越界，不能 (int) 回绕到 0/2（2026-11-30 修）----
+    //   旧实现 `int i2 = (int)value_to_double(idx)`（以及特化版的 `(int)val_as_int`）对 2^32
+    //   是 UB/截断 ⇒ `a[4294967296]` 静默读到 a[0]、`a[4294967296]=9` 静默改 a[0]。
+    var big = [1, 2, 3]
+    var hugeRead = 0
+    try { var _v = big[4294967296] } catch e { hugeRead = 1; if not e.msg.has("4294967296") { print("大下标报错文本=" + e.msg); fail(11) } }
+    if hugeRead != 1 { print("大下标读未越界"); fail(11) }
+    var hugeWrite = 0
+    try { big[4294967296] = 9 } catch e2 { hugeWrite = 1 }
+    if hugeWrite != 1 { print("大下标写未越界"); fail(11) }
+    if big[0] != 1 or big[1] != 2 or big[2] != 3 { print("大下标写破坏了数组"); fail(11) }
+    var hugeRead808 = 0
+    try { var _v2 = big[4294967298] } catch { hugeRead808 = 1 }
+    if hugeRead808 != 1 { print("大下标+2 读未越界"); fail(11) }
+
     if bad > 0 {
         print("test_array_bounds FAILED: " + bad + " 处")
         _exit(1)

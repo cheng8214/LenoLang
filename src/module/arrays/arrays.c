@@ -1,6 +1,7 @@
 #include "include/native.h"
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 
 // ==================== 辅助函数 ====================
 
@@ -118,12 +119,16 @@ static Value arr_insert(int argc, Value* args) {
     (void)argc;
     ARR_REJECT_READONLY();
     ObjArray* arr = (ObjArray*)val_as_obj(args[0]);
-    int index = val_is_bigint(args[1]) ?
-                (int)bigint_to_int64(val_as_bigint(args[1])) :
-                (int)val_as_num(args[1]);
-    if (index < 0) index = arr->count + index + 1;
-    if (index < 0) index = 0;
-    if (index > arr->count) index = arr->count;
+    // ⚠ 不能先 `(int)val_as_num(...)`：int48 的值 > INT32_MAX 时 `(int)` 是 UB（实测
+    //   变成 INT_MIN）⇒ `insert(4294967296, x)` 被当成"负数"插到**头部**（应插末尾）。
+    //   先按 int64 取，算好再收窄（2026-11-30 修）。
+    int64_t idx = val_is_bigint(args[1]) ?
+                  bigint_to_int64(val_as_bigint(args[1])) :
+                  (int64_t)val_as_num(args[1]);
+    if (idx < 0) idx = (int64_t)arr->count + idx + 1;
+    if (idx < 0) idx = 0;
+    if (idx > arr->count) idx = arr->count;
+    int index = (int)idx;
     if (arr->count >= arr->capacity) {
         if (!arr_grow(arr)) {
             return val_null();
@@ -142,14 +147,16 @@ static Value arr_remove(int argc, Value* args) {
     (void)argc;
     ARR_REJECT_READONLY();
     ObjArray* arr = (ObjArray*)val_as_obj(args[0]);
-    int index = val_is_bigint(args[1]) ?
-                (int)bigint_to_int64(val_as_bigint(args[1])) :
-                (int)val_as_num(args[1]);
-    if (index < 0) index = arr->count + index;
-    if (index < 0 || index >= arr->count) {
+    // 同 arr_insert：先按 int64 取索引，避免 int48 > INT32_MAX 时 `(int)` 的 UB（2026-11-30 修）
+    int64_t idx = val_is_bigint(args[1]) ?
+                  bigint_to_int64(val_as_bigint(args[1])) :
+                  (int64_t)val_as_num(args[1]);
+    if (idx < 0) idx = (int64_t)arr->count + idx;
+    if (idx < 0 || idx >= arr->count) {
         native_throw_error("remove() 索引越界");
         return val_null();
     }
+    int index = (int)idx;
     Value removed = arr->elements[index];
     // 使用 memmove 优化内存移动（处理重叠区域）
     if (index < arr->count - 1) {
@@ -471,6 +478,41 @@ static Value arr_sort(int argc, Value* args) {
     return args[0];
 }
 
+// 把单个元素按 join 的口径转成字符串（返回 malloc 串，*out_len 写长度）。
+//   非字符串的格式与原实现一致（int/float/bool/null，未知对象 "[object]"），
+//   但 bigint 走十进制展开 —— 原来落到 "[object]"，与 _str / 字符串拼接不一致（2026-11-30 修）。
+static char* arr_join_part(Value v, int* out_len) {
+    if (val_is_obj(v) && val_as_obj(v)->type == OBJ_STRING) {
+        ObjString* s = (ObjString*)val_as_obj(v);
+        char* r = (char*)malloc((size_t)s->len + 1);
+        if (r) { memcpy(r, s->chars, (size_t)s->len); r[s->len] = '\0'; }
+        *out_len = s->len;
+        return r;
+    }
+    char tmp[64];
+    int n = 0;
+    if (val_is_int(v)) {
+        n = snprintf(tmp, sizeof(tmp), "%lld", (long long)val_as_int(v));
+    } else if (val_is_bigint(v)) {
+        char* bs = bigint_to_string(val_as_bigint(v));
+        *out_len = bs ? (int)strlen(bs) : 0;
+        return bs;
+    } else if (val_is_float(v)) {
+        val_format_float(val_as_num(v), tmp, sizeof(tmp));
+        n = (int)strlen(tmp);
+    } else if (val_is_bool(v)) {
+        n = snprintf(tmp, sizeof(tmp), "%s", val_as_bool(v) ? "true" : "false");
+    } else if (val_is_null(v)) {
+        n = snprintf(tmp, sizeof(tmp), "null");
+    } else {
+        n = snprintf(tmp, sizeof(tmp), "[object]");
+    }
+    char* r = (char*)malloc((size_t)n + 1);
+    if (r) { memcpy(r, tmp, (size_t)n); r[n] = '\0'; }
+    *out_len = n;
+    return r;
+}
+
 static Value arr_join(int argc, Value* args) {
     (void)argc;
     ObjArray* arr = (ObjArray*)val_as_obj(args[0]);
@@ -482,59 +524,59 @@ static Value arr_join(int argc, Value* args) {
         sep = sep_str->chars;
         sep_len = sep_str->len;
     }
-    
-    // 计算总长度
-    int total_len = 0;
-    for (int i = 0; i < arr->count; i++) {
-        Value v = arr->elements[i];
-        if (val_is_obj(v) && val_as_obj(v)->type == OBJ_STRING) {
-            total_len += ((ObjString*)val_as_obj(v))->len;
-        } else {
-            total_len += 32;
-        }
-        if (i < arr->count - 1) {
-            total_len += sep_len;
+
+    // ★ 2026-11-30 修：原实现"每项按 32 字节估长、再用 64 字节栈缓冲格式化"，
+    //   · bigint 落到 "[object]"（bigint 是 OBJ，走了未知分支）；
+    //   · 2^200 这类 60+ 位的 bigint 会超出 32 字节预算 ⇒ **堆缓冲区溢出**。
+    //   改为逐项生成（长度按实际值累加），再一次性拼接。
+    int n = arr->count;
+    char** parts = (char**)malloc(sizeof(char*) * (size_t)(n > 0 ? n : 1));
+    int* lens = (int*)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    if (!parts || !lens) {
+        free(parts); free(lens);
+        native_throw_error("内存分配失败");
+        return val_null();
+    }
+
+    long long total = 0;
+    for (int i = 0; i < n; i++) {
+        int len = 0;
+        parts[i] = arr_join_part(arr->elements[i], &len);
+        lens[i] = parts[i] ? len : 0;
+        total += lens[i];
+        if (i < n - 1) total += sep_len;
+        if (total > INT_MAX) {
+            for (int j = 0; j <= i; j++) free(parts[j]);
+            free(parts); free(lens);
+            native_throw_error("结果字符串太长");
+            return val_null();
         }
     }
-    
-    // 分配内存并拼接
-    char* result = (char*)malloc(total_len + 1);
-    if (!result) return val_null();
-    
-    result[0] = '\0';
+
+    char* result = (char*)malloc((size_t)total + 1);
+    if (!result) {
+        for (int j = 0; j < n; j++) free(parts[j]);
+        free(parts); free(lens);
+        native_throw_error("内存分配失败");
+        return val_null();
+    }
+
     int pos = 0;
-    for (int i = 0; i < arr->count; i++) {
-        Value v = arr->elements[i];
-        if (val_is_obj(v) && val_as_obj(v)->type == OBJ_STRING) {
-            ObjString* s = (ObjString*)val_as_obj(v);
-            memcpy(result + pos, s->chars, s->len);
-            pos += s->len;
-        } else {
-            // 转换为字符串
-            char buf[64];
-            int len = 0;
-            if (val_is_int(v)) {
-                len = snprintf(buf, sizeof(buf), "%lld", (long long)val_as_num(v));
-            } else if (val_is_float(v)) {
-                val_format_float(val_as_num(v), buf, sizeof(buf));
-                len = (int)strlen(buf);
-            } else if (val_is_bool(v)) {
-                len = snprintf(buf, sizeof(buf), "%s", val_as_bool(v) ? "true" : "false");
-            } else if (val_is_null(v)) {
-                len = snprintf(buf, sizeof(buf), "null");
-            } else {
-                len = snprintf(buf, sizeof(buf), "[object]");
-            }
-            memcpy(result + pos, buf, len);
-            pos += len;
+    for (int i = 0; i < n; i++) {
+        if (lens[i] > 0) {
+            memcpy(result + pos, parts[i], (size_t)lens[i]);
+            pos += lens[i];
         }
-        if (i < arr->count - 1 && sep_len > 0) {
-            memcpy(result + pos, sep, sep_len);
+        free(parts[i]);
+        if (i < n - 1 && sep_len > 0) {
+            memcpy(result + pos, sep, (size_t)sep_len);
             pos += sep_len;
         }
     }
     result[pos] = '\0';
-    
+    free(parts);
+    free(lens);
+
     ObjString* result_str = str_copy(result, pos);
     free(result);
     return val_obj((Object*)result_str);

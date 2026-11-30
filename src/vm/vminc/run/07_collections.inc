@@ -206,7 +206,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                int i2 = (int)value_to_double(idx);
+                int64_t i2 = vm_index_i64(idx);
                 if (unlikely((uint64_t)i2 >= (uint64_t)arr->count)) {
                     char msg[128];
                     vm_format_index_oob(msg, sizeof(msg), "数组索引", i2, arr->count, (Object*)arr);
@@ -248,7 +248,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                int i2 = (int)value_to_double(idx);
+                int64_t i2 = vm_index_i64(idx);
                 int s_chars = str_char_len_of(s);   // 大块串的 char_len 可能是惰性未算 ✓
                 if (unlikely(i2 < 0 || i2 >= s_chars)) {
                     char msg[192];
@@ -257,7 +257,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                int off = utf8_char_offset(s->chars, s->len, i2);
+                int off = utf8_char_offset(s->chars, s->len, (int)i2);
                 int cb = utf8_char_byte_len(s->chars, s->len, off);
                 R(a) = val_obj((Object*)str_new(&s->chars[off], cb));
                 DISPATCH();
@@ -455,15 +455,15 @@
                     DISPATCH();
                 }
                 ObjCStructArray* ca = (ObjCStructArray*)val_as_obj(obj);
-                int ci = (int)value_to_double(idx);
+                int64_t ci = vm_index_i64(idx);
                 if (unlikely(ci < 0 || ci >= ca->count)) {
                     char msg[128];
-                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d", ci, ca->count);
+                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d", (long long)ci, ca->count);
                     if (!throw_runtime_error(msg, line)) return -1;
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                ObjCStruct* elem = cstruct_array_get(ca, ci);
+                ObjCStruct* elem = cstruct_array_get(ca, (int)ci);
                 if (unlikely(!elem)) {
                     if (!throw_runtime_error("cstruct 数组元素获取失败", line)) return -1;
                     frame = &vm.frames[vm.frame_cnt - 1];
@@ -480,10 +480,10 @@
                     DISPATCH();
                 }
                 ObjCStructArrayView* view = (ObjCStructArrayView*)val_as_obj(obj);
-                int ci = (int)value_to_double(idx);
+                int64_t ci = vm_index_i64(idx);
                 if (unlikely(ci < 0 || ci >= view->array_dim)) {
                     char msg[128];
-                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d", ci, view->array_dim);
+                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d", (long long)ci, view->array_dim);
                     if (!throw_runtime_error(msg, line)) return -1;
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
@@ -589,7 +589,7 @@
         int a = READ_A(), b = READ_B(), c = READ_C();
         ARRAY_SPECIALIZED_NULL_GUARD(b);
         ObjArray* arr = (ObjArray*)val_as_obj(R(b));
-        int i2 = (int)val_as_int(R(c));
+        int64_t i2 = val_as_int(R(c));
         if (likely((uint64_t)i2 < (uint64_t)arr->count)) {
             R(a) = arr->elements[i2];
             DISPATCH();
@@ -608,7 +608,7 @@
         int a = READ_A(), b = READ_B(), c = READ_C();
         ARRAY_SPECIALIZED_NULL_GUARD(b);
         ObjArray* arr = (ObjArray*)val_as_obj(R(b));
-        int i2 = (int)val_as_int(R(c));
+        int64_t i2 = val_as_int(R(c));
         if (likely((uint64_t)i2 < (uint64_t)arr->count)) {
             R(a) = arr->elements[i2];
             DISPATCH();
@@ -752,7 +752,7 @@
             }
             if (ot == OBJ_ARRAY) {
                 ObjArray* arr = (ObjArray*)val_as_obj(obj);
-                int i2 = val_is_num(idx) ? (int)value_to_double(idx) : -1;
+                int64_t i2 = val_is_num(idx) ? vm_index_i64(idx) : -1;
                 if (unlikely(i2 < 0 || i2 >= arr->count)) {
                     char msg[128];
                     vm_format_index_oob(msg, sizeof(msg), "数组索引", i2, arr->count, (Object*)arr);
@@ -903,10 +903,10 @@
             // cstruct 数组字段视图：按整数索引写元素（`v.arr[0] = 1`）
             if (ot == OBJ_CSTRUCT_ARRAY_VIEW) {
                 ObjCStructArrayView* view = (ObjCStructArrayView*)val_as_obj(obj);
-                int ci = val_is_num(idx) ? (int)value_to_double(idx) : -1;
+                int64_t ci = val_is_num(idx) ? vm_index_i64(idx) : -1;
                 if (unlikely(ci < 0 || ci >= view->array_dim)) {
                     char msg[128];
-                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d", ci, view->array_dim);
+                    snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d", (long long)ci, view->array_dim);
                     if (!throw_runtime_error(msg, line)) return -1;
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
@@ -1018,7 +1018,7 @@
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
         }
-        int i2 = (int)val_as_int(R(c));
+        int64_t i2 = val_as_int(R(c));
         if (unlikely((uint64_t)i2 >= (uint64_t)arr->count)) {
             int line = GET_CURRENT_LINE();
             char msg[192];

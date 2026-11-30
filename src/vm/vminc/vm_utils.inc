@@ -291,16 +291,27 @@ static inline int check_is_number(Value v, const char* context, int line) {
 //   只在**确实跨线程**时追加（同线程越界文案与原来逐字一致，不刷噪音 ✓）。
 //   ⚠ 调用方的缓冲至少要 128 字节；超长由 snprintf 截断（不会越界 ✓）。
 static void vm_format_index_oob(char* buf, size_t cap, const char* what,
-                                int idx, int len, const Object* obj) {
+                                int64_t idx, int len, const Object* obj) {
     extern THREAD_LOCAL VM* current_exec_vm;
     if (obj && current_exec_vm && obj->owner_thread != current_exec_vm->thread_serial) {
         snprintf(buf, cap,
-                 "%s越界: 索引 %d, 长度 %d（该对象属于线程 #%u 的堆，当前线程 #%u —— 疑似跨线程）",
-                 what, idx, len,
+                 "%s越界: 索引 %lld, 长度 %d（该对象属于线程 #%u 的堆，当前线程 #%u —— 疑似跨线程）",
+                 what, (long long)idx, len,
                  (unsigned)obj->owner_thread, (unsigned)current_exec_vm->thread_serial);
     } else {
-        snprintf(buf, cap, "%s越界: 索引 %d, 长度 %d", what, idx, len);
+        snprintf(buf, cap, "%s越界: 索引 %lld, 长度 %d", what, (long long)idx, len);
     }
+}
+
+// 下标值 → int64（数组/字符串索引专用）。
+//   ⚠ 不能 `(int)value_to_double(idx)`：int48 的下标 > INT32_MAX 时 `(int)` 是 UB
+//   （实测变 INT_MIN），而随后按 `(uint64_t)` 比较又会**回绕到小区间**
+//   ⇒ `a[4294967296]` / `a[4294967296] = v` 静默访问下标 0（2026-11-30 修）。
+//   这里按 int64 取（bigint 饱和），所有越界检查统一用 int64 + uint64 无符号比较。
+static inline int64_t vm_index_i64(Value idx) {
+    if (val_is_int(idx)) return val_as_int(idx);
+    if (val_is_bigint(idx)) return bigint_to_int64(val_as_bigint(idx));
+    return (int64_t)value_to_double(idx);
 }
 
 // ============================================================================

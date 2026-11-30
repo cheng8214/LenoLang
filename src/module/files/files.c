@@ -97,11 +97,20 @@ static Value file_method_read(int argCount, Value* args) {
             native_throw_error("读取字节数必须是数字");
             return val_null();
         }
-        int n = (int)value_to_double(args[1]);
-        if (n <= 0) {
+        // ⚠ 不能 `(int)value_to_double(...)`：2^32+k 会被截成 k（静默少读），
+        //   或截成负数后误报"必须大于0"（2026-11-30 修）。
+        int64_t n64 = val_is_bigint(args[1])
+            ? bigint_to_int64(val_as_bigint(args[1]))
+            : (int64_t)val_as_num(args[1]);
+        if (n64 <= 0) {
             native_throw_error("读取字节数必须大于0");
             return val_null();
         }
+        if (n64 > 2147483647LL) {
+            native_throw_error("读取字节数过大（单次上限 2^31-1）");
+            return val_null();
+        }
+        int n = (int)n64;
 
         char* buffer = (char*)malloc(n + 1);
         if (!buffer) {
@@ -307,7 +316,13 @@ static Value file_method_seek(int argCount, Value* args) {
         native_throw_error("seek 位置必须是数字");
         return val_null();
     }
-    int pos = (int)value_to_double(args[1]);
+    // ⚠ 不能 `(int)value_to_double(...)`：那是 **32 位**截断 ⇒
+    //   `f.seek(3000000000)` 变成 -1294967296（fseek 失败返回 -1，写回位置 0），
+    //   `f.seek(4294967296)` 变成 0（静默不动）—— 大文件/稀疏文件定位全错（2026-11-30 修）。
+    //   同时 tell() 对 >2^47 会返回 bigint，所以这里要按 bigint 取 int64。
+    int64_t pos = val_is_bigint(args[1])
+        ? bigint_to_int64(val_as_bigint(args[1]))
+        : (int64_t)val_as_num(args[1]);
     int whence = SEEK_SET;  // 默认从头开始
 
     if (argCount >= 3 && is_string_value(args[2])) {
@@ -321,7 +336,12 @@ static Value file_method_seek(int argCount, Value* args) {
         }
     }
 
-    int result = fseek(file->fp, pos, whence);
+    int result = 0;
+#ifdef _WIN32
+    result = _fseeki64(file->fp, (__int64)pos, whence);
+#else
+    result = fseek(file->fp, (long)pos, whence);   // LP64 下 long 是 64 位
+#endif
     return val_int(result);
 }
 
