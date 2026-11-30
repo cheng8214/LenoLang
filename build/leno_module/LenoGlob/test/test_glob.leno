@@ -47,7 +47,14 @@ main() {
     if not glob.match("[0-9].log", "7.log") { fail("① 范围字符类") }
     if glob.match("[0-9].log", "a.log") { fail("① 范围字符类不该匹配字母") }
     if not glob.match("a\\b.txt", "a/b.txt") { fail("① 反斜杠应归一化成 /") }
-    print("① 匹配规则 12 条 ok")
+    // 字符类不跨目录（与 shell 对齐）：修前 `[!a]` / `[.-0]` 能匹配 '/' ✗
+    if glob.match("[!a]", "/") { fail("① 字符类不该跨目录") }
+    if glob.match("[.-0]", "/") { fail("① 字符类范围不该跨目录") }
+    if glob.match("[a-c]", "/") { fail("① 字符类不该匹配 /") }
+    // 类首的 ']' 是字面量（`[]]` 匹配 ']'）：修前返回 false ✗
+    if not glob.match("[]]", "]") { fail("① 类首 ] 应作字面量") }
+    if not glob.match("[]a]", "]") or not glob.match("[]a]", "a") { fail("① []a] 应匹配 ] 与 a") }
+    print("① 匹配规则 16 条 ok")
 
     // ---------- ② 真实目录 ----------
     string base = dirs.join(_tmpdir(), "lenoglob_test")

@@ -64,13 +64,16 @@ func _m(Array[int] p, Array[int] s, int pi, int si): bool {
     }
     if c == 91 {                                   // '['
         if si >= s.len() { return false }
+        if s[si] == 47 { return false }            // ★ 2026-11-30：字符类**不跨目录**（与 shell 对齐）
         var j = pi + 1
         var neg = false
         if j < p.len() and (p[j] == 33 or p[j] == 94) { neg = true; j = j + 1 }
         var matched = false
         var closed = false
+        var first = true                            // ★ 2026-11-30：类首的 ']' 是**字面量**（`[]]` 匹配 ']'）
         while j < p.len() {
-            if p[j] == 93 { closed = true; break }         // ']'
+            if p[j] == 93 and not first { closed = true; break }         // ']'
+            first = false
             if j + 2 < p.len() and p[j + 1] == 45 and p[j + 2] != 93 {   // a-z
                 if s[si] >= p[j] and s[si] <= p[j + 2] { matched = true }
                 j = j + 3
