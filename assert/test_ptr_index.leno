@@ -66,5 +66,27 @@ main() {
     }
     assert_eq(caught, true, "释放后使用必须抛异常")
 
+    // ⑦ 往整型槽写 **bigint**（超出 int48 的值）：不能取指针低位、也不能饱和（2026-11-30 修）
+    //   · 原 write_at 的 u64 分支对 bigint 用 `bigint_to_int64` ⇒ 对 [2^63,2^64) **饱和**成
+    //     INT64_MAX：`u[0]=18446744073709551615` 读回 9223372036854775807 ✗
+    //   · u8/i8/u16/i16/i32/u32 分支直接 `val_as_int(bigint)` ⇒ 取的是**对象指针低 48 位**
+    //     ⇒ 写进去是指针垃圾：`Ptr[i32] si; si[0]=140737488355328` 读回 -1652607792 ✗
+    Ptr[u64] up = ffi.malloc(16)          // 2 个 u64
+    up[0] = 18446744073709551615          // UINT64_MAX
+    up[1] = 9223372036854775808           // 2^63
+    assert_eq(up[0] == 18446744073709551615, true, "⑦u64 写 UINT64_MAX 不饱和")
+    assert_eq(up[1] == 9223372036854775808, true, "⑦u64 写 2^63 保留无符号")
+    ffi.free(up)
+
+    Ptr[i32] sip = ffi.malloc(8)          // 2 个 i32
+    sip[0] = 140737488355328              // 2^47 bigint，低 32 位 = 0
+    assert_eq(sip[0], 0, "⑦i32 写 bigint 按位模式截断（不是指针垃圾）")
+    ffi.free(sip)
+
+    Ptr[u32] uzp = ffi.malloc(8)          // 2 个 u32
+    uzp[0] = 0 - 140737488355329          // 负 bigint ⇒ 两补低 32 位 = 0xFFFFFFFF
+    assert_eq(uzp[0], 4294967295, "⑦u32 写负 bigint 得两补 0xFFFFFFFF")
+    ffi.free(uzp)
+
     print("PASS test_ptr_index")
 }

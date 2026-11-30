@@ -1849,6 +1849,39 @@ static Value ffi_read_at_func(int argc, Value* args) {
     }
 }
 
+/* Value → uint64 的**原始位模式**（写入 u64 槽用；int / bigint 都吃）
+ *   ⚠ 不能走 `bigint_to_int64`：它对 [2^63, 2^64) 的值会**饱和**成 INT64_MAX
+ *      （实测 `p[0] = 18446744073709551615`（UINT64_MAX）写进去读回 9223372036854775807）。
+ *      u64 要的是**无符号位模式** ⇒ 直接抽 limb（与 ffi.write_uint64 同口径，单一实现）。 */
+static uint64_t ffi_value_to_uint64_bits(Value v) {
+    if (val_is_int(v)) return (uint64_t)(int64_t)val_as_int(v);
+    ObjBigInt* bi = val_as_bigint(v);
+    uint64_t value;
+    if (bi->limb_count == 0) {
+        value = 0;
+    } else if (bi->limb_count == 1) {
+        value = (uint64_t)bi->limbs[0];
+        if (bi->is_negative) value = (uint64_t)(-(int64_t)value);
+    } else if (bi->limb_count == 2) {
+        value = ((uint64_t)bi->limbs[1] << 32) | (uint64_t)bi->limbs[0];
+        if (bi->is_negative) value = (uint64_t)(-(int64_t)value);
+    } else {
+        value = UINT64_MAX;   // 超出 64 位 ⇒ 按无符号饱和（截断到 64 位全 1）
+    }
+    return value;
+}
+
+/* 写入**整型槽**时的位模式（int / bigint / 浮点都吃）
+ *   ⚠ 不能直接 `val_as_int(args[2])`：args[2] 若是 bigint（超出 int48 的值，如 2^47），
+ *      `val_as_int` 取的是**对象指针低 48 位** ⇒ 写进去的是指针垃圾
+ *      （实测 `Ptr[i32] si; si[0] = 140737488355328` 读回 -1652607792）。
+ *   按槽宽度截断由调用方 cast 完成；这里统一给"值的低 64 位两补位模式"。 */
+static uint64_t ffi_int_slot_bits(Value v) {
+    if (val_is_bigint(v)) return ffi_value_to_uint64_bits(v);
+    if (val_is_int(v)) return (uint64_t)(int64_t)val_as_int(v);
+    return (uint64_t)(int64_t)val_as_num(v);   // 浮点等：数值截断（保留既有语义）
+}
+
 /* ffi.write_at(ptr, index, value) - 根据元素类型按索引写入（Ptr[T] 专用）
  * byte_offset = index * sizeof(T)
  * 要求 ptr 必须有 element_type（即 Ptr[T] 而非裸 Ptr）
@@ -1912,41 +1945,33 @@ static Value ffi_write_at_func(int argc, Value* args) {
     char* addr = (char*)ptr->ptr + offset;
     switch (et) {
         case TYPE_U8: {
-            uint8_t val = (uint8_t)val_as_int(args[2]);
+            uint8_t val = (uint8_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_I8: {
-            int8_t val = (int8_t)val_as_int(args[2]);
+            int8_t val = (int8_t)(uint8_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_U16: {
-            uint16_t val = (uint16_t)val_as_int(args[2]);
+            uint16_t val = (uint16_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_I16: {
-            int16_t val = (int16_t)val_as_int(args[2]);
+            int16_t val = (int16_t)(uint16_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_U32: {
-            uint32_t val;
-            if (val_is_int(args[2])) val = (uint32_t)(uint64_t)val_as_int(args[2]);
-            else if (val_is_bigint(args[2])) {
-                ObjBigInt* bi = val_as_bigint(args[2]);
-                uint64_t raw = 0;
-                if (bi->limb_count >= 1) raw = (uint64_t)bi->limbs[0];
-                if (bi->limb_count >= 2) raw |= (uint64_t)bi->limbs[1] << 32;
-                val = (uint32_t)raw;
-            } else { native_throw_error("write_at: 需要 int 或 bigint"); return val_null(); }
+            uint32_t val = (uint32_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_I32: case TYPE_INT: {
-            int32_t val = (int32_t)val_as_int(args[2]);
+            int32_t val = (int32_t)(uint32_t)ffi_int_slot_bits(args[2]);
             memcpy(addr, &val, sizeof(val)); break;
         }
         case TYPE_U64: {
             uint64_t val;
-            if (val_is_int(args[2])) val = (uint64_t)val_as_int(args[2]);
-            else if (val_is_bigint(args[2])) val = (uint64_t)bigint_to_int64(val_as_bigint(args[2]));
+            if (val_is_int(args[2])) val = (uint64_t)(int64_t)val_as_int(args[2]);
+            else if (val_is_bigint(args[2])) val = ffi_value_to_uint64_bits(args[2]);
             else { native_throw_error("write_at: 需要 int 或 bigint"); return val_null(); }
             memcpy(addr, &val, sizeof(val)); break;
         }
@@ -2227,18 +2252,7 @@ static Value ffi_write_uint64_func(int argc, Value* args) {
     if (val_is_int(args[2])) {
         value = (uint64_t)(int64_t)val_as_int(args[2]);
     } else if (val_is_bigint(args[2])) {
-        ObjBigInt* bi = val_as_bigint(args[2]);
-        if (bi->limb_count == 0) {
-            value = 0;
-        } else if (bi->limb_count == 1) {
-            value = (uint64_t)bi->limbs[0];
-            if (bi->is_negative) value = (uint64_t)(-(int64_t)value);
-        } else if (bi->limb_count == 2) {
-            value = ((uint64_t)bi->limbs[1] << 32) | (uint64_t)bi->limbs[0];
-            if (bi->is_negative) value = (uint64_t)(-(int64_t)value);
-        } else {
-            value = UINT64_MAX;
-        }
+        value = ffi_value_to_uint64_bits(args[2]);
     } else {
         native_throw_error("write_uint64 需要 int 或 bigint 类型的值");
         return val_null();

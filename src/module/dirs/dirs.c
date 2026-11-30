@@ -1429,7 +1429,8 @@ static Value native_dirs_stat(int argCount, Value* args) {
         LARGE_INTEGER size;
         size.LowPart = attrData.nFileSizeLow;
         size.HighPart = attrData.nFileSizeHigh;
-        native_struct_set(info, "size", val_int((int64_t)size.QuadPart));
+        // ⚠ 不能 val_int：xfs/btrfs 单文件可达 8EiB，size 可 >2^47（128TiB）⇒ 走 val_int_safe
+        native_struct_set(info, "size", val_int_safe((int64_t)size.QuadPart));
         
         // is_file, is_dir
         int is_dir = attrData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
@@ -1458,8 +1459,8 @@ static Value native_dirs_stat(int argCount, Value* args) {
         // 文件存在，更新信息
         native_struct_set(info, "exists", val_bool(1));
         
-        // size（同上：不能 (int) 截断，见 Windows 分支的注释 ✓）
-        native_struct_set(info, "size", val_int((int64_t)st.st_size));
+        // size（同上：不能 (int) 截断，>2^47 走 val_int_safe，见 Windows 分支的注释 ✓）
+        native_struct_set(info, "size", val_int_safe((int64_t)st.st_size));
         
         // is_file, is_dir
         native_struct_set(info, "is_file", val_bool(S_ISREG(st.st_mode)));

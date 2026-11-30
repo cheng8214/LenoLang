@@ -341,8 +341,10 @@ static Value file_method_tell(int argCount, Value* args) {
 
     long pos = ftell(file->fp);
     // ⚠ `long` 在 LP64（Linux/macOS）是 64 位 ⇒ `val_int((int)pos)` 会截断（2026-10-12 修）。
-    //   文件偏移到不了 int48，故只需补 64 位口径、不必走 val_int_safe ✓（与 dirs.c 的文件大小同款 ✓）
-    return val_int((int64_t)pos);
+    //   ★ 2026-11-30：并非"文件偏移到不了 int48" —— xfs/btrfs 单文件可达 8EiB，
+    //     稀疏文件的偏移/大小可以 >2^47（128TiB）⇒ 必须走 val_int_safe 升 bigint，
+    //     否则 `val_int` 按低 48 位掩码静默截断（ext4 上限 16TiB 掩盖了这个问题）。
+    return val_int_safe((int64_t)pos);
 }
 
 // f.len()
@@ -364,8 +366,8 @@ static Value file_method_len(int argCount, Value* args) {
     long size = ftell(file->fp);
     fseek(file->fp, current, SEEK_SET);
 
-    // 同上：`long` 在 LP64 是 64 位 ⇒ 补 64 位口径（2026-10-12 修）
-    return val_int((int64_t)size);
+    // 同上：`long` 在 LP64 是 64 位 ⇒ 走 val_int_safe（>2^47 的文件在 xfs/btrfs 可达）
+    return val_int_safe((int64_t)size);
 }
 
 // f.eof()
@@ -496,16 +498,16 @@ static Value native_files_size(int argCount, Value* args) {
         native_throw_error("size: 文件不存在或无法访问");
         return val_null();
     }
-    // nFileSizeHigh/Low 拼成 64 位（>4GB 也正确）
+    // nFileSizeHigh/Low 拼成 64 位（>4GB 也正确；>2^47 走 bigint）
     int64_t sz = ((int64_t)fa.nFileSizeHigh << 32) | (int64_t)fa.nFileSizeLow;
-    return val_int(sz);
+    return val_int_safe(sz);
 #else
     struct stat st;
     if (stat(path->chars, &st) != 0) {
         native_throw_error("size: 文件不存在或无法访问");
         return val_null();
     }
-    return val_int((int64_t)st.st_size);
+    return val_int_safe((int64_t)st.st_size);
 #endif
 }
 

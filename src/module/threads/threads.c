@@ -132,7 +132,9 @@ static Value threads_select(int argc, Value* args) {
 static Value threads_current_id(int argc, Value* args) {
     (void)argc;
     (void)args;
-    return val_int((int64_t)(uintptr_t)platform_thread_self());
+    // ⚠ 用 val_int_safe：pthread_t 在 glibc 是 TCB 地址，LA57（5 级页表）下用户地址
+    //   可到 2^56（>2^47）⇒ `val_int` 会按低 48 位掩码截断成错的值；val_int_safe 升 bigint ✓
+    return val_int_safe((int64_t)(uintptr_t)platform_thread_self());
 }
 
 static Value thread_method_state(int argc, Value* args) {
