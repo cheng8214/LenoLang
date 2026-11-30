@@ -1033,22 +1033,83 @@ export struct Table impl Widget, Themeable, Tickable {
             return false
         }
     }
+    // 体积单位 → 字节倍数（大小写不敏感；0 = 不是已知单位）
+    //   与 `strings.fmt_size` / 各应用 fmtsize 的口径一致（1024 进制 ✓）
+    pri func size_unit_bytes(string u): float {
+        string x = u.trim().to_upper()
+        if x == "B" { return 1.0 }
+        if x == "K" or x == "KB" { return 1024.0 }
+        if x == "M" or x == "MB" { return 1048576.0 }
+        if x == "G" or x == "GB" { return 1073741824.0 }
+        if x == "T" or x == "TB" { return 1099511627776.0 }
+        return 0.0
+    }
+    // ★ 2026-11-30：**人类可读数值**的排序键 —— 单元格文本 → float（无法识别给哨兵 -1e18，排序永远垫底）
+    //   为什么要有：表格里显示的是 "9.09 MB" / "3:58" 这种**格式化后**的文本（大小列、时长列），
+    //   以前自动数值检测只认纯数字 ⇒ 退化成字符串比较，出现 "9.09 MB" 排在 "10.90 MB" 前、
+    //   "10:00" 排在 "3:58" 前（用户实测：点「大小」表头乱排 ✗）。这类文本在多个应用里共用
+    //   （搜索页 / 榜单页 / 下载窗口），所以解析放在表格层，不在每个应用里加"隐藏数值列"。
+    //   识别：纯数字 / "<数><单位>"（B/K/KB/M/MB/G/GB/T/TB，可带空格）/ "m:ss" / "h:mm:ss"
+    pri func parse_sort_num(string s): float {
+        string t = s.trim()
+        if t == "" { return -1.0e18 }
+        // 时长：各段都必须是纯数字（"3:58"、"1:02:03"）
+        if t.find(":") >= 0 {
+            Array[string] ps = t.split(":")
+            float acc = 0.0
+            for ps to p {
+                if not is_number_str(_str(p)) { return -1.0e18 }
+                acc = acc * 60.0 + to_float(_str(p))
+            }
+            return acc
+        }
+        // 数字前缀（允许一个小数点）+ 可选单位后缀
+        int n = t.len()
+        int i = 0
+        bool dot = false
+        while i < n {
+            string c = t.slice(i, i)
+            if c == "." {
+                if dot { break }
+                dot = true
+            } eif "0123456789".find(c) < 0 {
+                break
+            }
+            i = i + 1
+        }
+        if i == 0 { return -1.0e18 }
+        float v = to_float(t.slice(0, i - 1))
+        string tail = t.slice(i, n - 1).trim()
+        if tail == "" { return v }
+        float mult = size_unit_bytes(tail)
+        if mult <= 0.0 { return -1.0e18 }
+        return v * mult
+    }
+    // 占位符单元格（未知 / 空）—— 自动数值检测时跳过，不因一个 "-" 就让整列退化成字符串排序
+    pri func is_sort_placeholder(string v): bool {
+        string t = v.trim()
+        return t == "" or t == "-" or t == "—" or t == "?" or t == "未知"
+    }
     // 判断某列排序是否应按数值比较：
     // 1) 显式在 numeric_cols 中指定 → 数值
-    // 2) 否则自动检测：该列所有非空值均可解析为数字 → 数值
+    // 2) 否则自动检测：该列所有非空值均可解析为数字（纯数字 / 体积 / 时长）→ 数值
     //    （避免 "9" > "89" 这类字符串比较 bug：99/90/89 会排成 90,9,89）
     pri func should_numeric_sort(int col): bool {
         if is_numeric_col(col) { return true }
+        bool hasNum = false
         for _rows.len() to i {
             string v = cell(i, col)
-            if v == "" { continue }
-            if not is_number_str(v) { return false }
+            if is_sort_placeholder(v) { continue }
+            if parse_sort_num(v) <= -1.0e17 { return false }
+            hasNum = true
         }
-        return true
+        return hasNum
     }
     // ★ 选择排序替代冒泡：比较次数减半，交换次数从 O(n²) 降为 O(n)
     // 支持 numeric 模式：数值列按 float 比较，避免字符串排序 "10" < "2" 的问题
-    // ★ 自动检测：显式 numeric_cols 或全列可解析为数字时按数值比较
+    // ★ 自动检测：显式 numeric_cols 或全列可解析为数字/体积/时长时按数值比较
+    // ★ 2026-11-30：数值比较走 `parse_sort_num`（"9.09 MB" 等按字节比较）；
+    //   无法识别的格子（"-" / "未知"）**两个方向都垫底**，不会因为一个占位符就串到前面
     func sort_by(int col, bool desc) {
         sortCol = col; sortDesc = desc
         invalidate_fitted(); invalidate_sb()
@@ -1058,17 +1119,23 @@ export struct Table impl Widget, Themeable, Tickable {
             int best = i
             string bestVal = cell(i, col)
             float bestNum = 0.0
-            if numeric { bestNum = to_float(bestVal) }
+            if numeric { bestNum = parse_sort_num(bestVal) }
             for i + 1 : n - 1 to j {
                 string cur = cell(j, col)
                 bool shouldSwap = false
                 if numeric {
-                    float curNum = to_float(cur)
-                    if desc { shouldSwap = (curNum > bestNum) } else { shouldSwap = (curNum < bestNum) }
+                    float curNum = parse_sort_num(cur)
+                    bool bestUnk = bestNum <= -1.0e17
+                    bool curUnk = curNum <= -1.0e17
+                    if curUnk and not bestUnk {
+                        shouldSwap = false            // 未知永远排在已知之后
+                    } eif bestUnk and not curUnk {
+                        shouldSwap = true
+                    } eif desc { shouldSwap = (curNum > bestNum) } else { shouldSwap = (curNum < bestNum) }
                 } else {
                     if desc { shouldSwap = (cur > bestVal) } else { shouldSwap = (cur < bestVal) }
                 }
-                if shouldSwap { best = j; bestVal = cur; if numeric { bestNum = to_float(cur) } }
+                if shouldSwap { best = j; bestVal = cur; if numeric { bestNum = parse_sort_num(cur) } }
             }
             if best != i { swap_rows(i, best) }
         }
