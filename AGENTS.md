@@ -20,13 +20,37 @@ D:\CLeno\LenoDocsSrc\
 ```
 
 - **本仓库没有 `docs/`**。要看文档：打开 `D:\CLeno\LenoDocsSrc\site\index.html`（带全文搜索）。
-  `index.html` 现在是**官网首页**：下载（链 Releases）/ 用 Leno 写的软件 / 最近更新（构建时取 git log）/ 文档目录；
+  `index.html` 现在是**官网首页**：站内下载页 / 用 Leno 写的软件 / 最近更新（构建时取 git log）/ 文档目录；
   本地起站：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe lenodocs.leno`（默认 127.0.0.1:8095）。
 - 改/加文档：改 md → `cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
   （整目录重建 `site/`；旧版 `build_html.py` 已删除，别照着以前的笔记去 `python build_html.py`）。
 - 代码注释里引用文档写 `LenoDocsSrc/site/<名字>.html`（如 `LenoDocsSrc/site/语言陷阱速查.html`）；
   引用**模块自带**文档仍写 `.md`（`build/leno_module/*/docs/*.md` 没转 HTML）。
 - 别手改 `site/*.html`：下次生成会覆盖，且 3 MB 搜索索引会与正文不一致。
+
+### 0.1 官网/文档站：改完怎么发（本机 → 192.168.1.150）
+
+服务器没开 SSH，固定走 deployd（8899）。**token 在 `D:\CLeno\AriaDeployd\dist\deployd.json`，别写进仓库/文档**。
+
+1. 改内容：文档改 `*.md`；页面/样式改 `_tpl/*`；版本/下载改 `_tpl/dl_data.leno`
+2. 生成：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
+3. 推站点（增量；重建后所有文件都重写，所以约等于全量 0.8s）：
+   `cd D:\CLeno\AriaDeployd && d:\CLeno\Leno\build\leno.exe pushdir.leno -host 192.168.1.150 -token <token> -src D:\CLeno\LenoDocsSrc\site -dst D:\AriaServer\docs\site`
+4. **只有改了 `lenodocs.leno`** 才需要：`-p --onefile lenodocs.leno` → pushdir 传 `dist\lenodocs.exe`
+   → deployd 停/起（`X-Name: lenodocs.exe`，`X-Args: 8095 0.0.0.0 4`）
+5. 发新版：zip 放 `LenoDocsSrc\dl\`（**不进仓库**）→ 改 `_tpl\dl_data.leno`（VERSION/DATE/TITLE/NOTES/FILES.sha256）
+   → 重新 build → 第 3 步推 `site`，再推一次 `dl`（`-src D:\CLeno\LenoDocsSrc\dl -dst D:\AriaServer\docs\dl`）
+
+访问：局域网 `http://192.168.1.150:8095/` · 公网 `https://s4.v100.vip:19416/`
+（TLS 在隧道服务商侧终结，回源 `127.0.0.1:8095`；服务绑 `0.0.0.0`，两边都通）
+
+踩过的坑（别重犯）：
+
+- **中文文件名只能用 `pushdir.leno` 传**：Git Bash 的 curl 把参数按 ACP 编码 ⇒ 服务端落盘 U+FFFD、页面 404
+- 慢链路大文件：LenoHTTP 发送超时 180s（`SEND_TIMEOUT_MS`）；曾因 5s 让 20MB 包下到 13MB 就被截断
+- 缓存：html/css/js 一律 `no-cache`（靠 ETag 304）；只有图片/字体/zip 缓存一天
+- 深色首帧：`theme-init.js` 必须在 `style.css` 之前、且**不能 defer**（否则打开文档先白一帧）
+- `site/` 是产物别手改；`dl/` 不在 `site/` 里（构建整目录替换会把它删掉）
 
 ---
 
