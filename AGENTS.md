@@ -12,12 +12,15 @@
 D:\CLeno\LenoDocsSrc\
 ├── *.md                ← 唯一的源（改文档只改这里）
 ├── archive\  images\
-├── site\               ← 生成好的 HTML 站点（index.html + 138 篇 + 搜索索引，**产物**）
+├── site\               ← 生成好的 HTML 站点（官网首页 + 138 篇 + 搜索索引，**产物**）
 ├── build_html.leno     ← 生成器（纯 Leno + LenoMarkdown，不再用 python）
+├── serve.leno          ← 官网/文档站的 HTTP 服务（LenoHTTP；`leno.exe serve.leno [端口] [host] [workers]`）
 └── _tpl\               ← 页面模板 / CSS / 分类表（site_data.leno）
 ```
 
 - **本仓库没有 `docs/`**。要看文档：打开 `D:\CLeno\LenoDocsSrc\site\index.html`（带全文搜索）。
+  `index.html` 现在是**官网首页**：下载（链 Releases）/ 用 Leno 写的软件 / 最近更新（构建时取 git log）/ 文档目录；
+  本地起站：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe serve.leno`（默认 127.0.0.1:8095）。
 - 改/加文档：改 md → `cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
   （整目录重建 `site/`；旧版 `build_html.py` 已删除，别照着以前的笔记去 `python build_html.py`）。
 - 代码注释里引用文档写 `LenoDocsSrc/site/<名字>.html`（如 `LenoDocsSrc/site/语言陷阱速查.html`）；

@@ -432,6 +432,17 @@ func normalize(any res): Dict {
         if d.has("contentType") { ct = d.get("contentType", "") as string }
         if d.has("headers") { hs = d.get("headers", {}) as Dict }
         Dict out = {status: code, body: body, contentType: ct, headers: hs}
+        // ★ 2026-11-30（文档站实测）：**大文件 / Range 的流式字段必须原样带过去**。
+        //   静态目录在文件 > STATIC_INLINE_MAX（256KB）或带 `Range` 时返回的是
+        //   `{status, file, offset, length, contentType, headers}`（body 为空、由 _write_response 分块读发）。
+        //   原先 normalize 只保留 status/body/contentType/headers ⇒ 只要挂了 `http.after`
+        //   （CORS / 安全头 / 缓存头），这些响应就退化成 `body=""` ⇒ **Content-Length: 0、一个字节都不发**
+        //   （实测：4.2MB 的 search-index.js 下载下来 0 字节，浏览器白屏）。
+        if d.has("file") {
+            out.set("file", d.get("file", "") as string)
+            out.set("offset", _int(d.get("offset", 0)))
+            out.set("length", _int(d.get("length", 0)))
+        }
         // 流式响应（SSE）：producer 必须原样带到 _write_response
         //   `as any` 让元素类型保持 any（否则这行 set 会把 Dict 的元素类型钉成 whatever）
         if d.has("stream") { out.set("stream", d.get("stream", null) as any) }
