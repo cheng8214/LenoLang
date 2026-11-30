@@ -974,8 +974,8 @@ static Value str_format(int argc, Value* args) {
         if (precision >= 0) {
             pf_len += snprintf(printf_fmt + pf_len, sizeof(printf_fmt) - pf_len, ".%d", precision);
         }
-        // 预留1字节给 spec + '\0'
-        if (pf_len + 2 > (int)sizeof(printf_fmt)) {
+        // 预留 3 字节给 "ll"+spec（整型加 `ll` 长度修饰），再加 '\0'
+        if (pf_len + 4 > (int)sizeof(printf_fmt)) {
             // 格式串太长，回退简单输出
             ENSURE_BUF(2);
             result[result_len++] = '%';
@@ -1090,16 +1090,21 @@ static Value str_format(int argc, Value* args) {
             case 'd':
             case 'i': {
                 // 整数
+                // ★ 2026-11-30：加 `ll` 长度修饰并按 64 位传参。Leno int 是 int48，
+                //   原 `%d` 实际是 32 位 ⇒ `format("%d", 2^32)` 打印 0、`5e9` 打印
+                //   705032704（**静默截断**）。改后 `%lld` 走完整 64 位。
+                printf_fmt[pf_len++] = 'l';
+                printf_fmt[pf_len++] = 'l';
                 printf_fmt[pf_len++] = 'd';
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (long long)val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
                         // float → int 截断
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (long long)(int64_t)val_as_num(args[arg_idx]));
                     } else if (val_is_bool(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_bool(args[arg_idx]) ? 1 : 0);
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (long long)(val_as_bool(args[arg_idx]) ? 1 : 0));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 10, 0);
@@ -1126,13 +1131,16 @@ static Value str_format(int argc, Value* args) {
             
             case 'u': {
                 // 无符号整数
+                // ★ 2026-11-30：`ll` + 64 位（原 32 位截断，见 %d 的说明）
+                printf_fmt[pf_len++] = 'l';
+                printf_fmt[pf_len++] = 'l';
                 printf_fmt[pf_len++] = 'u';
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned int)val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)(int64_t)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // bigint：按十进制精确输出（无固定位宽，不模拟 unsigned 回绕）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 10, 0);
@@ -1259,13 +1267,16 @@ static Value str_format(int argc, Value* args) {
             case 'x':
             case 'X': {
                 // 十六进制
+                // ★ 2026-11-30：`ll` + 64 位（原 32 位截断，见 %d 的说明）
+                printf_fmt[pf_len++] = 'l';
+                printf_fmt[pf_len++] = 'l';
                 printf_fmt[pf_len++] = spec;
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)(int64_t)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 按 16 进制精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 16, spec == 'X');
@@ -1293,13 +1304,16 @@ static Value str_format(int argc, Value* args) {
 
             case 'o': {
                 // 八进制
+                // ★ 2026-11-30：`ll` + 64 位（原 32 位截断，见 %d 的说明）
+                printf_fmt[pf_len++] = 'l';
+                printf_fmt[pf_len++] = 'l';
                 printf_fmt[pf_len++] = 'o';
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned long long)(int64_t)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 按 8 进制精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 8, 0);

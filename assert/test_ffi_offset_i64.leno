@@ -1,0 +1,58 @@
+// FFI 偏移 / 下标的大值（int48 > INT32_MAX）不再截断（2026-11-30 钉住）
+//
+// 旧实现里 ffi 的 offset/index/length 都是 `int`（32 位），而 Leno 的 int 是 int48
+// ⇒ 偏移 2^32 收进 int 变成 0 ⇒ `read_int(p, 2^32)` 静默读 offset 0、还绕过越界检查；
+// `ffi.offset(p, 2^32)` 直接返回基址；负偏移 `write_string(p, -8, ...)` 因
+// `(size_t)offset + len` 回绕而绕过检查，直接写坏堆。全部改成 int64 判越界。
+import ffi
+
+main() {
+    Ptr p = ffi.malloc(16)
+    ffi.write_int(p, 0, 111)
+    ffi.write_int(p, 4, 222)
+
+    // 正常偏移仍工作
+    assert_eq(ffi.read_int(p, 0), 111, "offset 0 正常")
+    assert_eq(ffi.read_int(p, 4), 222, "offset 4 正常")
+
+    // int48 偏移 > INT32_MAX：不得截断成 0/4 而静默读对的值
+    bool caught = false
+    try { var _v = ffi.read_int(p, 4294967296) } catch e1 { caught = true }
+    assert_eq(caught, true, "read_int(2^32) 必须越界报错（不能截成 0）")
+
+    caught = false
+    try { var _v = ffi.read_int(p, 4294967300) } catch e2 { caught = true }
+    assert_eq(caught, true, "read_int(2^32+4) 必须越界报错（不能截成 4）")
+
+    // 负偏移：读 / 写 / 取子指针都必须报错（旧实现静默放行）
+    caught = false
+    try { var _v = ffi.read_int(p, -4) } catch e3 { caught = true }
+    assert_eq(caught, true, "read_int(-4) 必须越界报错")
+
+    caught = false
+    try { ffi.write_string(p, -8, "abcd") } catch e4 { caught = true }
+    assert_eq(caught, true, "write_string(-8) 必须越界报错（旧实现写坏堆）")
+
+    caught = false
+    try { Ptr _q = ffi.offset(p, 4294967296) } catch e5 { caught = true }
+    assert_eq(caught, true, "offset(2^32) 必须报错（不能截成 0 返回基址）")
+
+    caught = false
+    try { Ptr _q = ffi.offset(p, -8) } catch e6 { caught = true }
+    assert_eq(caught, true, "offset(-8) 必须报错")
+
+    // Ptr[T] 下标走 read_at/write_at：大 index 也不能因 int 截断而命中小下标
+    Ptr[u8] bp = ffi.malloc(16)
+    bp[3] = 7
+    assert_eq(bp[3], 7, "小下标正常")
+    caught = false
+    try { var _v = bp[4294967296] } catch e7 { caught = true }
+    assert_eq(caught, true, "bp[2^32] 必须越界报错（不能截成 bp[0]）")
+    caught = false
+    try { bp[-1] = 1 } catch e8 { caught = true }
+    assert_eq(caught, true, "bp[-1] 必须越界报错")
+
+    ffi.free(bp)
+    ffi.free(p)
+    print("test_ffi_offset_i64 passed")
+}

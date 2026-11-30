@@ -406,7 +406,9 @@ static int sort_cmp_via_callback(Value a, Value b) {
     if (g_sort_cmp_failed || g_sort_cmp_threw) return 0;
     // 接受 int / float / bigint；返回值语义：<0 前、0 等、>0 后
     if (val_is_int(r)) {
-        int c = (int)val_as_int(r);
+        // ★ 2026-11-30：用 int64 判符号。原 `(int)` 会把 2^32 这类大返回值截成 0
+        //   ⇒ 比较器返回"很大正数"被当成"相等"，排序静默失效。
+        int64_t c = val_as_int(r);
         return c < 0 ? -1 : (c > 0 ? 1 : 0);
     }
     if (val_is_float(r)) {

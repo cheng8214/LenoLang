@@ -97,6 +97,16 @@ main() {
     assert_eq(tm, 1, "回调抛异常必须照常传给调用方")
     assert_eq(_str(mid), "[5, 3, 1, 4, 2]", "异常后数组保持原样")
 
+    // ⑪ 比较器返回**大整数**（int48，量级 > INT32_MAX）也不能被截断成 0（2026-11-30 修）
+    //   旧实现 `int c = (int)val_as_int(r)`：返回 2^32 截成 0 ⇒ 当成"相等" ⇒ 排序静默失效。
+    Array[int] big = [2, 1]
+    big.sort(func(int x, int y) {
+        if x < y { return -4294967296 }
+        if x > y { return 4294967296 }
+        return 0
+    })
+    assert_eq(_str(big), "[1, 2]", "大整数返回值按符号处理，不截断")
+
     // ---- 错误路径：参数检查不能因为"可变参数"而放松 ----
     var work = dirs.join(_tmpdir(), "leno_sortcmp_err")
     dirs.delete(work)

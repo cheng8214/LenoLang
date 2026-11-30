@@ -79,6 +79,24 @@ main() {
     }
     assert_eq(caught, true, "越界必须抛异常")
 
+    // ⑧ int48 大下标不得截断成小下标（2026-11-30 修）
+    //   旧实现 `int vci = (int)val_as_int(...)`：2^32 截成 0 ⇒ 静默读到 vs[0]。
+    caught = false
+    try {
+        var _v = vs[4294967296].x
+    } catch e2 {
+        caught = true
+    }
+    assert_eq(caught, true, "vs[2^32] 必须越界报错（不能截成 vs[0]）")
+
+    caught = false
+    try {
+        vs[-1].x = 1.0
+    } catch e3 {
+        caught = true
+    }
+    assert_eq(caught, true, "vs[-1] 必须越界报错")
+
     vs.free_all()
     w.free_all()
     print("PASS test_cstruct_array_field")

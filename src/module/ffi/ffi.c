@@ -391,8 +391,12 @@ extern Object* gc_alloc(size_t size, ObjType type);
         } \
     } while(0)
 
-/* 辅助函数：解析偏移参数 */
-static int parse_offset(int argc, Value* args, int idx) {
+/* 辅助函数：解析偏移参数
+ * ★ 2026-11-30：返回 int64_t（原 int）。int48 的偏移 > INT32_MAX 时，收进 `int`
+ *   会**静默截断**：实测 `ffi.read_int(buf, 4294967296)`（= 2^32）截成 0 ⇒ 读的是
+ *   offset 0 的内容、且绕过越界检查（本该"内存访问越界"）。改为 int64_t 后由
+ *   CHECK_BOUNDS 按真实值判越界。 */
+static int64_t parse_offset(int argc, Value* args, int idx) {
     if (argc > idx && val_is_int(args[idx]))
         return val_as_int(args[idx]);
     return 0;
@@ -1493,7 +1497,15 @@ static Value ffi_offset_func(int argc, Value* args) {
         return val_null();
     }
 
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
+
+    /* ★ 2026-11-30：负偏移一律拒绝（原实现只对 `owned && size>0` 判
+     *   `(size_t)offset >= src->size`；负偏移转 size_t 是巨大数虽会走到这条报错，
+     *   但**非 owned** 指针 size==0 ⇒ 完全不查 ⇒ `new_ptr->ptr` 落到 buffer 之前）。 */
+    if (offset < 0) {
+        native_throw_error("指针偏移越界");
+        return val_null();
+    }
 
     /* 边界检查 */
     if (src->owned && src->size > 0) {
@@ -1522,7 +1534,7 @@ static Value ffi_offset_func(int argc, Value* args) {
 /* ffi.read_byte(ptr, off) - 读取 uint8 */
 static Value ffi_read_byte_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint8_t));
     return val_int((int)*((uint8_t*)((char*)ptr->ptr + offset)));
@@ -1531,7 +1543,7 @@ static Value ffi_read_byte_func(int argc, Value* args) {
 /* ffi.read_int8(ptr, off) - 读取 int8 */
 static Value ffi_read_int8_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int8_t));
     int8_t val;
@@ -1542,7 +1554,7 @@ static Value ffi_read_int8_func(int argc, Value* args) {
 /* ffi.read_int16(ptr, off) - 读取 int16 */
 static Value ffi_read_int16_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int16_t));
     int16_t val;
@@ -1553,7 +1565,7 @@ static Value ffi_read_int16_func(int argc, Value* args) {
 /* ffi.read_uint16(ptr, off) - 读取 uint16 */
 static Value ffi_read_uint16_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint16_t));
     uint16_t val;
@@ -1564,7 +1576,7 @@ static Value ffi_read_uint16_func(int argc, Value* args) {
 /* ffi.read_int(ptr, off) - 读取 int32 */
 static Value ffi_read_int_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int32_t));
     int32_t val;
@@ -1577,7 +1589,7 @@ static Value ffi_read_int_func(int argc, Value* args) {
  */
 static Value ffi_read_uint_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint32_t));
     uint32_t val;
@@ -1590,7 +1602,7 @@ static Value ffi_read_uint_func(int argc, Value* args) {
  */
 static Value ffi_read_int64_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int64_t));
     int64_t val;
@@ -1603,7 +1615,7 @@ static Value ffi_read_int64_func(int argc, Value* args) {
  */
 static Value ffi_read_uint64_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint64_t));
     uint64_t val;
@@ -1622,7 +1634,7 @@ static Value ffi_read_uint64_func(int argc, Value* args) {
 /* ffi.read_float(ptr, off) - 读取 float */
 static Value ffi_read_float_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(float));
     float val;
@@ -1633,7 +1645,7 @@ static Value ffi_read_float_func(int argc, Value* args) {
 /* ffi.read_double(ptr, off) - 读取 double */
 static Value ffi_read_double_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(double));
     double val;
@@ -1644,7 +1656,7 @@ static Value ffi_read_double_func(int argc, Value* args) {
 /* ffi.read_ptr(ptr, off) - 读取指针值 */
 static Value ffi_read_ptr_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(void*));
     void* val;
@@ -1665,7 +1677,7 @@ static Value ffi_read_ptr_func(int argc, Value* args) {
 /* ffi.read_bool(ptr, off) - 读取布尔值 */
 static Value ffi_read_bool_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int));
     int val;
@@ -1680,7 +1692,7 @@ static Value ffi_read_bool_func(int argc, Value* args) {
 static Value ffi_read_at_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int index = val_as_int(args[1]);
+    int64_t index = val_as_int(args[1]);
     CHECK_NULL_PTR(ptr);
 
     TypeKind et = ptr->element_type;
@@ -1729,7 +1741,7 @@ static Value ffi_read_at_func(int argc, Value* args) {
             return val_null();
     }
 
-    int offset = (int)(index * elem_size);
+    int64_t offset = index * (int64_t)elem_size;
     CHECK_BOUNDS(ptr, offset, elem_size);
 
     /* 根据元素类型读取 */
@@ -1889,7 +1901,7 @@ static uint64_t ffi_int_slot_bits(Value v) {
 static Value ffi_write_at_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int index = val_as_int(args[1]);
+    int64_t index = val_as_int(args[1]);
     CHECK_NULL_PTR(ptr);
 
     TypeKind et = ptr->element_type;
@@ -1938,7 +1950,7 @@ static Value ffi_write_at_func(int argc, Value* args) {
             return val_null();
     }
 
-    int offset = (int)(index * elem_size);
+    int64_t offset = index * (int64_t)elem_size;
     CHECK_BOUNDS(ptr, offset, elem_size);
 
     /* 根据元素类型写入 */
@@ -2058,19 +2070,26 @@ Value ffi_vm_index_write(Value ptr_val, Value idx_val, Value val) {
 /* ffi.read_string(ptr, off) - 读取以 null 结尾的字符串 */
 static Value ffi_read_string_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
 
-    char* str_ptr = (char*)ptr->ptr + offset;
-
-    /* 对 owned 指针，确认 offset 在范围内 */
-    if (ptr->owned && ptr->size > 0 && (size_t)offset >= ptr->size) {
+    /* ★ 2026-11-30：负偏移一律拒绝（原判据 `(size_t)offset >= size` 对负偏移虽会命中，
+     *   但**非 owned** 指针 size==0 ⇒ 完全不查 ⇒ 从 buffer 之前开始扫描）。 */
+    if (offset < 0) {
         native_throw_error("读取偏移越界");
         return val_null();
     }
 
-    /* 安全长度检测：owned 指针限制到内存边界，非 owned 默认 4096 */
-    size_t max_len = (ptr->owned && ptr->size > 0) ? (ptr->size - (size_t)offset) : 4096;
+    char* str_ptr = (char*)ptr->ptr + offset;
+
+    /* size 已知（含非 owned，如 cstruct.to_ptr）就确认 offset 在范围内 */
+    if (ptr->size > 0 && (size_t)offset >= ptr->size) {
+        native_throw_error("读取偏移越界");
+        return val_null();
+    }
+
+    /* 安全长度检测：size 已知时限制到内存边界，否则默认 4096 */
+    size_t max_len = (ptr->size > 0) ? (ptr->size - (size_t)offset) : 4096;
     size_t len = 0;
     while (len < max_len && str_ptr[len] != '\0') len++;
 
@@ -2087,8 +2106,8 @@ static Value ffi_read_string_func(int argc, Value* args) {
 static Value ffi_read_string_n_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
-    int len = val_as_int(args[2]);
+    int64_t offset = val_as_int(args[1]);
+    int64_t len = val_as_int(args[2]);
 
     CHECK_NULL_PTR(ptr);
 
@@ -2110,7 +2129,7 @@ static Value ffi_read_string_n_func(int argc, Value* args) {
 static Value ffi_write_byte_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     uint8_t value = (uint8_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint8_t));
@@ -2122,7 +2141,7 @@ static Value ffi_write_byte_func(int argc, Value* args) {
 static Value ffi_write_int8_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int8_t value = (int8_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int8_t));
@@ -2134,7 +2153,7 @@ static Value ffi_write_int8_func(int argc, Value* args) {
 static Value ffi_write_int16_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int16_t value = (int16_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int16_t));
@@ -2146,7 +2165,7 @@ static Value ffi_write_int16_func(int argc, Value* args) {
 static Value ffi_write_uint16_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     uint16_t value = (uint16_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint16_t));
@@ -2158,7 +2177,7 @@ static Value ffi_write_uint16_func(int argc, Value* args) {
 static Value ffi_write_int_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int32_t value = (int32_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int32_t));
@@ -2173,9 +2192,9 @@ static Value ffi_write_int_func(int argc, Value* args) {
 static Value ffi_copy4_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* dst = val_as_ffi_ptr(args[0]);
-    int dst_off = val_as_int(args[1]);
+    int64_t dst_off = val_as_int(args[1]);
     ObjFFIPointer* src = val_as_ffi_ptr(args[2]);
-    int src_off = val_as_int(args[3]);
+    int64_t src_off = val_as_int(args[3]);
     CHECK_NULL_PTR(dst);
     CHECK_NULL_PTR(src);
     CHECK_BOUNDS(dst, dst_off, 4);
@@ -2191,7 +2210,7 @@ static Value ffi_copy4_func(int argc, Value* args) {
 static Value ffi_write_uint_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint32_t));
 
@@ -2219,7 +2238,7 @@ static Value ffi_write_uint_func(int argc, Value* args) {
 static Value ffi_write_int64_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(int64_t));
     
@@ -2244,7 +2263,7 @@ static Value ffi_write_int64_func(int argc, Value* args) {
 static Value ffi_write_uint64_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint64_t));
 
@@ -2266,7 +2285,7 @@ static Value ffi_write_uint64_func(int argc, Value* args) {
 static Value ffi_write_float_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     float value = (float)val_as_num(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(float));
@@ -2278,7 +2297,7 @@ static Value ffi_write_float_func(int argc, Value* args) {
 static Value ffi_write_double_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     double value = val_as_num(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(double));
@@ -2290,7 +2309,7 @@ static Value ffi_write_double_func(int argc, Value* args) {
 static Value ffi_write_ptr_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
 
     void* value = NULL;
     if (val_is_ffi_ptr(args[2])) {
@@ -2312,7 +2331,7 @@ static Value ffi_write_ptr_func(int argc, Value* args) {
 static Value ffi_write_bool_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     uint8_t value = val_is_truthy(args[2]) ? 1 : 0;
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, sizeof(uint8_t));
@@ -2325,23 +2344,35 @@ static Value ffi_write_string_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
 
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     ObjString* str = (ObjString*)val_as_obj(args[2]);
 
     CHECK_NULL_PTR(ptr);
 
+    /* ★ 2026-11-30：负偏移一律拒绝。原实现只在 `owned && size>0` 时判
+     *   `(size_t)offset + str_len > size` —— 而负偏移转 size_t 后是巨大数，
+     *   再加 str_len 会**回绕**成小值 ⇒ 检查静默放行、`memcpy` 写到 ptr 之前
+     *   （实测 `ffi.write_string(malloc(16), -8, "abcd")` 直接堆损坏崩溃）。
+     *   与 CHECK_BOUNDS 同口径：负偏移 = "内存访问越界"。 */
+    if (offset < 0) {
+        native_throw_error("内存访问越界");
+        return val_null();
+    }
+
     size_t str_len = (size_t)str->len + 1;  /* +1 为末尾 '\0' */
     char* dest = (char*)ptr->ptr + offset;
 
-    /* 对 owned 指针进行边界检查 */
-    if (ptr->owned && ptr->size > 0) {
+    /* 只要 size 已知（含非 owned，如 cstruct.to_ptr）就查边界 */
+    if (ptr->size > 0) {
+        if ((size_t)offset >= ptr->size) {
+            native_throw_error("内存访问越界");
+            return val_null();
+        }
         if ((size_t)offset + str_len > ptr->size) {
             /* 截断写入，但保证 null 终止 */
             size_t avail = ptr->size - (size_t)offset;
-            if (avail > 0) {
-                memcpy(dest, str->chars, avail - 1);
-                dest[avail - 1] = '\0';
-            }
+            memcpy(dest, str->chars, avail - 1);
+            dest[avail - 1] = '\0';
             return val_null();
         }
     }
@@ -2354,7 +2385,7 @@ static Value ffi_write_string_func(int argc, Value* args) {
 static Value ffi_write_bytes_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     ObjString* str = (ObjString*)val_as_obj(args[2]);
 
     CHECK_NULL_PTR(ptr);
@@ -2372,8 +2403,8 @@ static Value ffi_write_bytes_func(int argc, Value* args) {
 static Value ffi_read_bytes_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
-    int length = val_as_int(args[2]);
+    int64_t offset = val_as_int(args[1]);
+    int64_t length = val_as_int(args[2]);
 
     CHECK_NULL_PTR(ptr);
     if (length < 0) {
@@ -2404,8 +2435,8 @@ static Value ffi_read_bytes_func(int argc, Value* args) {
 static Value ffi_compare_bytes_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
-    int length = val_as_int(args[2]);
+    int64_t offset = val_as_int(args[1]);
+    int64_t length = val_as_int(args[2]);
 
     CHECK_NULL_PTR(ptr);
     if (!val_is_string(args[3])) {
@@ -2430,7 +2461,7 @@ static Value ffi_compare_bytes_func(int argc, Value* args) {
 static Value ffi_write_le_i16_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int16_t val = (int16_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 2);
@@ -2444,7 +2475,7 @@ static Value ffi_write_le_i16_func(int argc, Value* args) {
 static Value ffi_write_be_i16_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int16_t val = (int16_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 2);
@@ -2458,7 +2489,7 @@ static Value ffi_write_be_i16_func(int argc, Value* args) {
 static Value ffi_write_le_i32_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int32_t val = (int32_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 4);
@@ -2474,7 +2505,7 @@ static Value ffi_write_le_i32_func(int argc, Value* args) {
 static Value ffi_write_be_i32_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = val_as_int(args[1]);
+    int64_t offset = val_as_int(args[1]);
     int32_t val = (int32_t)val_as_int(args[2]);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 4);
@@ -2489,7 +2520,7 @@ static Value ffi_write_be_i32_func(int argc, Value* args) {
 /* 小端 16 位读取 */
 static Value ffi_read_le_i16_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 2);
     uint8_t* p = (uint8_t*)ptr->ptr + offset;
@@ -2499,7 +2530,7 @@ static Value ffi_read_le_i16_func(int argc, Value* args) {
 /* 大端 16 位读取 */
 static Value ffi_read_be_i16_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 2);
     uint8_t* p = (uint8_t*)ptr->ptr + offset;
@@ -2509,7 +2540,7 @@ static Value ffi_read_be_i16_func(int argc, Value* args) {
 /* 小端 32 位读取 */
 static Value ffi_read_le_i32_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 4);
     uint8_t* p = (uint8_t*)ptr->ptr + offset;
@@ -2520,7 +2551,7 @@ static Value ffi_read_le_i32_func(int argc, Value* args) {
 /* 大端 32 位读取 */
 static Value ffi_read_be_i32_func(int argc, Value* args) {
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
-    int offset = parse_offset(argc, args, 1);
+    int64_t offset = parse_offset(argc, args, 1);
     CHECK_NULL_PTR(ptr);
     CHECK_BOUNDS(ptr, offset, 4);
     uint8_t* p = (uint8_t*)ptr->ptr + offset;
@@ -2544,7 +2575,7 @@ static Value ffi_memcpy_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* dest = val_as_ffi_ptr(args[0]);
     ObjFFIPointer* src = val_as_ffi_ptr(args[1]);
-    int size = val_as_int(args[2]);
+    int64_t size = val_as_int(args[2]);
     
     if (!dest || !src) {
         native_throw_error("memcpy 参数不能为 null");
@@ -2571,7 +2602,7 @@ static Value ffi_memset_func(int argc, Value* args) {
     (void)argc;
     ObjFFIPointer* ptr = val_as_ffi_ptr(args[0]);
     int value = val_as_int(args[1]);
-    int size = val_as_int(args[2]);
+    int64_t size = val_as_int(args[2]);
 
     CHECK_NULL_PTR(ptr);
 

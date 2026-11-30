@@ -730,11 +730,11 @@
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
             }
-            int vci = (int)val_as_int(ivv);
-            if (unlikely(vci < 0 || vci >= view->array_dim)) {
-                char msg[128];
-                snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d",
-                         vci, view->array_dim);
+            int64_t vci = val_as_int(ivv);
+            if (unlikely(vci < 0 || vci >= (int64_t)view->array_dim)) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d",
+                         (long long)vci, view->array_dim);
                 if (!throw_runtime_error(msg, line)) return -1;
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
@@ -839,10 +839,10 @@
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
         }
-        int ci = (int)val_as_int(iv);
-        if (unlikely(ci < 0 || ci >= ca->count)) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d", ci, ca->count);
+        int64_t ci = val_as_int(iv);
+        if (unlikely(ci < 0 || ci >= (int64_t)ca->count)) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d", (long long)ci, ca->count);
             if (!throw_runtime_error(msg, line)) return -1;
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
@@ -856,7 +856,7 @@
         int need_view = (f->type == TYPE_CSTRUCT) ||
                         (f->array_dim > 0 && f->type != TYPE_STR16);
         if (unlikely(need_view)) {
-            ObjCStruct* elem = cstruct_array_get(ca, ci);
+            ObjCStruct* elem = cstruct_array_get(ca, (int)ci);
             if (unlikely(!elem)) {
                 runtime_error("内存不足", line);
                 return -1;
@@ -886,11 +886,11 @@
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
             }
-            int vci = (int)val_as_int(ivv);
-            if (unlikely(vci < 0 || vci >= view->array_dim)) {
-                char msg[128];
-                snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d",
-                         vci, view->array_dim);
+            int64_t vci = val_as_int(ivv);
+            if (unlikely(vci < 0 || vci >= (int64_t)view->array_dim)) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d",
+                         (long long)vci, view->array_dim);
                 if (!throw_runtime_error(msg, line)) return -1;
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
@@ -1013,10 +1013,10 @@
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
         }
-        int ci = (int)val_as_int(iv);
-        if (unlikely(ci < 0 || ci >= ca->count)) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %d, 长度 %d", ci, ca->count);
+        int64_t ci = val_as_int(iv);
+        if (unlikely(ci < 0 || ci >= (int64_t)ca->count)) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "cstruct 数组索引越界: 索引 %lld, 长度 %d", (long long)ci, ca->count);
             if (!throw_runtime_error(msg, line)) return -1;
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
