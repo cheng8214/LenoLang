@@ -692,19 +692,21 @@ static ObjAtomic* atomic_self(int argc, Value* args, const char* who) {
 static Value atomic_method_add(int argc, Value* args) {
     ObjAtomic* a = atomic_self(argc, args, "Atomic.add");
     if (!a || argc < 2 || !val_is_int(args[1])) { native_throw_error("Atomic.add 需要一个整数"); return val_null(); }
-    return val_int((double)atomic_add_impl(a, (int64_t)val_as_num(args[1])));
+    // ★ 2026-11-30：返回新值可能超 int48（累加久了）⇒ val_int_safe 升 bigint。
+    //   原来 `val_int((double)...)` 既过 double（>2^53 丢精度）又按 int48 截断。
+    return val_int_safe(atomic_add_impl(a, (int64_t)val_as_num(args[1])));
 }
 
 static Value atomic_method_sub(int argc, Value* args) {
     ObjAtomic* a = atomic_self(argc, args, "Atomic.sub");
     if (!a || argc < 2 || !val_is_int(args[1])) { native_throw_error("Atomic.sub 需要一个整数"); return val_null(); }
-    return val_int((double)atomic_sub_impl(a, (int64_t)val_as_num(args[1])));
+    return val_int_safe(atomic_sub_impl(a, (int64_t)val_as_num(args[1])));
 }
 
 static Value atomic_method_load(int argc, Value* args) {
     ObjAtomic* a = atomic_self(argc, args, "Atomic.load");
     if (!a) return val_null();
-    return val_int((double)atomic_load_impl(a));
+    return val_int_safe(atomic_load_impl(a));
 }
 
 static Value atomic_method_store(int argc, Value* args) {
@@ -717,7 +719,7 @@ static Value atomic_method_store(int argc, Value* args) {
 static Value atomic_method_swap(int argc, Value* args) {
     ObjAtomic* a = atomic_self(argc, args, "Atomic.swap");
     if (!a || argc < 2 || !val_is_int(args[1])) { native_throw_error("Atomic.swap 需要一个整数"); return val_null(); }
-    return val_int((double)atomic_swap_impl(a, (int64_t)val_as_num(args[1])));
+    return val_int_safe(atomic_swap_impl(a, (int64_t)val_as_num(args[1])));
 }
 
 static Value atomic_method_cas(int argc, Value* args) {

@@ -57,5 +57,15 @@ main() {
     assert_eq(maths.absi(-7), 7, "⑥absi 普通 int")
     assert_eq(maths.mod(10, 3), 1, "⑥mod 正常值")
 
+    // ⑦ 结果落在 int48 外（2026-11-30 修的静默截断）
+    //   · absi(INT48_MIN = -2^47) 取绝对值 = +2^47（超 int48）→ 原来 val_int 截成 -2^47 ✗
+    //   · mod 的结果可能超 int48（除数本身可到 int64）→ 原来同样被 val_int 掩高位 ✗
+    //   · next_pow2(2^48/2^50) 结果就是 2^48/2^50 → 原来 val_int 截成 0 ✗
+    assert_eq(maths.absi(-140737488355328) == 140737488355328, true, "⑦absi(INT48_MIN) 升 bigint")
+    assert_eq(maths.mod(985162418487301, 844424930131968) == 140737488355333, true, "⑦mod 结果超 int48")
+    assert_eq(maths.next_pow2(281474976710656) == 281474976710656, true, "⑦next_pow2(2^48)")
+    assert_eq(maths.next_pow2(1125899906842624) == 1125899906842624, true, "⑦next_pow2(2^50)")
+    assert_eq(maths.next_pow2(140737488355327) == 140737488355328, true, "⑦next_pow2(2^47-1)=2^47")
+
     print("test_maths_int_bigint passed（bigint / int48 边界 / 浮点 / mod 报错 / 老语义）")
 }

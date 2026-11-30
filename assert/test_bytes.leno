@@ -19,6 +19,15 @@ main() {
     assert_eq(bytes.read_u64(str, 0), 0x0807060504030201)
     print("  小端 u8/u16/u32/u64: OK")
 
+    // ★ 2026-11-30：read_u64 是**无符号**，≥2^63 必须给正的 bigint。
+    //   原来 `val_int_safe((int64_t)u)` 会把 0xFFFFFFFFFFFFFFFF 读成 -1（有符号位模式）✗
+    Array[int] allff = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+    assert_eq(bytes.read_u64(allff, 0) == 18446744073709551615, true, "read_u64 无符号最大值")
+    Array[int] hi = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]   // 2^63
+    assert_eq(bytes.read_u64(hi, 0) == 9223372036854775808, true, "read_u64(2^63) 为正")
+    assert_eq(bytes.read_i64(allff, 0), -1, "read_i64 仍按有符号（-1）")
+    print("  read_u64 无符号 / read_i64 有符号: OK")
+
     print("=== 大端 ===")
     assert_eq(bytes.read_u16be(arr, 0), 0x0102)
     assert_eq(bytes.read_u32be(arr, 0), 0x01020304)

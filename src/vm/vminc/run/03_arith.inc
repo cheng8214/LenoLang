@@ -657,7 +657,8 @@
                     ObjBigInt* bi = val_as_bigint(v);
                     R(a) = bi->is_negative ? bigint_neg(bi) : v;
                 } else {
-                    R(a) = val_as_int(v) < 0 ? val_int(-val_as_int(v)) : v;
+                    // ★ INT48_MIN = -2^47 取绝对值 = +2^47（超 int48）⇒ val_int_safe 升 bigint
+                    R(a) = val_as_int(v) < 0 ? val_int_safe(-val_as_int(v)) : v;
                 }
             } break;
             case MATHF_MINI:
@@ -684,7 +685,8 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                R(a) = val_int(leno_math_mod(u, v2));
+                // ★ 结果可能超 int48（mod(2^49+..., 3*2^48) = 2^47+5）⇒ val_int_safe 升 bigint
+                R(a) = val_int_safe(leno_math_mod(u, v2));
             } break;
             default:
                 R(a) = val_null();

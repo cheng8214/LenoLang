@@ -356,7 +356,9 @@ static Value math_absi(int argc, Value* args) {
         ObjBigInt* b = val_as_bigint(v);
         return b->is_negative ? bigint_neg(b) : v;
     }
-    return val_as_int(v) < 0 ? val_int(-val_as_int(v)) : v;
+    // ★ 2026-11-30：INT48_MIN = -2^47 取绝对值 = +2^47（超 int48）⇒ val_int_safe 升 bigint。
+    //   原来 val_int 会把 +2^47 截成 -2^47，实测 absi(-140737488355328) 返回负数。
+    return val_as_int(v) < 0 ? val_int_safe(-val_as_int(v)) : v;
 }
 
 static Value math_mini(int argc, Value* args) {
@@ -411,7 +413,10 @@ static Value math_mod(int argc, Value* args) {
         native_throw_error("mod() 除数不能为 0");
         return val_null();
     }
-    return val_int(leno_math_mod(u, b));
+    // ★ 2026-11-30：结果可能超 int48（如 mod(2^49+..., 3*2^48) = 2^47+5）⇒ 用 val_int_safe
+    //   升 bigint。原来 val_int 会按 48 位截断（实测 mod(985162418487301, 844424930131968)
+    //   得到 -140737488355323，应为 140737488355333）。
+    return val_int_safe(leno_math_mod(u, b));
 }
 
 // ==================== 模幂：pow_mod(base, exp, m) ====================
@@ -758,7 +763,9 @@ static Value math_next_pow2(int argc, Value* args) {
     if (n <= 1) return val_int(1);
     int64_t p = 1;
     while (p < n && p < (int64_t)1 << 62) p <<= 1;
-    return val_int(p);
+    // ★ 2026-11-30：p 可能超 int48（next_pow2(2^48) = 2^48）⇒ val_int_safe 升 bigint。
+    //   原来 val_int 按 48 位截断，实测 next_pow2(2^48)/next_pow2(2^50) 都算出 0。
+    return val_int_safe(p);
 }
 
 // ==================== 常量 ====================

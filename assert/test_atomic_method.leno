@@ -63,5 +63,14 @@ main() {
     assert_true((r.code as int) != 0, "⑤ 不存在的方法必须编译失败")
     assert_true(out.has("Atomic"), "⑤ 报错要点名 Atomic；实际：" + out)
 
-    print("test_atomic_method passed（Atomic 标注 + 实例方法 + 跨线程 80000 + 误用报错）")
+    // ==================== ⑥ 累加越过 int48 不截断 ====================
+    // 增量与初值都必须 ≤ int48（Atomic 只收 int48 增量），但**累加结果**可能超 int48
+    // （2^46 加两次 = 2^47）。原来返回 `val_int((double)...)` 会按 int48 截断（且过
+    // double 在 >2^53 丢精度）⇒ 越过 2^47 后变成错值。改 val_int_safe 升 bigint。
+    var big = threads.atomic(70368744177664)           // 2^46
+    assert_eq(big.add(70368744177664) == 140737488355328, true, "⑥ 累加越过 int48 给 bigint")
+    assert_eq(big.add(1) == 140737488355329, true, "⑥ 继续累加")
+    assert_eq(big.load() == 140737488355329, true, "⑥ load 与 add 一致")
+
+    print("test_atomic_method passed（Atomic 标注 + 实例方法 + 跨线程 80000 + 误用报错 + 越 int48 累加）")
 }

@@ -129,7 +129,16 @@ static Value bytes_read_impl(Value* args, BytesKind kind, int big_endian, const 
     case BK_U16: return val_int((int64_t)u);
     case BK_U32: return val_int((int64_t)u);
     // u64 可能超出 int48 ⇒ 交给 val_int_safe（超出走装箱表示，不静默截断）
-    case BK_U64: return val_int_safe((int64_t)u);
+    case BK_U64:
+        // ★ 2026-11-30：u64 是**无符号**，≥2^63 时 `(int64_t)u` 会变负数
+        //   （实测 read_u64(0xFFFFFFFFFFFFFFFF) 读成 -1），与文档"对外仍是 int、
+        //    可正常比较/打印"矛盾 ⇒ 超 int64 正半轴按无符号 bigint 返回。
+        if (u > (uint64_t)INT64_MAX) {
+            char ubuf[32];
+            snprintf(ubuf, sizeof(ubuf), "%llu", (unsigned long long)u);
+            return val_bigint_from_string(ubuf);
+        }
+        return val_int_safe((int64_t)u);
     case BK_I16: return val_int((int64_t)(int16_t)(uint16_t)u);
     case BK_I32: return val_int((int64_t)(int32_t)(uint32_t)u);
     case BK_I64: return val_int_safe((int64_t)u);
