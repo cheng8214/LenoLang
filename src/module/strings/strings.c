@@ -372,16 +372,25 @@ static Value str_replace(int argc, Value* args) {
 //   · 索引按 **Unicode 字符**（不是字节）计算
 //
 // ⚠ 迁移说明：旧口径 [start, end) 的等价新写法是 `slice(start, end - 1)`（已全仓改完）。
+// 下标参数 → int64（切片类函数专用）。
+//   ⚠ 直接 `int start = val_as_int(args[1])` 会把 int48 > INT32_MAX 的实参截断
+//   （`strings.slice(s, 4294967296, 4)` 的起点变 0 ⇒ 返回整串；2026-11-30 修）。
+static int64_t str_arg_i64(Value v) {
+    if (val_is_int(v)) return val_as_int(v);
+    if (val_is_bigint(v)) return bigint_to_int64(val_as_bigint(v));
+    return (int64_t)value_to_double(v);
+}
+
 static Value str_slice(int argc, Value* args) {
     (void)argc;
     ObjString* str = (ObjString*)val_as_obj(args[0]);
     int char_len = str_char_len_of(str);
 
-    int start = val_as_int(args[1]);
-    int end = val_as_int(args[2]);
+    int64_t start = str_arg_i64(args[1]);
+    int64_t end = str_arg_i64(args[2]);
 
     // 负起点：从末尾数（与旧行为一致 ✓）
-    if (start < 0) start = char_len + start;
+    if (start < 0) start = (int64_t)char_len + start;
     if (start < 0) start = 0;
 
     // 负终点 ⇒ 空串（见上面的口径说明）
@@ -394,11 +403,11 @@ static Value str_slice(int argc, Value* args) {
         return val_obj((Object*)str_copy("", 0));
     }
 
-    int nchars = end - start + 1;
-    int byte_start = utf8_char_offset(str->chars, str->len, start);
+    int nchars = (int)(end - start + 1);
+    int byte_start = utf8_char_offset(str->chars, str->len, (int)start);
     int byte_end = (start + nchars >= char_len)
                        ? str->len
-                       : utf8_char_offset(str->chars, str->len, start + nchars);
+                       : utf8_char_offset(str->chars, str->len, (int)(start + nchars));
     int new_len = byte_end - byte_start;
 
     ObjString* result = str_copy(str->chars + byte_start, new_len);
@@ -413,11 +422,11 @@ static Value str_take(int argc, Value* args) {
     ObjString* str = (ObjString*)val_as_obj(args[0]);
     int char_len = str_char_len_of(str);
     
-    int start = val_as_int(args[1]);
-    int length = val_as_int(args[2]);
+    int64_t start = str_arg_i64(args[1]);
+    int64_t length = str_arg_i64(args[2]);
     
     // 处理负数索引
-    if (start < 0) start = char_len + start;
+    if (start < 0) start = (int64_t)char_len + start;
     
     // 边界检查
     if (start < 0) start = 0;
@@ -429,8 +438,8 @@ static Value str_take(int argc, Value* args) {
         return val_obj((Object*)str_copy("", 0));
     }
     
-    int byte_start = utf8_char_offset(str->chars, str->len, start);
-    int byte_end = utf8_char_offset(str->chars, str->len, start + length);
+    int byte_start = utf8_char_offset(str->chars, str->len, (int)start);
+    int byte_end = utf8_char_offset(str->chars, str->len, (int)(start + length));
     int new_len = byte_end - byte_start;
     
     ObjString* result = str_copy(str->chars + byte_start, new_len);
@@ -451,11 +460,11 @@ static Value str_byte_slice(int argc, Value* args) {
     ObjString* str = (ObjString*)val_as_obj(args[0]);
     int byte_len = str->len;
 
-    int start = val_as_int(args[1]);
-    int end = val_as_int(args[2]);
+    int64_t start = str_arg_i64(args[1]);
+    int64_t end = str_arg_i64(args[2]);
 
     // 负起点：从末尾数（基于字节长度，与旧行为一致 ✓）
-    if (start < 0) start = byte_len + start;
+    if (start < 0) start = (int64_t)byte_len + start;
     if (start < 0) start = 0;
 
     // 负终点 ⇒ 空串（与 str_slice 同口径）
@@ -468,8 +477,8 @@ static Value str_byte_slice(int argc, Value* args) {
         return val_obj((Object*)str_copy("", 0));
     }
 
-    int new_len = end - start + 1;
-    ObjString* result = str_copy(str->chars + start, new_len);
+    int new_len = (int)(end - start + 1);
+    ObjString* result = str_copy(str->chars + (int)start, new_len);
     if (!result) return val_null();
 
     return val_obj((Object*)result);
@@ -510,12 +519,19 @@ static Value str_reverse(int argc, Value* args) {
 static Value str_rep(int argc, Value* args) {
     (void)argc;
     ObjString* str = (ObjString*)val_as_obj(args[0]);
-    int n = val_as_int(args[1]);
-    
-    if (n <= 0 || str->len == 0) {
+    // ⚠ 不能 `int n = val_as_int(args[1])`：实参是 bigint 时 val_as_int 取的是**对象指针低位**
+    //   （实测 `strings.rep("ab", 9223372036854775807)` 得到的长度每次都不同、甚至分配 ~1GB），
+    //   必须按 int64 取再判上限（2026-11-30 修）。
+    int64_t n64 = str_arg_i64(args[1]);
+    if (n64 <= 0 || str->len == 0) {
         return val_obj((Object*)str_copy("", 0));
     }
-    
+    if (n64 > (int64_t)INT_MAX / (int64_t)str->len) {
+        native_throw_error("结果字符串太长");
+        return val_null();
+    }
+    int n = (int)n64;
+
     long total_len = (long)str->len * n;
     if (total_len > INT_MAX) {
         native_throw_error("结果字符串太长");
@@ -543,20 +559,20 @@ static Value str_byte(int argc, Value* args) {
     int len = str->len;
     
     // 默认获取第1个字符（0-based索引）
-    int pos = 0;
+    int64_t pos = 0;
     if (argc >= 2) {
-        pos = val_as_int(args[1]);
+        pos = str_arg_i64(args[1]);   // ⚠ 不能 (int) 截断：2^32 会变成 0 ⇒ 静默取第 0 个
     }
     
     // 处理负数索引（-1表示最后一个字符）
-    if (pos < 0) pos = len + pos;
+    if (pos < 0) pos = (int64_t)len + pos;
     
     // 边界检查
     if (pos < 0 || pos >= len) {
         return val_null();  // 越界返回null
     }
     
-    return val_int((unsigned char)str->chars[pos]);
+    return val_int((unsigned char)str->chars[(int)pos]);
 }
 
 // 9. 新增：从ASCII码创建字符串
@@ -571,7 +587,7 @@ static Value str_char(int argc, Value* args) {
     if (!result) return val_null();
     
     for (int i = 0; i < argc; i++) {
-        int code = val_as_int(args[i]);
+        int64_t code = str_arg_i64(args[i]);   // ⚠ 不能 (int) 截断：2^32 会变 0 ⇒ 静默写出 NUL
         if (code < 0 || code > 255) {
             native_throw_error("ASCII码必须在0-255之间");
             return val_null();
@@ -593,9 +609,9 @@ static Value str_find(int argc, Value* args) {
     ObjString* pattern = (ObjString*)val_as_obj(args[1]);
     
     // 起始位置（可选，默认为0，0-indexed，字符索引）
-    int start = 0;
+    int64_t start = 0;
     if (argc >= 3) {
-        start = val_as_int(args[2]);
+        start = str_arg_i64(args[2]);
     }
     
     // 是否使用纯文本匹配（可选，默认为false）
@@ -606,7 +622,7 @@ static Value str_find(int argc, Value* args) {
     
     // 处理负数起始位置（字符索引）
     int char_len = str_char_len_of(str);
-    if (start < 0) start = char_len + start;
+    if (start < 0) start = (int64_t)char_len + start;
     if (start < 0) start = 0;
     
     if (start > char_len) {
@@ -615,11 +631,11 @@ static Value str_find(int argc, Value* args) {
     
     if (pattern->len == 0) {
         // 空模式匹配起始位置
-        return val_int(start);
+        return val_int_safe(start);
     }
     
     // 将字符起始位置转换为字节偏移
-    int byte_start = utf8_char_offset(str->chars, str->len, start);
+    int byte_start = utf8_char_offset(str->chars, str->len, (int)start);
     
     if (plain) {
         // 纯文本查找（不使用模式匹配）
@@ -693,18 +709,18 @@ static Value str_rfind(int argc, Value* args) {
     int char_len = str_char_len_of(str);
 
     // 上界（字符索引，**含**）—— 允许的匹配起点不能超过它；默认 = 整串末尾
-    int last = char_len;
-    if (argc >= 3 && val_is_int(args[2])) {
-        last = val_as_int(args[2]);
-        if (last < 0) last = char_len + last;         // 与 find 的负起点同口径
+    int64_t last = char_len;
+    if (argc >= 3 && val_is_num(args[2])) {
+        last = str_arg_i64(args[2]);
+        if (last < 0) last = (int64_t)char_len + last;   // 与 find 的负起点同口径
     }
     if (last > char_len) last = char_len;
     if (last < -1) last = -1;                         // 夹到 -1：区间空 ⇒ 下面直接 -1
 
-    if (pattern->len == 0) return val_int(last);       // 空模式：对称于 find 返回 start
+    if (pattern->len == 0) return val_int_safe(last);  // 空模式：对称于 find 返回 start
     if (last < 0) return val_int(-1);
 
-    int byte_limit = utf8_char_offset(str->chars, str->len, last + 1);  // 起点必须 < byte_limit
+    int byte_limit = utf8_char_offset(str->chars, str->len, (int)(last + 1));  // 起点必须 < byte_limit
 
     int found_byte = -1;
     const char* p = str->chars;
@@ -729,14 +745,14 @@ static Value str_byte_find(int argc, Value* args) {
     ObjString* pattern = (ObjString*)val_as_obj(args[1]);
 
     // 起始字节偏移（可选，默认为0）
-    int start = 0;
+    int64_t start = 0;
     if (argc >= 3) {
-        start = val_as_int(args[2]);
+        start = str_arg_i64(args[2]);
     }
 
     // 处理负数起始位置（基于字节长度）
     int byte_len = str->len;
-    if (start < 0) start = byte_len + start;
+    if (start < 0) start = (int64_t)byte_len + start;
     if (start < 0) start = 0;
 
     if (start > byte_len) {
@@ -745,12 +761,12 @@ static Value str_byte_find(int argc, Value* args) {
 
     if (pattern->len == 0) {
         // 空模式匹配起始位置
-        return val_int(start);
+        return val_int_safe(start);
     }
 
     // 二进制安全搜索：使用 memcmp 逐字节比较
     int max_off = byte_len - pattern->len;
-    for (int i = start; i <= max_off; i++) {
+    for (int i = (int)start; i <= max_off; i++) {
         if (memcmp(str->chars + i, pattern->chars, pattern->len) == 0) {
             return val_int(i);
         }
@@ -1671,7 +1687,13 @@ static Value str_count(int argc, Value* args) {
 static Value str_pad_start(int argc, Value* args) {
     (void)argc;
     ObjString* str = (ObjString*)val_as_obj(args[0]);
-    int target_len = val_as_int(args[1]);
+    // ⚠ 目标长度先按 int64 取：实参是 bigint 时 val_as_int 取的是指针低位（结果每次不同）
+    int64_t target_len64 = str_arg_i64(args[1]);
+    if (target_len64 > INT_MAX) {
+        native_throw_error("结果字符串太长");
+        return val_null();
+    }
+    int target_len = (int)target_len64;
     
     // 获取填充字符，默认为空格
     // ★ 2026-11-02：按**字符**（码点）计长，且填充字符可以是多字节（如 "中"）。
@@ -1723,7 +1745,13 @@ static Value str_pad_start(int argc, Value* args) {
 static Value str_pad_end(int argc, Value* args) {
     (void)argc;
     ObjString* str = (ObjString*)val_as_obj(args[0]);
-    int target_len = val_as_int(args[1]);
+    // ⚠ 目标长度先按 int64 取：实参是 bigint 时 val_as_int 取的是指针低位（结果每次不同）
+    int64_t target_len64 = str_arg_i64(args[1]);
+    if (target_len64 > INT_MAX) {
+        native_throw_error("结果字符串太长");
+        return val_null();
+    }
+    int target_len = (int)target_len64;
     
     // 获取填充字符，默认为空格（口径与 str_pad_start 完全一致，见那里的说明）
     const char* pad_chars = " ";
@@ -2170,13 +2198,13 @@ static Value str_codepoint_at(int argc, Value* args) {
     (void)argc;
     ObjString* s = (ObjString*)val_as_obj(args[0]);
 
-    int ci = 0;
-    if (argc >= 2 && val_is_int(args[1])) ci = (int)val_as_int(args[1]);
+    int64_t ci = 0;
+    if (argc >= 2 && val_is_num(args[1])) ci = str_arg_i64(args[1]);
     int nchars = str_char_len_of(s);   // 惰性串需补算（见 leno_value.h）
-    if (ci < 0) ci = nchars + ci;
+    if (ci < 0) ci = (int64_t)nchars + ci;
     if (ci < 0 || ci >= nchars) return val_null();
 
-    int off = utf8_char_offset(s->chars, s->len, ci);
+    int off = utf8_char_offset(s->chars, s->len, (int)ci);
     if (off < 0 || off >= s->len) return val_null();
 
     const unsigned char* p = (const unsigned char*)(s->chars + off);
