@@ -15,13 +15,13 @@ D:\CLeno\LenoDocsSrc\
 ├── site\               ← 生成好的 HTML 站点（官网首页 + download.html + 138 篇 + 搜索索引，**产物**）
 ├── dl\                 ← 官网自托管的发行包（`/dl/...` 从这里发；**不放进 site/**，构建会整目录替换）
 ├── build_html.leno     ← 生成器（纯 Leno + LenoMarkdown，不再用 python）
-├── serve.leno          ← 官网/文档站的 HTTP 服务（LenoHTTP；`leno.exe serve.leno [端口] [host] [workers]`）
+├── lenodocs.leno       ← 官网/文档站的 HTTP 服务（LenoHTTP；`leno.exe lenodocs.leno [端口] [host] [workers]`）
 └── _tpl\               ← 页面模板 / CSS / 分类表 / 下载数据（dl_data.leno）
 ```
 
 - **本仓库没有 `docs/`**。要看文档：打开 `D:\CLeno\LenoDocsSrc\site\index.html`（带全文搜索）。
   `index.html` 现在是**官网首页**：下载（链 Releases）/ 用 Leno 写的软件 / 最近更新（构建时取 git log）/ 文档目录；
-  本地起站：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe serve.leno`（默认 127.0.0.1:8095）。
+  本地起站：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe lenodocs.leno`（默认 127.0.0.1:8095）。
 - 改/加文档：改 md → `cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
   （整目录重建 `site/`；旧版 `build_html.py` 已删除，别照着以前的笔记去 `python build_html.py`）。
 - 代码注释里引用文档写 `LenoDocsSrc/site/<名字>.html`（如 `LenoDocsSrc/site/语言陷阱速查.html`）；
@@ -607,6 +607,8 @@ build_vm.bat
 | 表格行写成 `rows.add([s.title, s.artist, s.album])` | **列顺序即契约**：插一列要改所有构造点，漏一处就**串列**（不报错、看着像数据错） | 用 `tb.set_struct_keys([...])` + `tb.add_struct(s)`（2026-11-10 起）：映射只写一次，写在表头旁边 |
 | `S s = S`（把**类型名**当值） | 2026-11-10 前**静默编过**，运行期 `_str(s)` 得到字符串 `"S"`（实测） | 现在编译期报「'S' 是类型名，不能当值用」；要实例化写 `new S()` |
 | `switch a { case B.x … }`（case 用**另一个 enum** 的成员） | 两个 int 枚举的成员都是整数，数值撞上就**静默命中错误分支**（实测 A.x=0/B.x=0 走了 B.x 那条） | 现在编译期报错；要用同一 enum 的成员，或改 `case is` 做类型分支 |
+| `var packed = …`（变量名用 `packed`） | 它是 cstruct 的布局修饰符 ⇒ 解析器在**使用点**报「期望 'cstruct' 或 'union' 关键字」，报错行还偏后，极难看出是名字问题（2026-11-30 实测） | 改名（`pairs` / `raw`…） |
+| `f(if c then a else b)`、`[if c then a else b, x]`（三元当实参 / 数组元素） | 解析器把 `if` 按**语句**处理 ⇒ 报「if 语句体必须用大括号」，错误位置还会漂到后面几行 | 先赋局部量：`var v = if c then a else b`，再传 `v` |
 
 ---
 
