@@ -66,5 +66,22 @@ main()
     assert_eq(format(""), "")
     assert_eq(format("no placeholders"), "no placeholders")
 
+    // ========== 大宽度 / 大精度（2026-11-30 修的越界读崩溃）==========
+    // 背景：str_format 原来用固定 `char temp_buf[1024]` 做 snprintf。宽度/精度很大时
+    //   snprintf 会**截断**，但返回值仍是"应有长度"（如 1000000）——旧的 APPEND_TEMP
+    //   按返回值 memcpy ⇒ 越界读栈，`format("%1000000d", 42)` 直接 SIGSEGV（崩溃且不受
+    //   try/catch 约束）。修复后按宽度/精度给堆缓冲，输出长度必须精确。
+    var w1k = format("%1000d", 42)
+    assert_eq(w1k.len(), 1000)
+    assert_eq(w1k.byte_len(), 1000)
+    var w100k = format("%100000d", 7)
+    assert_eq(w100k.len(), 100000)
+    assert_eq(w100k.byte_len(), 100000)
+    var p10k = format("%.10000f", 1.5)
+    assert_eq(p10k.len(), 10002)        // "1." + 10000 位小数
+    // 中文宽度按字符算（%s 分支）
+    var cw = format("%-6s|", "中文")
+    assert_eq(cw, "中文    |")
+
     print("test_format passed")
 }

@@ -845,10 +845,15 @@ static Value str_format(int argc, Value* args) {
     } while(0)
     
     // 辅助宏：将 temp_buf 内容追加到 result
+    // ★ 夹取到实际写入长度：snprintf 截断时返回值是"应有长度"（可能远大于缓冲），
+    //   直接按它 memcpy 会越界读。（正常情况下 temp_cap 已按宽度/精度放大，不会截断；
+    //   这里只是 >1e8 上限回落时的安全网。）
     #define APPEND_TEMP() do { \
-        ENSURE_BUF(temp_len); \
-        memcpy(result + result_len, temp_buf, temp_len); \
-        result_len += temp_len; \
+        int _actual = temp_len; \
+        if (_actual > temp_cap - 1) _actual = temp_cap - 1; \
+        ENSURE_BUF(_actual); \
+        memcpy(result + result_len, temp_buf, _actual); \
+        result_len += _actual; \
     } while(0)
     
     // 辅助函数：将字符串直接写入 result（不经过 temp_buf，避免截断）
@@ -919,7 +924,7 @@ static Value str_format(int argc, Value* args) {
         bool has_width = false;
         while (i < fmt_len && fmt_str[i] >= '0' && fmt_str[i] <= '9') {
             has_width = true;
-            width = width * 10 + (fmt_str[i] - '0');
+            if (width < 100000000) width = width * 10 + (fmt_str[i] - '0');  // 防 int 溢出（10 位以上的宽度）
             i++;
         }
         if (i >= fmt_len) break;
@@ -930,7 +935,7 @@ static Value str_format(int argc, Value* args) {
             i++;
             precision = 0;
             while (i < fmt_len && fmt_str[i] >= '0' && fmt_str[i] <= '9') {
-                precision = precision * 10 + (fmt_str[i] - '0');
+                if (precision < 100000000) precision = precision * 10 + (fmt_str[i] - '0');  // 防溢出
                 i++;
             }
         }
@@ -962,8 +967,18 @@ static Value str_format(int argc, Value* args) {
             continue;
         }
         
-        // 用于格式化输出的临时缓冲区（足够大以容纳宽格式化结果）
-        char temp_buf[1024];
+        // 临时缓冲：宽度/精度可能很大（`$"{x:1000000d}"`），固定 1024 栈缓冲会被 snprintf
+        // **截断**，而 snprintf 的**返回值仍是"应有长度"**（如 1000000）——旧的 APPEND_TEMP
+        // 直接 memcpy 这么多字节 ⇒ 越界读栈、直接 SIGSEGV（实测 width=1000000 崩）。
+        // 这里按需给堆缓冲；>1e8 的 width 收上限（超了回落成截断，见 APPEND_TEMP 的夹取）。
+        long long _need_ll = (long long)width + (long long)precision + 350;
+        if (_need_ll > 100000000LL) _need_ll = 100000000LL;   // 100MB 上限
+        if (_need_ll < 1024) _need_ll = 1024;
+        int temp_cap = (int)_need_ll;
+        char  _stack_buf[1024];
+        char* _heap_buf = (temp_cap > 1024) ? (char*)malloc((size_t)temp_cap) : NULL;
+        if (temp_cap > 1024 && !_heap_buf) { free(result); return val_null(); }
+        char* temp_buf = _heap_buf ? _heap_buf : _stack_buf;
         int temp_len = 0;
         
         switch (spec) {
@@ -1012,12 +1027,12 @@ static Value str_format(int argc, Value* args) {
                     if (val_is_int(args[arg_idx])) {
                         printf_fmt[pf_len++] = 'd';
                         printf_fmt[pf_len] = '\0';
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
                         APPEND_TEMP();
                     } else if (val_is_float(args[arg_idx])) {
                         printf_fmt[pf_len++] = 'f';
                         printf_fmt[pf_len] = '\0';
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_num(args[arg_idx]));
                         APPEND_TEMP();
                     } else if (val_is_bool(args[arg_idx])) {
                         const char* bs = val_as_bool(args[arg_idx]) ? "true" : "false";
@@ -1045,11 +1060,11 @@ static Value str_format(int argc, Value* args) {
                             APPEND_STR("<type_error>", 11);
                         }
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<value>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<value>");
                         APPEND_TEMP();
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                     APPEND_TEMP();
                 }
                 arg_idx++;
@@ -1063,12 +1078,12 @@ static Value str_format(int argc, Value* args) {
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
                         // float → int 截断
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
                     } else if (val_is_bool(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_bool(args[arg_idx]) ? 1 : 0);
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_bool(args[arg_idx]) ? 1 : 0);
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 10, 0);
@@ -1077,16 +1092,16 @@ static Value str_format(int argc, Value* args) {
                             free(bs);
                             temp_len = 0;
                         } else {
-                            temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                            temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         }
                         APPEND_TEMP();
                         arg_idx++;
                         break;
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1099,9 +1114,9 @@ static Value str_format(int argc, Value* args) {
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, (unsigned int)val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned int)val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, (unsigned int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (unsigned int)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // bigint：按十进制精确输出（无固定位宽，不模拟 unsigned 回绕）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 10, 0);
@@ -1110,16 +1125,16 @@ static Value str_format(int argc, Value* args) {
                             free(bs);
                             temp_len = 0;
                         } else {
-                            temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                            temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         }
                         APPEND_TEMP();
                         arg_idx++;
                         break;
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1143,9 +1158,9 @@ static Value str_format(int argc, Value* args) {
                     } else {
                         val = 0;
                     }
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val);
+                    temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val);
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1170,9 +1185,9 @@ static Value str_format(int argc, Value* args) {
                     } else {
                         val = 0;
                     }
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val);
+                    temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val);
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1197,9 +1212,9 @@ static Value str_format(int argc, Value* args) {
                     } else {
                         val = 0;
                     }
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val);
+                    temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val);
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1232,9 +1247,9 @@ static Value str_format(int argc, Value* args) {
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 按 16 进制精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 16, spec == 'X');
@@ -1244,16 +1259,16 @@ static Value str_format(int argc, Value* args) {
                             free(bs);
                             temp_len = 0;
                         } else {
-                            temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                            temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         }
                         APPEND_TEMP();
                         arg_idx++;
                         break;
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1266,9 +1281,9 @@ static Value str_format(int argc, Value* args) {
                 printf_fmt[pf_len] = '\0';
                 if (arg_idx < argc) {
                     if (val_is_int(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
                     } else if (val_is_float(args[arg_idx])) {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), printf_fmt, (int)val_as_num(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (int)val_as_num(args[arg_idx]));
                     } else if (val_is_bigint(args[arg_idx])) {
                         // ★ 2026-11-11：bigint 按 8 进制精确输出（此前 `<type_error>`）
                         char* bs = bigint_to_base_string(val_as_bigint(args[arg_idx]), 8, 0);
@@ -1278,16 +1293,16 @@ static Value str_format(int argc, Value* args) {
                             free(bs);
                             temp_len = 0;
                         } else {
-                            temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                            temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         }
                         APPEND_TEMP();
                         arg_idx++;
                         break;
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                 }
                 APPEND_TEMP();
                 arg_idx++;
@@ -1318,7 +1333,7 @@ static Value str_format(int argc, Value* args) {
                     } else if (val_is_float(args[arg_idx])) {
                         val = (unsigned int)val_as_num(args[arg_idx]);
                     } else {
-                        temp_len = snprintf(temp_buf, sizeof(temp_buf), "<type_error>");
+                        temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         APPEND_TEMP();
                         arg_idx++;
                         break;
@@ -1366,7 +1381,7 @@ static Value str_format(int argc, Value* args) {
                         APPEND_TEMP();
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                     APPEND_TEMP();
                 }
                 arg_idx++;
@@ -1408,7 +1423,7 @@ static Value str_format(int argc, Value* args) {
                         APPEND_STR(bs, blen);
                     }
                 } else {
-                    temp_len = snprintf(temp_buf, sizeof(temp_buf), "<missing>");
+                    temp_len = snprintf(temp_buf, temp_cap, "<missing>");
                     APPEND_TEMP();
                 }
                 arg_idx++;
@@ -1430,6 +1445,7 @@ static Value str_format(int argc, Value* args) {
                 break;
             }
         }
+        if (_heap_buf) { free(_heap_buf); _heap_buf = NULL; }
     }
     
     #undef ENSURE_BUF
