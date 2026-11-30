@@ -51,6 +51,12 @@ export func setTipDelay(int ms) { _tipDelay = ms }
 //   全部控件处理完后由 tipEndMotion 统一决定是否清除。
 export func tipBeginMotion() { _tipReported = false }
 
+// 本帧（当前 motion 事件）是否有控件上报过 tip。
+// ★ 2026-11-30（Aria 实测反哺）：控件级模态会**吞掉** motion（见 sdl_window 的派发闸门）⇒
+//   背景控件收不到"指针已离开"，它们用 `tipReportEx(owner,…)` 弹出的气泡没人清。
+//   Window 在那里用这个查询补一次仲裁：模态自己没上报 ⇒ 清掉残留气泡 ✓
+export func tipReported(): bool { return _tipReported }
+
 // 设置当前鼠标交互的窗口 ID（由 Window 在分发 motion 事件前调用）。
 export func tipSetWindow(int wid) { _tipWindowId = wid }
 

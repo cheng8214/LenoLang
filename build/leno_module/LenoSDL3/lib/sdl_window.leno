@@ -3119,6 +3119,13 @@ pri func _tickDt(int wid): float {
                                     and mmy >= _moYs[mi] and mmy <= _moYs[mi] + _moHhs[mi] {
                                     modalHit = true
                                     mw.process(ev)
+                                    // ★ 2026-11-30（Aria 实测反哺）：模态**独吞**了这条 motion ⇒
+                                    //   背景控件再也收不到"指针已离开"，它们用 `tipReportEx(owner,…)`
+                                    //   弹出的气泡**没有人清**（有主气泡不参与 tipEndMotion 的仲裁）。
+                                    //   实测：歌词浮层开着时，鼠标从底栏进度条移进频谱区，进度条的
+                                    //   "光标处时间"气泡一直留在屏幕上（用户报告为"悬停到波浪条上也弹"）。
+                                    //   这里补一次仲裁：本帧模态自己没上报 tip ⇒ 清掉残留气泡 ✓
+                                    if ev.isMouseMotion() and not tip.tipReported() { tip.tipClear() }
                                 }
                             }
                         }
