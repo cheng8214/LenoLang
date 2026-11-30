@@ -62,5 +62,16 @@ main() {
     assert_eq(sliced.len(), 2)
     print("[PASS] 测试6: 切片不修改原数组")
 
+    // 测试7: 结束下标 > INT32_MAX（int48）不能因 (int) 截断而变成空切片（2026-11-30 修）
+    //   旧 `(int)value_to_double(end)` 对 2^32 是 UB ⇒ end=-1 ⇒ 空结果（应取整段）
+    Array[int] a7 = [1, 2, 3, 4, 5]
+    assert_eq(a7[0:4294967296].len(), 5)
+    assert_eq(a7[0:4294967296][4], 5)
+    // 起点 > INT32_MAX ⇒ 越界起点 ⇒ 空（旧实现截断成负数 ⇒ 从末尾数 ⇒ 返回整段）
+    assert_eq(a7[4294967296:].len(), 0)
+    assert_eq("abcde"[0:4294967296], "abcde")
+    assert_eq("abcde"[4294967296:], "")
+    print("[PASS] 测试7: 超大切片下标不截断")
+
     print("test_array_slice all passed")
 }

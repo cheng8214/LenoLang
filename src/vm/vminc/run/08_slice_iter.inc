@@ -8,7 +8,7 @@
         if (likely(val_is_obj(obj_val) && val_as_obj(obj_val)->type == OBJ_ARRAY)) {
             ObjArray* arr = (ObjArray*)val_as_obj(obj_val);
             int arr_len = arr->count;
-            int start_idx = 0, end_idx = arr_len - 1;
+            int64_t start_idx = 0, end_idx = arr_len - 1;
 
             if (!val_is_null(start_val)) {
                 if (unlikely(!val_is_num(start_val))) {
@@ -16,9 +16,11 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                start_idx = (int)value_to_double(start_val);
+                // ⚠ 下标用 int64 取：int48 > INT32_MAX 时 `(int)` 是 UB（2^32 实测变 INT_MIN）
+                //   ⇒ `a[2^32:]` 被钳成 0 返回整串（应空）。2026-11-30 修。
+                start_idx = vm_index_i64(start_val);
                 // ★ 2026-10-10：负起点从末尾数（与方法 `slice` 同口径；此前一律钳到 0）
-                if (start_idx < 0) start_idx = arr_len + start_idx;
+                if (start_idx < 0) start_idx = (int64_t)arr_len + start_idx;
                 if (start_idx < 0) start_idx = 0;
                 if (start_idx > arr_len) start_idx = arr_len;
             }
@@ -28,14 +30,14 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                end_idx = (int)value_to_double(end_val);
+                end_idx = vm_index_i64(end_val);
                 // ★ 2026-10-10：**终点不支持负索引**（与方法 `slice` 同口径）—— 置 -1 ⇒
                 //   slice_len/nchars 变负 ⇒ 下面钳成 0 ⇒ 空结果 ✓（此前钳到 0 ⇒ 会给第一个元素）
                 if (end_idx < 0) end_idx = -1;
                 if (end_idx >= arr_len) end_idx = arr_len - 1;
             }
 
-            int slice_len = end_idx - start_idx + 1;
+            int slice_len = (int)(end_idx - start_idx + 1);
             if (slice_len < 0) slice_len = 0;
             ObjArray* result = arr_new(slice_len > 0 ? slice_len : 1);
             if (unlikely(!result)) {
@@ -43,7 +45,7 @@
                 return -1;
             }
             for (int i = 0; i < slice_len; i++) {
-                arr_write(result, i, arr->elements[start_idx + i]);
+                arr_write(result, i, arr->elements[(int)start_idx + i]);
             }
             R(a) = val_obj((Object*)result);
             DISPATCH();
@@ -52,7 +54,7 @@
         if (val_is_obj(obj_val) && val_as_obj(obj_val)->type == OBJ_STRING) {
             ObjString* s = (ObjString*)val_as_obj(obj_val);
             int arr_len = str_char_len_of(s);   // 大块串的 char_len 可能是惰性未算 ✓
-            int start_idx = 0, end_idx = arr_len - 1;
+            int64_t start_idx = 0, end_idx = arr_len - 1;
 
             if (!val_is_null(start_val)) {
                 if (unlikely(!val_is_num(start_val))) {
@@ -60,9 +62,9 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                start_idx = (int)value_to_double(start_val);
+                start_idx = vm_index_i64(start_val);
                 // ★ 2026-10-10：负起点从末尾数（与方法 `slice` 同口径；此前一律钳到 0）
-                if (start_idx < 0) start_idx = arr_len + start_idx;
+                if (start_idx < 0) start_idx = (int64_t)arr_len + start_idx;
                 if (start_idx < 0) start_idx = 0;
                 if (start_idx > arr_len) start_idx = arr_len;
             }
@@ -72,23 +74,23 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                end_idx = (int)value_to_double(end_val);
+                end_idx = vm_index_i64(end_val);
                 // ★ 2026-10-10：**终点不支持负索引**（与方法 `slice` 同口径）—— 置 -1 ⇒
                 //   slice_len/nchars 变负 ⇒ 下面钳成 0 ⇒ 空结果 ✓（此前钳到 0 ⇒ 会给第一个元素）
                 if (end_idx < 0) end_idx = -1;
                 if (end_idx >= arr_len) end_idx = arr_len - 1;
             }
 
-            int nchars = end_idx - start_idx + 1;
+            int nchars = (int)(end_idx - start_idx + 1);
             if (nchars < 0) nchars = 0;
             if (nchars == 0) {
                 R(a) = val_obj((Object*)str_new("", 0));
                 DISPATCH();
             }
-            int byte_start = utf8_char_offset(s->chars, s->len, start_idx);
+            int byte_start = utf8_char_offset(s->chars, s->len, (int)start_idx);
             int byte_end = (start_idx + nchars >= arr_len)
                                ? s->len
-                               : utf8_char_offset(s->chars, s->len, start_idx + nchars);
+                               : utf8_char_offset(s->chars, s->len, (int)(start_idx + nchars));
             R(a) = val_obj((Object*)str_new(&s->chars[byte_start], byte_end - byte_start));
             DISPATCH();
         }
@@ -101,7 +103,7 @@
         if (val_is_obj(obj_val) && val_as_obj(obj_val)->type == OBJ_CSTRUCT_ARRAY_VIEW) {
             ObjCStructArrayView* view = (ObjCStructArrayView*)val_as_obj(obj_val);
             int arr_len = view->array_dim;
-            int start_idx = 0, end_idx = arr_len - 1;
+            int64_t start_idx = 0, end_idx = arr_len - 1;
 
             if (!val_is_null(start_val)) {
                 if (unlikely(!val_is_num(start_val))) {
@@ -109,8 +111,8 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                start_idx = (int)value_to_double(start_val);
-                if (start_idx < 0) start_idx = arr_len + start_idx;
+                start_idx = vm_index_i64(start_val);
+                if (start_idx < 0) start_idx = (int64_t)arr_len + start_idx;
                 if (start_idx < 0) start_idx = 0;
                 if (start_idx > arr_len) start_idx = arr_len;
             }
@@ -120,12 +122,12 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                end_idx = (int)value_to_double(end_val);
+                end_idx = vm_index_i64(end_val);
                 if (end_idx < 0) end_idx = -1;
                 if (end_idx >= arr_len) end_idx = arr_len - 1;
             }
 
-            int slice_len = end_idx - start_idx + 1;
+            int slice_len = (int)(end_idx - start_idx + 1);
             if (slice_len < 0) slice_len = 0;
             ObjArray* result = arr_new(slice_len > 0 ? slice_len : 1);
             if (unlikely(!result)) {
@@ -177,10 +179,10 @@
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
         }
-        int index = (int)value_to_double(idx_val);
+        int64_t index = vm_index_i64(idx_val);
 
         if (val_is_num(obj_val)) {
-            R(a) = val_int(index);
+            R(a) = val_int_safe(index);
             DISPATCH();
         }
         if (unlikely(!val_is_obj(obj_val))) {
@@ -212,7 +214,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                int byte_offset = utf8_char_offset(str->chars, str->len, index);
+                int byte_offset = utf8_char_offset(str->chars, str->len, (int)index);
                 int char_bytes = utf8_char_byte_len(str->chars, str->len, byte_offset);
                 ObjString* result = str_new(&str->chars[byte_offset], char_bytes);
                 R(a) = val_obj((Object*)result);
@@ -225,7 +227,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                R(a) = dict_get_key_by_index(dict, index);
+                R(a) = dict_get_key_by_index(dict, (int)index);
                 DISPATCH();
             }
             case OBJ_ENUM_DEF: {
@@ -235,7 +237,7 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                R(a) = val_int_safe(edef->members[index].value);
+                R(a) = val_int_safe(edef->members[(int)index].value);
                 DISPATCH();
             }
             case OBJ_STRUCT: {
@@ -245,8 +247,8 @@
                     frame = &vm.frames[vm.frame_cnt - 1];
                     DISPATCH();
                 }
-                R(a) = val_obj((Object*)str_copy(so->def->fields[index].name,
-                                                 (int)strlen(so->def->fields[index].name)));
+                R(a) = val_obj((Object*)str_copy(so->def->fields[(int)index].name,
+                                                 (int)strlen(so->def->fields[(int)index].name)));
                 DISPATCH();
             }
             default:
@@ -267,7 +269,7 @@
             frame = &vm.frames[vm.frame_cnt - 1];
             DISPATCH();
         }
-        int index = (int)value_to_double(idx_val);
+        int64_t index = vm_index_i64(idx_val);
 
         if (unlikely(!val_is_obj(obj_val))) {
             if (!throw_runtime_error("ITER_GET_VALUE 需要对象类型", line)) return -1;
@@ -282,7 +284,7 @@
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
             }
-            R(a) = dict_get_value_by_index(dict, index);
+            R(a) = dict_get_value_by_index(dict, (int)index);
             DISPATCH();
         }
         if (val_as_obj(obj_val)->type == OBJ_STRUCT) {
@@ -292,7 +294,7 @@
                 frame = &vm.frames[vm.frame_cnt - 1];
                 DISPATCH();
             }
-            R(a) = struct_get_field(so, index);
+            R(a) = struct_get_field(so, (int)index);
             DISPATCH();
         }
         if (!throw_runtime_error("ITER_GET_VALUE 只能用于字典或结构体", line)) return -1;
