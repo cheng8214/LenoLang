@@ -84,6 +84,7 @@ D:\CLeno\LenoMoudleSrc\LenoHw\src\
 | `diskTemp(i)` / `diskCount()` | SSD 走存储属性 51/52 |
 | `diskHealth(i): Dict` | `{ok, health, hours}`；NVMe 寿命本机取不到则为 0 |
 | `boardTempCount()` / `boardTemp(i)` / `boardTemps()` | 主板 SIO 通道（Nuvoton NCT67xx / ITE IT87xx / Winbond W836xx / Fintek F718xx） |
+| `diskCount()` / `diskDesc(i)` | 每块盘的型号/容量/固态机械/总线（★ 2026-11-30） |
 | `sioFanCount()` / `sioFanSpeed(i)` / `firstFanSpeed()` | 机箱风扇；0 = 未接/停转，-1 = 通道不可用 |
 | `sioInfo(): Dict` | `{ok, chipId, revision, basePort}`，chipId `0xD5`=NCT6687D / `0xD3`=NCT6683D / `0xD2`=NCT6686D |
 | `snapshot(): Dict` | 一次取齐：`{cpu, gpu, gpuLoad, disk, board, board2, fan, sioOk, chipId}` |
@@ -216,6 +217,14 @@ Nuvoton 的 I/O space 解锁（`SioNuvotonUnlock`，LDN 0x0B 的 0x28 bit4）也
 ```
 health[0] = {ok:true, health:37,  hours:21315, writtenGb:86512.9}   41 ℃   NVMe
 health[1] = {ok:true, health:96,  hours:35601, writtenGb:132.3}     31 ℃   SATA HDD
+```
+
+界面「存储」页现在**按块列出所有盘**（`diskCount()` + `diskDesc(i)`），每行是
+`型号（容量 / 固态|机械）  温度 ｜ 健康 N % ｜ 通电 N 小时 ｜ 写入 N GB/TB`，本机实测：
+
+```
+磁盘 1 : aigo NVMe SSD P2000 128GB（119.2 GB / 固态）  40.0 ℃ ｜ 健康 37 % ｜ 通电 21316 小时 ｜ 写入 84 TB
+磁盘 2 : ST3250318AS（232.8 GB / 机械）                29.0 ℃ ｜ 健康 96 % ｜ 通电 35602 小时 ｜ 写入 132 GB
 ```
 
 **SATA（ATA SMART）三个前提**，缺一个就读不到：

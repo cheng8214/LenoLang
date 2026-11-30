@@ -32,6 +32,8 @@ export func diskCount(): int { return nat.disk_count() }
 export func diskTemp(int index): float { return nat.disk_temp(index) }
 // {ok, health, hours}
 export func diskHealth(int index): Dict { return nat.disk_health(index) }
+// ★ 2026-11-30：单块盘身份 {ok, name, bytes, isSsd, bus}
+export func diskDesc(int index): Dict { return nat.disk_desc(index) }
 
 // ★ 2026-11-29：CPU 总占用 / 内存占用（%）；读不到 -1
 export func cpuLoad(): int { return nat.cpu_load() }

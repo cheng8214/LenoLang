@@ -25,6 +25,8 @@ clib hwcore {
     i32 HWCORE_GetDiskHealth(i32 index, Ptr healthPct, Ptr powerOnHours)
     // ★ 2026-11-29：NVMe 累计写入量（GB）；非 NVMe 返回 -1
     i32 HWCORE_GetDiskWrittenGb(i32 index, Ptr gb)
+    // ★ 2026-11-30：单块盘身份（型号 UTF-8 / 容量字节 / 1=固态 0=机械 -1=未知 / 总线类型）
+    i32 HWCORE_GetDiskDesc(i32 index, Ptr buf, i32 cch, Ptr bytes, Ptr isSsd, Ptr busType)
     // ★ 2026-11-29：CPU 总占用 / 内存占用（%；读不到 -1）
     i32 HWCORE_GetCpuLoad(Ptr percent)
     i32 HWCORE_GetMemLoad(Ptr percent)
@@ -247,6 +249,29 @@ export func disk_health(int index): Dict {
         }
         ffi.free(w)
     }
+    return d
+}
+
+// ★ 2026-11-30：单块盘身份 {ok, name, bytes, isSsd, bus}（bus: 0=未知 17=NVMe …见 BusType）
+export func disk_desc(int index): Dict {
+    var l = lib()
+    if l == null { return {"ok": false, "name": "", "bytes": 0, "isSsd": -1, "bus": 0} }
+    Ptr buf = ffi.malloc(256)
+    Ptr sz  = ffi.malloc(8)
+    Ptr ssd = ffi.malloc(4)
+    Ptr bus = ffi.malloc(4)
+    int rc = l.HWCORE_GetDiskDesc(index, buf, 256, sz, ssd, bus) as int
+    Dict d = {"ok": rc == 0, "name": "", "bytes": 0, "isSsd": -1, "bus": 0}
+    if rc == 0 {
+        d["name"]  = ffi.read_string(buf, 0)
+        d["bytes"] = ffi.read_int64(sz, 0)
+        d["isSsd"] = ffi.read_int(ssd, 0)
+        d["bus"]   = ffi.read_int(bus, 0)
+    }
+    ffi.free(buf)
+    ffi.free(sz)
+    ffi.free(ssd)
+    ffi.free(bus)
     return d
 }
 
