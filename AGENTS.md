@@ -52,7 +52,8 @@ D:\CLeno\LenoDocsSrc\
 - 慢链路大文件：LenoHTTP 发送超时 180s（`SEND_TIMEOUT_MS`）；曾因 5s 让 20MB 包下到 13MB 就被截断
 - 缓存：html/css/js 一律 `no-cache`（靠 ETag 304）；只有图片/字体/zip 缓存一天
 - 深色首帧：`theme-init.js` 必须在 `style.css` 之前、且**不能 defer**（否则打开文档先白一帧）
-- `site/` 是产物别手改；`dl/` 不在 `site/` 里（构建整目录替换会把它删掉）
+- `site/` 是产物别手改；`dl/`（安装包）与 `images/`（截图）都是**站点资源、不入库**，部署时从本机推
+  （`dl/` 别放进 `site/`：构建整目录替换会删掉；`images/` 放在仓库根，构建时拷进 `site/images/`）
 
 ---
 
