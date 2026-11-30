@@ -12,10 +12,11 @@
 D:\CLeno\LenoDocsSrc\
 ├── *.md                ← 唯一的源（改文档只改这里）
 ├── archive\  images\
-├── site\               ← 生成好的 HTML 站点（官网首页 + 138 篇 + 搜索索引，**产物**）
+├── site\               ← 生成好的 HTML 站点（官网首页 + download.html + 138 篇 + 搜索索引，**产物**）
+├── dl\                 ← 官网自托管的发行包（`/dl/...` 从这里发；**不放进 site/**，构建会整目录替换）
 ├── build_html.leno     ← 生成器（纯 Leno + LenoMarkdown，不再用 python）
 ├── serve.leno          ← 官网/文档站的 HTTP 服务（LenoHTTP；`leno.exe serve.leno [端口] [host] [workers]`）
-└── _tpl\               ← 页面模板 / CSS / 分类表（site_data.leno）
+└── _tpl\               ← 页面模板 / CSS / 分类表 / 下载数据（dl_data.leno）
 ```
 
 - **本仓库没有 `docs/`**。要看文档：打开 `D:\CLeno\LenoDocsSrc\site\index.html`（带全文搜索）。
