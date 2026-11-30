@@ -220,4 +220,24 @@ assert_false(d19.has(1))
 assert_true(d19.has("1"))
 assert_eq(d19.len(), 1)
 
+// ============================================================
+// 13b. int48 大键不能因 (int) 截断而与小区间键串值（★ 2026-11-30 修）
+//   旧 key_to_array_index 用 `int n = val_as_int(key)`：2^32 截成 0 ⇒ 与 0 是同一个数组槽，
+//   导致 d[2^32] 和 d[0] 互相覆盖、len 少算。
+// ============================================================
+var dbig = {}
+dbig[4294967296] = "two32"
+dbig[0] = "zero"
+assert_eq(dbig.len(), 2)
+assert_eq(dbig[4294967296], "two32")
+assert_eq(dbig[0], "zero")
+assert_true(dbig.has(4294967296))
+assert_false(dbig.has(4294967297))
+// 2^32 + k 与 k 也不能互相干扰
+var dbig2 = {1: "one"}
+dbig2[4294967297] = "big"
+assert_eq(dbig2.len(), 2)
+assert_eq(dbig2[1], "one")
+assert_eq(dbig2[4294967297], "big")
+
 print("test_dict_int_keys passed")

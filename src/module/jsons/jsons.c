@@ -1814,9 +1814,9 @@ static Value json_dig_step(Value cur, Value key) {
     if (t == OBJ_DICT) return json_pick(cur, key);
 
     if (t == OBJ_ARRAY) {
-        int idx = -1;
+        int64_t idx = -1;
         if (val_is_int(key)) {
-            idx = (int)val_as_int(key);
+            idx = val_as_int(key);   // ⚠ 不能 (int)：2^32 会截成 0 ⇒ 静默返回 arr[0]（2026-11-30 修）
         } else if (val_is_obj(key) && val_as_obj(key)->type == OBJ_STRING) {
             const char* s = ((ObjString*)val_as_obj(key))->chars;
             if (!s || !*s) return val_null();
@@ -1830,7 +1830,7 @@ static Value json_dig_step(Value cur, Value key) {
         }
         ObjArray* arr = (ObjArray*)val_as_obj(cur);
         if (idx < 0 || idx >= arr->count) return val_null();
-        return arr_read(arr, idx);
+        return arr_read(arr, (int)idx);
     }
 
     return val_null();

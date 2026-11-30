@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <limits.h>
 
 // 使用 DICT_TOMBSTONE_VAL（定义在 leno_value.h）作为已删除哨兵
 static inline int is_tombstone_val(Value v) {
@@ -20,18 +21,16 @@ static inline int is_tombstone_val(Value v) {
 // 对 Value 键计算哈希值
 static inline uint32_t dict_hash_value(Value key) {
     if (val_is_int(key)) {
-        // 整数键：直接使用整数值作为哈希
-        int32_t n = (int32_t)val_as_int(key);
-        // FNV-1a hash for integers
+        // 整数键：用**完整 int48 值**做哈希。
+        //   ⚠ 原来 `int32_t n = (int32_t)val_as_int(key)` 只取低 32 位 ⇒
+        //   0 / 2^32 / 2^33… 全落到同一个桶（虽仍靠 equality 兜底，但冲突严重）。2026-11-30 修。
+        uint64_t n = (uint64_t)val_as_int(key);
         uint32_t hash = 2166136261u;
-        hash ^= (uint8_t)(n & 0xFF);
-        hash *= 16777619;
-        hash ^= (uint8_t)((n >> 8) & 0xFF);
-        hash *= 16777619;
-        hash ^= (uint8_t)((n >> 16) & 0xFF);
-        hash *= 16777619;
-        hash ^= (uint8_t)((n >> 24) & 0xFF);
-        hash *= 16777619;
+        for (int i = 0; i < 6; i++) {              // int48 只需 6 字节
+            hash ^= (uint8_t)(n & 0xFF);
+            hash *= 16777619;
+            n >>= 8;
+        }
         return hash;
     }
     if (val_is_float(key)) {
@@ -174,8 +173,11 @@ static void dict_resize(ObjDict* dict, int new_capacity) {
 // 返回 >= 0 表示数组索引，-1 表示需要走哈希表
 static int key_to_array_index(Value key) {
     if (val_is_int(key)) {
-        int n = val_as_int(key);
-        return n >= 0 ? n : -1;
+        // ⚠ 不能 `int n = val_as_int(key)`：int48 > INT_MAX 时截断（2^32 → 0）
+        //   ⇒ `d[4294967296]` 与 `d[0]` 被当成同一个数组槽（静默覆盖/串值）。2026-11-30 修。
+        //   放不进 int 的键改走哈希部分（那边存完整 Value，equality 也按完整值比）。
+        int64_t n = val_as_int(key);
+        return (n >= 0 && n <= INT_MAX) ? (int)n : -1;
     }
     return -1;
 }
@@ -561,8 +563,8 @@ ObjString* dict_key_to_string(Value key) {
     }
     if (val_is_int(key)) {
         char buf[32];
-        int n = val_as_int(key);
-        int len = snprintf(buf, sizeof(buf), "%d", n);
+        long long n = (long long)val_as_int(key);   // 完整 int48，不能 (int)/"%d"（2^32 会印成 0）
+        int len = snprintf(buf, sizeof(buf), "%lld", n);
         return str_new(buf, len);
     }
     if (val_is_float(key)) {
