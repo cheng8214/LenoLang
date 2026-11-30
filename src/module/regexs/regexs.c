@@ -56,8 +56,14 @@ typedef enum {
 typedef struct ReNode {
     ReOp op;
     char ch;            // RE_CHAR 用
-    char* class_chars;  // RE_CLASS/RE_CLASS_NEG 用
-    int class_len;
+    // RE_CLASS/RE_CLASS_NEG 用：**码点区间**数组，每项 2 个 int（lo, hi）。
+    //   ★ 2026-11-30：字符类由"字节集合"改成"码点区间集合"——按**字符**匹配（与 `.` 同口径）。
+    //     旧的字节集合会把 `[^,]` 用在中文上切成**半个汉字**（extract 返回非法 UTF-8、
+    //     find_all 的 start/last 前后颠倒），且 `[一-龥]` 只能靠"字节范围恰好覆盖"撞对。
+    //   存区间而不是展开：`[一-龥]` 是 2 万个码点，展开要 80KB，区间只要 8 字节 ✓
+    int* class_ranges;
+    int class_nranges;
+    int class_cap;      // 区间数组容量（可放多少"项"，每项 2 个 int）
     int group;             // RE_GROUP_START / RE_GROUP_END 用（组号从 1 起）
     int rmin;              // RE_REPEAT 用：最少重复次数（`{n}` / `{n,}` / `{n,m}` 的 n）
     int rmax;              // RE_REPEAT 用：最多重复次数（`{n,}` 为 RE_INF）
@@ -124,7 +130,7 @@ static void re_cap_rollback(ReCtx* ctx, int mark) {
 // 简单的内存池
 //   ★ 2026-11-15：**必须是线程局部**（`_Thread_local`，与 io.c / value.c 的缓冲区同口径）。
 //   此前是普通 static：两个线程同时调 regexs ⇒ 共用同一个池与下标，A 线程 `re_free_all`
-//   会把 B 线程正在用的节点 `class_chars` free 掉 ⇒ 实测 4 线程各 500 次 match **直接
+//   会把 B 线程正在用的节点的字符类区间数组 free 掉 ⇒ 实测 4 线程各 500 次 match **直接
 //   0xC0000005 崩溃**（不是偶发错值，是崩）。改成每线程一份后互不干扰 ✓。
 //   ⚠ 同一线程内的**重入**仍不支持（一次 API 调用内是原子的；本模块没有回调进 Leno 的路径）。
 #define RE_POOL_SIZE 256
@@ -140,8 +146,8 @@ static ReNode* re_alloc_node(void) {
 
 static void re_free_all(void) {
     for (int i = 0; i < re_pool_idx; i++) {
-        if (re_pool[i].class_chars) {
-            free(re_pool[i].class_chars);
+        if (re_pool[i].class_ranges) {
+            free(re_pool[i].class_ranges);
         }
     }
     re_pool_idx = 0;
@@ -428,62 +434,106 @@ static void re_report_invalid(const char* pattern) {
     native_throw_error("无效的正则表达式");
 }
 
+// 解码 p 处的一个 UTF-8 码点，写回占用字节数；非法/截断的序列按单字节返回（不越界）。
+static int re_decode_cp(const char* p, int* out_len) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) { *out_len = 1; return c; }
+    int n, cp;
+    if ((c & 0xE0) == 0xC0)      { n = 2; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { n = 3; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { n = 4; cp = c & 0x07; }
+    else                         { *out_len = 1; return c; }
+    for (int i = 1; i < n; i++) {
+        unsigned char cc = (unsigned char)p[i];
+        if ((cc & 0xC0) != 0x80) { *out_len = 1; return c; }   // 非法 / 截断
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    *out_len = n;
+    return cp;
+}
+
+// 往字符类里加一个码点区间 [lo, hi]（含）。失败（OOM）返回 false ⇒ 上层按"解析失败"报错。
+static bool class_add_range(ReNode* node, int lo, int hi) {
+    if (node->class_nranges >= node->class_cap) {
+        int ncap = node->class_cap ? node->class_cap * 2 : 8;
+        int* grown = (int*)realloc(node->class_ranges, (size_t)ncap * 2 * sizeof(int));
+        if (!grown) return false;
+        node->class_ranges = grown;
+        node->class_cap = ncap;
+    }
+    node->class_ranges[node->class_nranges * 2]     = lo;
+    node->class_ranges[node->class_nranges * 2 + 1] = hi;
+    node->class_nranges++;
+    return true;
+}
+
 // 解析字符类 [abc] 或 [^abc]
+//   ★ 2026-11-30：按**码点**收集（不再按字节）—— `[一-龥]` 是真正的码点区间，
+//     `[^,]` 对 "中文" 匹配 2 个字符而不是 6 个字节（不再切出半个汉字）。
 static const char* parse_class(const char* p, ReNode* node) {
     bool negated = false;
     if (*p == '^') {
         negated = true;
         p++;
     }
-    
+
     node->op = negated ? RE_CLASS_NEG : RE_CLASS;
-    
-    // 收集字符
-    char chars[256];
-    int len = 0;
-    
-    while (*p && *p != ']' && len < 256) {
+
+    while (*p && *p != ']') {
         // POSIX 字符类 `[:digit:]` 这类 **不支持**（文档曾承诺、实现从来没有）⇒ 编译失败、响亮报错 ✓
         if (*p == '[' && *(p+1) == ':') return NULL;
+
+        int lo = 0, n = 0;
         if (*p == '\\' && *(p+1)) {
-            // 类内的简写：`[\d]` `[\w]` `[\s]` ⇒ 展开进字符集
+            // 类内的简写：`[\d]` `[\w]` `[\s]` ⇒ 展开进字符类
             //   （**只认小写** ✓ —— `[\D]` 这种"类内再取反"语义含糊 ⇒ 不认 ⇒ 报错 ✓）
             int slen = 0;
             const char* sc = re_shorthand_lower(*(p+1), &slen);
             if (sc) {
-                for (int k = 0; k < slen && len < 256; k++) chars[len++] = sc[k];
+                for (int k = 0; k < slen; k++) {
+                    int c = (unsigned char)sc[k];
+                    if (!class_add_range(node, c, c)) return NULL;
+                }
                 p += 2;
-                continue;                            // 回到 while 顶部（跳过后面的 else-if ✓）
+                continue;
             }
             // 类内的元字符转义（`\-` 在允许集合里 —— 它是"阻止范围解释"的正当写法 ✓）
             if (!re_is_escapable(*(p+1))) return NULL;
             p++;
-            chars[len++] = *p++;
-        } else if (*p == '-' && len > 0 && *(p+1) && *(p+1) != ']') {
-            // 范围 a-z
-            char start = chars[len-1];
-            char end = *(++p);
-            for (char c = start + 1; c <= end && len < 256; c++) {
-                chars[len++] = c;
-            }
-            p++;
+            lo = (unsigned char)*p++;
+            n = 1;
         } else {
-            chars[len++] = *p++;
+            lo = re_decode_cp(p, &n);
+            if (n <= 0) return NULL;
+            p += n;
         }
+
+        // 范围 `lo-hi`（`-` 后面紧跟 `]` 或串尾时是字面减号 ✓）
+        if (*p == '-' && *(p+1) && *(p+1) != ']') {
+            p++;
+            int hi = 0, n2 = 0;
+            if (*p == '\\' && *(p+1)) {
+                if (!re_is_escapable(*(p+1))) return NULL;
+                p++;
+                hi = (unsigned char)*p++;
+            } else {
+                hi = re_decode_cp(p, &n2);
+                if (n2 <= 0) return NULL;
+                p += n2;
+            }
+            // `[z-a]` 写反了 ⇒ 报错；旧实现静默"这个范围一个字符都不加" ✗
+            if (hi < lo) return NULL;
+            if (!class_add_range(node, lo, hi)) return NULL;
+            continue;
+        }
+        if (!class_add_range(node, lo, lo)) return NULL;
     }
-    
+
     // 未闭合的字符类（如 `[invalid` / 单个 `[`）⇒ **编译失败、响亮报错** ✓
     //   （以前会一路吃到串尾当"字符类到此为止"⇒ 静默按错的内容匹配 ✗，与"不静默"的方针相冲）
     if (*p != ']') return NULL;
     p++;
-    
-    node->class_chars = (char*)malloc(len + 1);
-    if (node->class_chars) {
-        memcpy(node->class_chars, chars, len);
-        node->class_chars[len] = '\0';
-        node->class_len = len;
-    }
-    
+
     return p;
 }
 
@@ -609,11 +659,11 @@ static ReNode* parse_factor(const char** pp) {
             node = re_alloc_node();
             if (!node) return NULL;
             node->op = (*(p+1) >= 'A' && *(p+1) <= 'Z') ? RE_CLASS_NEG : RE_CLASS;
-            node->class_chars = (char*)malloc(slen + 1);
-            if (!node->class_chars) return NULL;
-            memcpy(node->class_chars, sc, (size_t)slen);
-            node->class_chars[slen] = '\0';
-            node->class_len = slen;
+            // 简写展开成 ASCII 码点区间（每个字符一项；`\d` 也可写成 [48,57]，这里保持逐字符 ✓）
+            for (int k = 0; k < slen; k++) {
+                int c = (unsigned char)sc[k];
+                if (!class_add_range(node, c, c)) return NULL;
+            }
             p += 2;                                  // 跳过 `\` 与简写字母 ✓
         } else if (*(p+1) == 'b' || *(p+1) == 'B') {
             // 词边界断言（**零宽** ✓，2026-10-01 起支持）：`\b` = 词/非词交界、`\B` = 非交界 ✓
@@ -698,11 +748,11 @@ static ReNode* re_parse(const char* pattern, int* out_ngroup) {
     return n;
 }
 
-// 匹配字符类
-static bool match_class(ReNode* node, char c) {
+// 匹配字符类（cp 是**码点**，不是字节 —— 见 parse_class 的说明）
+static bool match_class(ReNode* node, int cp) {
     bool found = false;
-    for (int i = 0; i < node->class_len; i++) {
-        if (node->class_chars[i] == c) {
+    for (int i = 0; i < node->class_nranges; i++) {
+        if (cp >= node->class_ranges[i * 2] && cp <= node->class_ranges[i * 2 + 1]) {
             found = true;
             break;
         }
@@ -812,8 +862,8 @@ static bool m_chain(ReNode* node, const char* pos, ReCtx* ctx, const char** out)
             // ★ 2026-11-11：`.` 按**字符**走（吃掉一整个 UTF-8 序列），不再按字节。
             //   文档写的是"匹配任意单个字符"，而按字节前进会让 `extract("中文", ".")`
             //   返回**半个汉字**（0xE4，非法 UTF-8，打印成 `�`）—— 静默错值 ✗。
-            //   字符类（`[...]` / `\w` / `\d`）仍是**按 ASCII 字节**判（引擎本来就是逐字节的），
-            //   这一点在 LenoDocsSrc/site/module_regexs.html 的"注意事项"里写明。
+            //   ★ 2026-11-30：字符类（`[...]` / `\w` / `\d`）也改成**按字符（码点）**匹配，
+            //   与 `.` 同一口径 —— 此前按字节会让 `extract("中文", "[^,]")` 返回半个汉字。
             if (*pos) {
                 int clen = re_utf8_char_len_at(pos);
                 ok = m_chain(node->next, pos + clen, ctx, out);
@@ -821,7 +871,12 @@ static bool m_chain(ReNode* node, const char* pos, ReCtx* ctx, const char** out)
             break;
         case RE_CLASS:
         case RE_CLASS_NEG:
-            if (*pos && match_class(node, *pos)) ok = m_chain(node->next, pos + 1, ctx, out);
+            if (*pos) {
+                // ★ 2026-11-30：按**字符**匹配（与 `.` 同口径），不再逐字节推进。
+                int clen = 0;
+                int cp = re_decode_cp(pos, &clen);
+                if (clen > 0 && match_class(node, cp)) ok = m_chain(node->next, pos + clen, ctx, out);
+            }
             break;
         case RE_EMPTY:
             ok = m_chain(node->next, pos, ctx, out);

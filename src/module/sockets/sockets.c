@@ -309,9 +309,11 @@ void sockets_init_instance_methods(void) {
     TypeKind sendto_params[] = {TYPE_STRING, TYPE_STRING, TYPE_INT};
     native_register_instance_method_meta_with_params("Socket", "sendto", 3, -1, -1, TYPE_BOOL, TYPE_UNKNOWN, sendto_params);
 
-    /* sock.recvfrom(max_bytes) -> string|null */
+    /* sock.recvfrom(max_bytes) -> [data, addr, port]|null
+       ★ 2026-11-30：编译期规格也必须是 Array（实际返回 `[string, string, int]`）。
+         原来错标成 string ⇒ `Array[any] r = s.recvfrom(n)` 编译失败、`string t = ...` 反而能编过。 */
     TypeKind recvfrom_params[] = {TYPE_INT};
-    native_register_instance_method_meta_with_params("Socket", "recvfrom", 1, -1, -1, TYPE_STRING, TYPE_UNKNOWN, recvfrom_params);
+    native_register_instance_method_meta_with_params("Socket", "recvfrom", 1, -1, -1, TYPE_ARRAY, TYPE_ANY, recvfrom_params);
 
     /* sock.set_nonblocking(nonblocking) -> bool */
     TypeKind set_nonblocking_params[] = {TYPE_BOOL};
@@ -1168,17 +1170,24 @@ static Value sockets_select_func(int argc, Value* args) {
 #endif
 
     // 将所有 socket 加入集合
-    //   ⚠ 上限 FD_SETSIZE：Windows 的 fd_set 是定长数组，超了会越界写栈（TH14）
+    //   ⚠ 上限 FD_SETSIZE：
+    //     · Windows 的 fd_set 是定长数组，超了会越界写栈（TH14）⇒ 用**个数**判
+    //     · POSIX 的 fd_set 是位图，FD_SET(fd) 直接按 fd **数值**定位 ⇒ fd >= FD_SETSIZE
+    //       一样越界写栈（2026-11-30 修：此前只判个数，fd 很大时仍然轰在栈上）
     int nset = 0;
     for (int i = 0; i < socks_arr->count; i++) {
         ObjSocket* sock = (ObjSocket*)val_as_obj(socks_arr->elements[i]);
         if (sock->fd != INVALID_SOCKET_FD) {
+#ifdef _WIN32
             if (nset >= FD_SETSIZE) break;
+#else
+            if (sock->fd >= FD_SETSIZE) continue;
+            nset++;
+#endif
             FD_SET(sock->fd, &readfds);
 #ifndef _WIN32
             if (sock->fd > max_fd) max_fd = sock->fd;
 #endif
-            nset++;
         }
     }
 
@@ -1206,19 +1215,26 @@ static Value sockets_select_func(int argc, Value* args) {
     }
 
     // 创建结果数组（只包含可读的 socket）
+    //   ★ 2026-11-30：容量按**入参个数**分配，而不是 select 返回的 result。
+    //     result 是"就绪的**不同 fd** 个数"；同一 fd 在入参里出现多次时，
+    //     下面会 push 多条 ⇒ 按 result 分配会**堆写越界**（实测 [s,s] 就绪时 count=2 > capacity=1）。
     ObjArray* result_arr = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
     if (!result_arr) return val_null();
 
     result_arr->count = 0;
-    result_arr->capacity = result;
-    result_arr->elements = (Value*)malloc(result * sizeof(Value));
+    result_arr->capacity = socks_arr->count;
+    result_arr->elements = (Value*)malloc(socks_arr->count * sizeof(Value));
 
     if (!result_arr->elements) return val_null();
 
     int idx = 0;
     for (int i = 0; i < socks_arr->count; i++) {
         ObjSocket* sock = (ObjSocket*)val_as_obj(socks_arr->elements[i]);
-        if (sock->fd != INVALID_SOCKET_FD && FD_ISSET(sock->fd, &readfds)) {
+        if (sock->fd == INVALID_SOCKET_FD) continue;
+#ifndef _WIN32
+        if (sock->fd >= FD_SETSIZE) continue;   // 上面就没塞进集合，FD_ISSET 读它也是越界
+#endif
+        if (FD_ISSET(sock->fd, &readfds)) {
             result_arr->elements[idx++] = val_obj((Object*)sock);
             gc_write_barrier((Object*)result_arr, val_obj((Object*)sock));
         }
@@ -1416,8 +1432,10 @@ static Value sockets_htons_func(int argc, Value* args) {
 /* sockets.htonl(host_long) -> int */
 static Value sockets_htonl_func(int argc, Value* args) {
     (void)argc;
-    int host_long = val_as_int(args[0]);
-    return val_int((int)htonl((uint32_t)host_long));
+    // ★ 2026-11-30：按**无符号 32 位**返回（0..4294967295）。原来 `(int)` 强转 ⇒ 高位置 1 时
+    //   返回负数（htons 无此问题）。Leno int 是 int48，装得下 32 位无符号，不该截成负数。
+    uint32_t host_long = (uint32_t)val_as_int(args[0]);
+    return val_int((int64_t)(uint32_t)htonl(host_long));
 }
 
 /* sockets.ntohs(net_short) -> int */
@@ -1430,8 +1448,9 @@ static Value sockets_ntohs_func(int argc, Value* args) {
 /* sockets.ntohl(net_long) -> int */
 static Value sockets_ntohl_func(int argc, Value* args) {
     (void)argc;
-    int net_long = val_as_int(args[0]);
-    return val_int((int)ntohl((uint32_t)net_long));
+    // ★ 2026-11-30：同上，无符号 32 位返回，不再因高位置 1 变成负数。
+    uint32_t net_long = (uint32_t)val_as_int(args[0]);
+    return val_int((int64_t)(uint32_t)ntohl(net_long));
 }
 
 // ============================================================================
@@ -1475,9 +1494,12 @@ void sockets_init_module(void) {
     TypeKind sendto_params[] = {TYPE_STRING, TYPE_STRING, TYPE_INT};
     socket_register_method("sendto", make_native(socket_sendto_func, 4, "sendto"), TYPE_BOOL, TYPE_UNKNOWN, NATIVE_FIXED(sendto_params));
 
-    /* sock.recvfrom(max_bytes) -> [data, addr, port]|null */
+    /* sock.recvfrom(max_bytes) -> [data, addr, port]|null
+       ★ 2026-11-30：返回类型原先错标成 TYPE_STRING —— 实际是**数组**（元素类型不齐：
+         数据 string / 地址 string / 端口 int）⇒ 标成 Array[any]。错标会让静态类型把数组
+         当字符串（`string t = sock.recvfrom(n)` 能编过），按编译期类型调字符串方法就出事。 */
     TypeKind recvfrom_params[] = {TYPE_INT};
-    socket_register_method("recvfrom", make_native(socket_recvfrom_func, 2, "recvfrom"), TYPE_STRING, TYPE_UNKNOWN, NATIVE_FIXED(recvfrom_params));
+    socket_register_method("recvfrom", make_native(socket_recvfrom_func, 2, "recvfrom"), TYPE_ARRAY, TYPE_ANY, NATIVE_FIXED(recvfrom_params));
 
     /* sock.set_nonblocking(nonblocking) -> bool */
     TypeKind set_nonblocking_params[] = {TYPE_BOOL};

@@ -356,7 +356,7 @@ main() {
     // ========== `.` 按**字符**前进（2026-11-11 修）==========
     //   修前 `.` 走 1 **字节** ⇒ `extract("中文", ".")` 返回半个汉字（0xE4，非法 UTF-8，
     //   打印成 `�`）；而文档写的是"匹配任意单个字符"，且 find / find_all 的位置本来就是
-    //   按字符计的 ⇒ 这是静默错值。字符类（`[...]` / `\w` / `\d`）仍按 ASCII 字节判。
+    //   按字符计的 ⇒ 这是静默错值。字符类在 2026-11-30 也改成按**字符（码点）**匹配了。
     assert_eq(regexs.extract("中文", "."), "中", "`.` 吃一整个汉字")
     assert_eq(regexs.extract("中文", ".").to_codepoints().len(), 1, "`.` 结果是一个码点")
     assert_eq(regexs.extract("中文abc", ".."), "中文", "`..` 两个汉字")
@@ -369,6 +369,29 @@ main() {
     var dm = regexs.find_all("a中b", ".")[1]
     assert_eq(dm.start, 1, "`.` 匹配位置按字符")
     assert_eq("a中b"[dm.start : dm.last], "中", "位置切片得到整字（last 是闭区间末位）")
+
+    // ========== 字符类按**字符（码点）**匹配（2026-11-30 修）==========
+    //   修前字符类是"字节集合" ⇒ `[^,]` 用在中文上每次只吃 1 个字节：
+    //     extract("中文","[^,]") 返回**半个汉字**（非法 UTF-8）、replace_all 给出 6 个 x、
+    //     find_all 的 start/last 前后颠倒（start=1 / last=0）。现在与 `.` 同一口径。
+    assert_eq(regexs.extract("中文", "[^,]"), "中", "取反类吃整个汉字")
+    assert_eq(regexs.extract("中文", "[^,]").byte_len(), 3, "取反类结果是一个完整汉字")
+    assert_eq(regexs.replace_all("中文", "[^,]", "x"), "xx", "取反类逐字符替换")
+    var cm = regexs.find_all("中文", "[^,]")
+    assert_eq(cm.len(), 2, "取反类 find_all 两个字符")
+    assert_eq(cm[0].start, 0)
+    assert_eq(cm[0].last, 0)
+    assert_eq(cm[1].start, 1)
+    assert_eq(cm[1].last, 1)
+    assert_eq(regexs.extract("中文", "[一-龥]+"), "中文", "汉字码点区间")
+    assert_eq(regexs.match("文", "[一-龥]"), true)
+    assert_eq(regexs.match("a", "[一-龥]"), false)
+    assert_eq(regexs.match("中", "[中]"), true, "单字类匹配整个汉字")
+    assert_eq(regexs.match("文", "[中]"), false)
+    // 写反的范围（`[z-a]`）现在**报错**，不再静默"这个范围一个字符都不加"
+    int e_rev = 0
+    try { var _r = regexs.match("b", "[z-a]") } catch e { e_rev += 1 }
+    assert_eq(e_rev, 1, "[z-a] 必须报错")
 
     // ========== 三类"没实现但报错指错真因"（2026-11-16）=========
     //   修前 `a+?` 与 `(?i)ABC` 都报「量词 '?' 前面没有可重复的元素」⇒ 让人去找量词；

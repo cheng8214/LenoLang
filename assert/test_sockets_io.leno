@@ -171,5 +171,32 @@ main()
     // ⑤ select([]) 早退给空数组
     assert_eq(sockets.select([], 10).len(), 0, "⑤select([]) ⇒ []")
 
+    // ⑥ 2026-11-30：字节序转换按**无符号 32 位**返回（高位置 1 不再是负数）
+    assert_eq(sockets.htonl(0xDEADBEEF), 4022250974, "⑥htonl 高位置1不返回负数")
+    assert_eq(sockets.ntohl(0x000000FF), 4278190080, "⑥ntohl 高位置1不返回负数")
+    assert_eq(sockets.ntohl(sockets.htonl(0xDEADBEEF)), 3735928559, "⑥htonl/ntohl 往返")
+
+    // ⑦ recvfrom 的返回类型契约 = Array（修前错标成 string）+ 重复入参的 select 不越界
+    var us = sockets.udp_bind("127.0.0.1", 0)
+    assert_ne(us, null, "⑦udp_bind 应成功")
+    if us != null {
+        int uport = us.local_port()
+        assert_eq(us.sendto("hi", "127.0.0.1", uport), true)
+        us.set_nonblocking(true)
+        Array[any] got = us.recvfrom(64)               // 错标成 string 时这行编译失败
+        assert_ne(got, null, "⑦recvfrom 应拿到数据")
+        if got != null {
+            assert_eq(got.len(), 3)
+            assert_eq(got[0], "hi")
+            assert_eq(got[2], uport)
+        }
+        // 同一 socket 在入参里重复：结果可以重复，但结果数组容量必须够（修前按 select 的
+        // "不同 fd 数"分配 ⇒ 堆写越界）
+        var _again = us.sendto("hi", "127.0.0.1", uport)
+        var dup = sockets.select([us, us], 100)
+        assert_eq(dup.len(), 2, "⑦重复入参 ⇒ 结果重复但容量足够")
+        us.close()
+    }
+
     print("test_sockets_io passed")
 }
