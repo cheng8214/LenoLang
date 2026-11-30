@@ -96,5 +96,14 @@ main()
     assert_eq(format("%u", 5000000000), "5000000000")
     assert_eq(format("%12d", 5000000000), "  5000000000")
 
+    // %s 接非字符串（数值）走 %d 回退：同样不能 32 位截断
+    assert_eq(format("%s", 5000000000), "5000000000")
+    assert_eq(format("%s", 4294967296), "4294967296")
+    assert_eq(format("%s", 42), "42")
+
+    // %b 二进制：int48 需 64 位（原 unsigned int 截断，2^32 会变 "0"）
+    assert_eq(format("%b", 4294967296), "100000000000000000000000000000000")
+    assert_eq(format("%b", 5), "101")
+
     print("test_format passed")
 }

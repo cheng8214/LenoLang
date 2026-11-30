@@ -1041,9 +1041,12 @@ static Value str_format(int argc, Value* args) {
                 } else if (arg_idx < argc) {
                     // 非字符串参数，尝试数值转字符串
                     if (val_is_int(args[arg_idx])) {
+                        // ★ 2026-11-30：`ll` + 64 位（原 `%d` 32 位 ⇒ 5e9 截成 705032704）
+                        printf_fmt[pf_len++] = 'l';
+                        printf_fmt[pf_len++] = 'l';
                         printf_fmt[pf_len++] = 'd';
                         printf_fmt[pf_len] = '\0';
-                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, val_as_int(args[arg_idx]));
+                        temp_len = snprintf(temp_buf, temp_cap, printf_fmt, (long long)val_as_int(args[arg_idx]));
                         APPEND_TEMP();
                     } else if (val_is_float(args[arg_idx])) {
                         printf_fmt[pf_len++] = 'f';
@@ -1357,11 +1360,13 @@ static Value str_format(int argc, Value* args) {
                         arg_idx++;
                         break;
                     }
-                    unsigned int val = 0;
+                    // ★ 2026-11-30：用 64 位（原 `unsigned int` 32 位 ⇒ int48 的 %b 截断，
+                    //   如 format("%b", 2^32) 变 "0"）。bigint 已在上面单独处理。
+                    unsigned long long val = 0;
                     if (val_is_int(args[arg_idx])) {
-                        val = (unsigned int)val_as_int(args[arg_idx]);
+                        val = (unsigned long long)val_as_int(args[arg_idx]);
                     } else if (val_is_float(args[arg_idx])) {
-                        val = (unsigned int)val_as_num(args[arg_idx]);
+                        val = (unsigned long long)(int64_t)val_as_num(args[arg_idx]);
                     } else {
                         temp_len = snprintf(temp_buf, temp_cap, "<type_error>");
                         APPEND_TEMP();
@@ -1375,7 +1380,7 @@ static Value str_format(int argc, Value* args) {
                         temp_len = 1;
                     } else {
                         temp_len = 0;
-                        unsigned int v = val;
+                        unsigned long long v = val;
                         while (v > 0) { temp_len++; v >>= 1; }
                         // 写入二进制（从高位到低位）
                         for (int bit = temp_len - 1; bit >= 0; bit--) {
