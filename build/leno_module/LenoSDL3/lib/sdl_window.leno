@@ -748,6 +748,15 @@ export func modalParentHandle(int wid): Ptr[u8] {
 var _modalDownSeen = false   // 模态框本次是否收到过按下（用于丢弃没有配对的抬起 ✓）
 var _modalHoverDirty = false // 是否已经给模态框补发过"指针离开"（见 `_pushHoverClear` ✓）
 
+// ★ 2026-11-30（Aria 实测反哺）：**控件级模态**（`win.set_modal(widget,…)`）期间，
+//   指针落进模态矩形后，整棵背景控件树收不到 motion ⇒ 之前被点亮的 hover 会**卡住**
+//   （按钮保持高亮、进度条 `is_hover()` 一直是 true）。气泡那一半已在派发闸门里补了仲裁，
+//   这里补 hover 状态：进入模态矩形时给本窗口补发一条"指针远在窗外"的 motion
+//   （复用 `_pushHoverClear`，与窗口级模态同一口径）；真实 motion 回到矩形外时复位。
+//   只在**首次进入**补（每条 motion 都补等于背景每帧多走一遍树）。
+var _moHoverWid = -1
+var _moHoverCleared = false
+
 // ★ 2026-11-29：给模态框补发一条"指针在窗口外"的 motion。
 //   为什么：挂错窗口的 motion 被丢弃后，之前被它点亮的 hover 会**卡住**（不再有事件来清）⇒
 //   补一条坐标远在窗外的 motion，让控件自己把 hover/tooltip 清掉 ✓（时间戳 1 = 自测注入，
@@ -3126,6 +3135,17 @@ pri func _tickDt(int wid): float {
                                     //   "光标处时间"气泡一直留在屏幕上（用户报告为"悬停到波浪条上也弹"）。
                                     //   这里补一次仲裁：本帧模态自己没上报 tip ⇒ 清掉残留气泡 ✓
                                     if ev.isMouseMotion() and not tip.tipReported() { tip.tipClear() }
+                                    // 气泡之外，背景控件的 **hover 状态**同样卡住（见 `_moHoverCleared`）⇒
+                                    // 首次进入模态矩形时补一条"指针远在窗外"的 motion，让背景自己清。
+                                    if ev.isMouseMotion() and (_moHoverWid != wid or not _moHoverCleared) {
+                                        _moHoverWid = wid
+                                        _moHoverCleared = true
+                                        _pushHoverClear(wid)
+                                    }
+                                } else if _moHoverCleared and _moHoverWid == wid
+                                          and ev.isMouseMotion() and ev.getTimestamp() > 1 {
+                                    // 真实 motion 回到矩形外（背景照常收事件）⇒ 允许下次进入再补一次
+                                    _moHoverCleared = false
                                 }
                             }
                         }
