@@ -33,25 +33,45 @@ func _slash(string p): string {
     return strings.from_bytes(out)
 }
 
-func _m(Array[int] p, Array[int] s, int pi, int si): bool {
+// 匹配内核（带**失败状态记忆**）。为什么加记忆：
+//   病态模式（多个 `*` 后接一个对不上的字面量，如 `*a*a*a*a*a*a*a*a*b`）原来是**指数级**
+//   回溯 —— 实测 8 组 `*a` + 24 个 'a' 要 620ms，再多几组会直接卡住（glob 常接用户输入）。
+//   同一 (模式位置 pi, 串位置 si) 的失败与"从哪儿来"无关 ⇒ 记下来只跳过已证明的失败态，
+//   匹配结果完全不变；状态数 ≤ |模式|×|串|，这类输入降到毫秒级。
+func _m(Array[int] p, Array[int] s, int pi, int si, Dict[int, bool] bad): bool {
     if pi >= p.len() { return si >= s.len() }
+    int key = pi * (s.len() + 1) + si
+    if bad.has(key) { return false }
+    bool r = _m_inner(p, s, pi, si, bad)
+    if not r { bad[key] = true }
+    return r
+}
+
+func _m_inner(Array[int] p, Array[int] s, int pi, int si, Dict[int, bool] bad): bool {
     int c = p[pi]
     if c == 42 {                                   // '*'
         bool dbl = (pi + 1 < p.len() and p[pi + 1] == 42)
         if dbl {
             var next = pi + 2
-            if next < p.len() and p[next] == 47 { next = next + 1 }   // "**/" 吃掉斜杠
+            // ★ 2026-12-01 压测修：`**/` 只吃**完整目录段**（零段或多个 `xxx/`）。
+            //   原来 `k = k + 1` 逐字符推进 ⇒ `a/**/b` 会把 "a/xb" 里的 'x' 当"一层目录"跳过
+            //   （没有结尾 '/' 也算），于是错误命中。现在推进后只停在段首（前一个字符是 '/'）。
+            bool segment = false
+            if next < p.len() and p[next] == 47 { next = next + 1; segment = true }   // "**/" 吃掉斜杠
             var k = si
             while true {
-                if _m(p, s, next, k) { return true }
+                if _m(p, s, next, k, bad) { return true }
                 if k >= s.len() { break }
                 k = k + 1
+                if segment {
+                    while k < s.len() and s[k - 1] != 47 { k = k + 1 }
+                }
             }
             return false
         }
         var k = si
         while true {
-            if _m(p, s, pi + 1, k) { return true }
+            if _m(p, s, pi + 1, k, bad) { return true }
             if k >= s.len() { break }
             if s[k] == 47 { break }                // 单 '*' 不跨目录
             k = k + 1
@@ -60,7 +80,7 @@ func _m(Array[int] p, Array[int] s, int pi, int si): bool {
     }
     if c == 63 {                                   // '?'
         if si >= s.len() or s[si] == 47 { return false }
-        return _m(p, s, pi + 1, si + 1)
+        return _m(p, s, pi + 1, si + 1, bad)
     }
     if c == 91 {                                   // '['
         if si >= s.len() { return false }
@@ -85,17 +105,18 @@ func _m(Array[int] p, Array[int] s, int pi, int si): bool {
         if not closed { return false }
         if neg { matched = not matched }
         if not matched { return false }
-        return _m(p, s, j + 1, si + 1)
+        return _m(p, s, j + 1, si + 1, bad)
     }
     if si >= s.len() { return false }
     if c != s[si] { return false }
-    return _m(p, s, pi + 1, si + 1)
+    return _m(p, s, pi + 1, si + 1, bad)
 }
 
 // 整个路径与模式是否匹配
 export func match(string pattern, string path): bool {
     // 按**字符**比（见文件头的 ★）：`?` = 一个字符、字符类范围按字符比较
-    return _m(_slash(pattern).to_codepoints(), _slash(path).to_codepoints(), 0, 0)
+    Dict[int, bool] bad = {}
+    return _m(_slash(pattern).to_codepoints(), _slash(path).to_codepoints(), 0, 0, bad)
 }
 
 func _hasWild(string p): bool {

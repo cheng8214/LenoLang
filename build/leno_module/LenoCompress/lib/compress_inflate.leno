@@ -20,15 +20,20 @@
 //   · 支持：stored(00) / fixed(01) / dynamic(10) 三种块、多块流、gzip 头的
 //     FEXTRA / FNAME / FCOMMENT / FHCRC 字段跳过
 //   · 校验：头部魔数与保留位、stored 块的 LEN/NLEN、Huffman 码长合法性、
-//     回拷距离越界、gzip trailer 的 ISIZE（原文字节数）—— 截断/损坏基本都能报出来
-//   · 不做：CRC32 校验（要按字节跑 8 次位运算；ISIZE 已能挡住截断与大部分损坏）、
-//     多成员的"连接式" gzip（罕见；只解第一个成员的内容，尾部多余字节不参与）
+//     回拷距离越界、gzip trailer 的 ISIZE（原文字节数）与 **CRC32**、
+//     zlib 的 **adler32** —— 截断/同长度损坏都能报出来
+//   · 不做：多成员的"连接式" gzip（罕见；只解第一个成员的内容，尾部多余字节不参与）
+//   ★ 2026-12-01 压测：原来不校验 CRC32/adler32（理由写的是"要逐字节跑 8 次位运算"，
+//     但压缩侧早就有查表版 crc32_bytes ⇒ 该理由已不成立）。实测把 gzip payload 改 1 字节
+//     会**等长**地解出错误内容并返回 Ok（ISIZE 挡不住同长度损坏）—— 对"压缩传输"来说
+//     这正是最该拦住的一类静默错值，故补上两个校验和验证。
 //
 // 性能（2026-10-06 实测，见 examples/tests/test_gzip.leno）：
 //   Huffman 解码走 9 位快查表 + 慢路径兜底，约 15 条 VM 指令/符号；
 //   解 1MB 左右的 XML 大约几百毫秒。sitemap 场景完全够用。
 
 import strings
+import "compress_crc.leno" as crc
 // ★ 2026-11-09（P2 契约收敛）：解压返回值从 `GzipResult{ok,data,error,...}` 改成
 //   `Result[Inflated]` —— 失败统一成 `ErrCode.PARSE` + 可读 msg，成功给强类型结构。
 //   （原来那套是"第 4 种错误写法"：bool + error 字段；调用方要 `_str(r.error)` 判空。）
@@ -532,6 +537,8 @@ export func inflateRaw(string raw): Result[Inflated] {
 //     而真正损坏的数据会在解码阶段以具体错误（块类型非法 / 距离越界）报出来。
 //   ⚠ 只查"压缩方法"，**不查** RFC1950 的 FCHECK（`(CMF*256+FLG) % 31`）：本模块取向是
 //     "能解就解"，不为一个校验位把可用数据挡在门外（损坏由解码阶段兜住）。
+//   ★ 2026-12-01：尾部 **adler32 现在会校验**（与 gzip 的 CRC32 同一口径）——
+//     同长度损坏不会再静默返回错误内容。
 export func inflateZlib(string raw): Result[Inflated] {
     int n = raw.byte_len()
     if n < 6 {
@@ -545,6 +552,12 @@ export func inflateZlib(string raw): Result[Inflated] {
     _State st = _newState(body)
     _inflateAll(st)
     if st.bad { return _errInflated(st.err) }
+    // adler32：trailer 末 4 字节（**大端**）
+    int want = (raw.byte(n - 4) << 24) | (raw.byte(n - 3) << 16) | (raw.byte(n - 2) << 8) | raw.byte(n - 1)
+    int got = crc.adler32_bytes(st.out)
+    if got != want {
+        return _errInflated("adler32 校验失败（trailer=" + want + " 实际=" + got + "）—— 数据已损坏")
+    }
     return _okInflated(strings.from_bytes(st.out), n, st.out.len())
 }
 
@@ -588,6 +601,13 @@ export func gunzip(string raw): Result[Inflated] {
     if isize != inner.val.outBytes % 4294967296 {
         return _errInflated("ISIZE 校验失败（trailer=" + isize + " 实际=" +
                             inner.val.outBytes + "）—— 数据被截断或损坏")
+    }
+    // CRC32：trailer 前 4 字节（小端）= 原文 CRC32。
+    //   ISIZE 只挡"长度变了"的损坏；**同长度改字节**只能靠 CRC 抓（2026-12-01 压测实证）。
+    int want_crc = raw.byte(n - 8) | (raw.byte(n - 7) << 8) | (raw.byte(n - 6) << 16) | (raw.byte(n - 5) << 24)
+    int got_crc = crc.crc32(inner.val.data)
+    if got_crc != want_crc {
+        return _errInflated("CRC32 校验失败（trailer=" + want_crc + " 实际=" + got_crc + "）—— 数据已损坏")
     }
     // inBytes 记**整段** gzip 输入（与旧口径一致：r.inBytes = n）
     return _okInflated(inner.val.data, n, inner.val.outBytes)

@@ -170,12 +170,15 @@ main() {
 
     print("--- ⑨ zlib（2 字节头 + deflate + adler32，B8）---")
     // 向量：拿**真实的裸 deflate**（HEX_FIXED 那条）前面加 zlib 头 `78 9C`、后面补 4 字节校验，
-    //   自建一个 zlib 体。⚠ adler32 本模块**不校验**（与 gzip 不做 CRC32 同一取舍）⇒ 这 4 字节
-    //   填什么都行；向量要证明的是"**先剥 2 字节头再解**"这条路径本身是对的 ✓
-    string zlibBody = strings.from_bytes([0x78, 0x9C]) + _rawDeflate(strings.from_hex(HEX_FIXED)) + strings.from_bytes([0x1A, 0x2B, 0x3C, 0x4D])
+    //   自建一个 zlib 体。★ 2026-12-01 起 adler32 **会校验**（与 gzip 校验 CRC32 同一口径）⇒
+    //   这 4 字节必须是 XML1 的真实 adler32（0x84E5249B，大端）；填错会被判"数据已损坏"。
+    string zlibBody = strings.from_bytes([0x78, 0x9C]) + _rawDeflate(strings.from_hex(HEX_FIXED)) + strings.from_bytes([0x84, 0xE5, 0x24, 0x9B])
     Result[Inflated] zr = gz.inflateZlib(zlibBody)
     tk.checkTrue("zlib 解压成功", zr.isOk())
     tk.check("zlib 正文正确", zr.val.data, XML1)
+    // 校验和不对 ⇒ 必须报错（同长度损坏不能静默放行）
+    string zlibBadAdler = strings.from_bytes([0x78, 0x9C]) + _rawDeflate(strings.from_hex(HEX_FIXED)) + strings.from_bytes([0x1A, 0x2B, 0x3C, 0x4D])
+    tk.checkTrue("adler32 不匹配 ⇒ 失败", gz.inflateZlib(zlibBadAdler).isErr())
     Result[Inflated] zrShort = gz.inflateZlib(strings.from_bytes([0x78, 0x9C]))
     tk.checkTrue("太短 ⇒ 失败并给出原因", zrShort.isErr() and zrShort.msg != "")
     Result[Inflated] zrBad = gz.inflateZlib(strings.from_bytes([0x79, 0x9C, 0x00, 0x00, 0x00, 0x00]))

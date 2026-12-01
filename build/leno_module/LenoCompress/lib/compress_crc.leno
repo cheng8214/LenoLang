@@ -70,10 +70,8 @@ export func crc32(string s): int {
     return crc32_bytes(s.to_bytes())
 }
 
-// Adler-32（RFC1950 的 zlib 校验）：a=1,b=0 起，逐字节 mod 65521
-//   ⚠ 与 CRC32 不是一回事：zlib 流尾部用它，gzip/zip 用 CRC32
-export func adler32(string s): int {
-    Array[int] bs = s.to_bytes()
+// 字节数组 → Adler-32（内部用；避免同一份数据先转字符串再转回来）
+export func adler32_bytes(Array[int] bs): int {
     var a = 1
     var b = 0
     for bs to v {
@@ -81,6 +79,12 @@ export func adler32(string s): int {
         b = (b + a) % 65521
     }
     return ((b << 16) | a) & 0xFFFFFFFF
+}
+
+// Adler-32（RFC1950 的 zlib 校验）：a=1,b=0 起，逐字节 mod 65521
+//   ⚠ 与 CRC32 不是一回事：zlib 流尾部用它，gzip/zip 用 CRC32
+export func adler32(string s): int {
+    return adler32_bytes(s.to_bytes())
 }
 
 // CRC 表本身（自检用：table[1] 必须是 0x77073096）

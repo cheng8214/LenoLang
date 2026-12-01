@@ -54,7 +54,13 @@ main() {
     // 类首的 ']' 是字面量（`[]]` 匹配 ']'）：修前返回 false ✗
     if not glob.match("[]]", "]") { fail("① 类首 ] 应作字面量") }
     if not glob.match("[]a]", "]") or not glob.match("[]a]", "a") { fail("① []a] 应匹配 ] 与 a") }
-    print("① 匹配规则 16 条 ok")
+    // `**/` 只吃**完整目录段**（2026-12-01 修）：修前 `a/**/b` 会把 "a/xb" 的 'x' 当一层目录跳过 ⇒ 误命中
+    if glob.match("a/**/b", "a/xb") { fail("① **/ 不该吃掉半段目录名") }
+    if glob.match("**/b", "xb") { fail("① **/ 段边界：没有 '/' 结尾不算一层") }
+    if not glob.match("a/**/b", "a/b") { fail("① **/ 应能匹配零层") }
+    if not glob.match("a/**/b", "a/x/y/b") { fail("① **/ 应能匹配多层") }
+    if not glob.match("**/b", "x/b") { fail("① **/ 一层") }
+    print("① 匹配规则 ok")
 
     // ---------- ② 真实目录 ----------
     string base = dirs.join(_tmpdir(), "lenoglob_test")

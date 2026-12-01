@@ -111,5 +111,24 @@ main() {
     if not z.isGzip(z.gzip("x")) { fail("⑦ isGzip 对 gzip 输出应为真") }
     if z.isGzip("hello") { fail("⑦ isGzip 对普通串应为假") }
 
+    // ---------- ⑧ 同长度损坏：必须靠 CRC32 / adler32 拦住（2026-12-01 修）----------
+    //   修前只校验 ISIZE ⇒ 改 payload 一个字节（长度不变）会**静默返回错误内容**。
+    string gzc = z.gzip("hello world hello world")
+    Array[int] gb = gzc.to_bytes()
+    gb[gb.len() / 2] = (gb[gb.len() / 2] + 1) % 256
+    Result[Inflated] c1 = z.gunzip(strings.from_bytes(gb))
+    if c1.isOk() { fail("⑧ 同长度改动的 gzip 应报 CRC32 错") }
+
+    Array[int] zb = z.zlib("hello zlib world").to_bytes()
+    zb[zb.len() - 1] = (zb[zb.len() - 1] + 1) % 256
+    Result[Inflated] c2 = z.inflateZlib(strings.from_bytes(zb))
+    if c2.isOk() { fail("⑧ 篡改 zlib adler32 应报错") }
+
+    // 只动 trailer 的 CRC32 字节也必须报错（内容本身没坏）
+    Array[int] gb2 = gzc.to_bytes()
+    gb2[gb2.len() - 8] = (gb2[gb2.len() - 8] + 1) % 256
+    if z.gunzip(strings.from_bytes(gb2)).isOk() { fail("⑧ 篡改 CRC32 trailer 应报错") }
+    print("⑧ 同长度损坏校验 ok")
+
     print("test_inflate_crc passed")
 }
