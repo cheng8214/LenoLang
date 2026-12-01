@@ -606,6 +606,7 @@ void warning_print_all(void) {
             case WARN_DUP_ENUM_VALUE:        type_str = "enum值重复"; break;
             case WARN_FORMAT_SPEC:           type_str = "格式串与实参不匹配"; break;
             case WARN_ITER_MUTATE:           type_str = "遍历中修改容器"; break;
+            case WARN_CROSS_TYPE_EQ:         type_str = "跨类型比较恒假"; break;
             // （原 WARN_EMPTY_CATCH / WARN_IMPOSSIBLE_CAST 已升为错误 ⇒ 类别名移入消息前缀 ✓）
             default: break;
         }

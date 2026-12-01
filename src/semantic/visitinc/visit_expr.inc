@@ -314,6 +314,96 @@
                     }
                 }
             }
+            // ★ 2026-12-02 压测：`==` / `!=` 两侧**静态类型确知但不兼容** ⇒ 结果恒定
+            //   ① 两个**不同的 enum**：底层都是 int，`A.X == B.X` 可能**为 true**（值撞上），
+            //      switch 里已有同类拦截，但普通比较此前静默"按值相等" ✗
+            //   ② 不同类别（`1 == "1"`）：VM 按类型标记比 ⇒ 恒 false / `!=` 恒 true，不报错 ✗
+            //   能安全互比的：数值与 bool 组（实测 true == 1、1 == 1.0 都为 true）、
+            //   enum 与 int（`A.X == 0` 合法）。any / face / null / 未推断 一律跳过。
+            //   ⇒ 只警告（不改判定），把"恒真/恒假比较"暴露出来。
+            {
+                int op3 = ast->u.binop.op;
+                if (op3 == TOK_EQEQ || op3 == TOK_NEQ) {
+                    Ast* la3 = ast->u.binop.l;
+                    Ast* ra3 = ast->u.binop.r;
+                    TypeInfo* lt3 = la3 ? la3->cached_type : NULL;
+                    TypeInfo* rt3 = ra3 ? ra3->cached_type : NULL;
+                    if (lt3 && rt3 && la3->kind != AST_NULL && ra3->kind != AST_NULL) {
+                        // 两个**不同 enum** 的比较：`A.X` 的 cached_type 已被折成 int ⇒ 从操作数
+                        //   的 AST 形状（INDEX(obj=VAR(枚举名), "成员")）把枚举名找回来再比。
+                        char lenbuf[128]; lenbuf[0] = '\0';
+                        char renbuf[128]; renbuf[0] = '\0';
+                        // ① 同文件/use 导入的枚举成员在语义期已折成 AST_NUM，来源记在 enum_owner
+                        if (la3->kind == AST_NUM && la3->u.num.enum_owner) {
+                            snprintf(lenbuf, sizeof(lenbuf), "%s", la3->u.num.enum_owner);
+                        }
+                        if (ra3->kind == AST_NUM && ra3->u.num.enum_owner) {
+                            snprintf(renbuf, sizeof(renbuf), "%s", ra3->u.num.enum_owner);
+                        }
+                        // ② `import as m` 的 `m.Color.RED`：还是 AST_INDEX，从 obj 的 TYPE_ENUM 找名字
+                        if (lenbuf[0] == '\0' && la3->kind == AST_INDEX && la3->u.index.obj &&
+                            la3->u.index.obj->kind == AST_VAR) {
+                            TypeInfo* eot = infer_expr_type(s, la3->u.index.obj);
+                            if (eot) {
+                                if (eot->kind == TYPE_ENUM && eot->struct_name) {
+                                    snprintf(lenbuf, sizeof(lenbuf), "%s", eot->struct_name);
+                                }
+                                type_free(eot);
+                            }
+                        }
+                        if (renbuf[0] == '\0' && ra3->kind == AST_INDEX && ra3->u.index.obj &&
+                            ra3->u.index.obj->kind == AST_VAR) {
+                            TypeInfo* eot = infer_expr_type(s, ra3->u.index.obj);
+                            if (eot) {
+                                if (eot->kind == TYPE_ENUM && eot->struct_name) {
+                                    snprintf(renbuf, sizeof(renbuf), "%s", eot->struct_name);
+                                }
+                                type_free(eot);
+                            }
+                        }
+                        int enum_diff = lenbuf[0] && renbuf[0] && strcmp(lenbuf, renbuf) != 0;
+                        TypeKind lk3 = lt3->kind;
+                        TypeKind rk3 = rt3->kind;
+                        if (lk3 == TYPE_ENUM) lk3 = TYPE_INT;   // enum 的底层就是 int
+                        if (rk3 == TYPE_ENUM) rk3 = TYPE_INT;
+                        int lc = (lk3 != TYPE_ANY && lk3 != TYPE_UNKNOWN && lk3 != TYPE_INFER &&
+                                  lk3 != TYPE_POISON && lk3 != TYPE_NULL && lk3 != TYPE_FACE &&
+                                  lk3 != TYPE_CLIB && lk3 != TYPE_CFUNC && lk3 != TYPE_PTR &&
+                                  lk3 != TYPE_PTR_GENERIC && lk3 != TYPE_STR8 && lk3 != TYPE_STR16 &&
+                                  lk3 != TYPE_GENERIC_PARAM && lk3 != TYPE_MULTI_RET);
+                        int rc = (rk3 != TYPE_ANY && rk3 != TYPE_UNKNOWN && rk3 != TYPE_INFER &&
+                                  rk3 != TYPE_POISON && rk3 != TYPE_NULL && rk3 != TYPE_FACE &&
+                                  rk3 != TYPE_CLIB && rk3 != TYPE_CFUNC && rk3 != TYPE_PTR &&
+                                  rk3 != TYPE_PTR_GENERIC && rk3 != TYPE_STR8 && rk3 != TYPE_STR16 &&
+                                  rk3 != TYPE_GENERIC_PARAM && rk3 != TYPE_MULTI_RET);
+                        int lnum = (lk3 == TYPE_INT || lk3 == TYPE_FLOAT ||
+                                    lk3 == TYPE_BIGINT || lk3 == TYPE_BOOL ||
+                                    is_c_layout_type(lk3));
+                        int rnum = (rk3 == TYPE_INT || rk3 == TYPE_FLOAT ||
+                                    rk3 == TYPE_BIGINT || rk3 == TYPE_BOOL ||
+                                    is_c_layout_type(rk3));
+                        int kind_diff = lc && rc && lk3 != rk3 && !(lnum && rnum);
+                        if (enum_diff) {
+                            warning_add_at_fmt(WARN_CROSS_TYPE_EQ, ast->line, ast->column,
+                                "比较的是两个**不同的 enum**（'%s' 与 '%s'）：底层都是 int，"
+                                "值撞上时 `%s` 会得到 true —— 这是想比两个 enum 的序号吗？"
+                                "请先统一到同一个 enum，或显式比较 `_int(...)`",
+                                lenbuf, renbuf, (op3 == TOK_EQEQ) ? "==" : "!=");
+                        } else if (kind_diff) {
+                            // ⚠ type_to_string 可能共用静态缓冲 ⇒ 先各自拷出来再拼文案
+                            char lbuf[128]; lbuf[0] = '\0';
+                            char rbuf[128]; rbuf[0] = '\0';
+                            snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(lt3));
+                            snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(rt3));
+                            warning_add_at_fmt(WARN_CROSS_TYPE_EQ, ast->line, ast->column,
+                                "`%s` 两侧类型不同（'%s' 与 '%s'）⇒ 运行期按类型标记比较，"
+                                "结果恒为 %s —— 是类型写错了，还是想先转换（如 `_str(...)` / `_int(...)`）？",
+                                (op3 == TOK_EQEQ) ? "==" : "!=", lbuf,
+                                rbuf, (op3 == TOK_EQEQ) ? "false" : "true");
+                        }
+                    }
+                }
+            }
             break;
         }
 

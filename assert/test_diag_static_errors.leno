@@ -1938,6 +1938,59 @@ main() { print(""x"") }
 ")
     ce.expect_error(b5, "switch 里 continue 无循环 ⇒ 报循环外", "'continue' 不能用在循环外", 3)
 
+    // ---- 2026-12-02 压测：两处"编译期静默、运行期才出问题"的缺口 ----
+    // ① 字符串下标赋值：字符串不可变，VM 只会在运行期报「下标赋值: 对象不支持索引」
+    var idxAssignBad = dirs.join(work, "str_index_assign.leno")
+    files.write(idxAssignBad, @"main() {
+    var s = ""abc""
+    s[0] = ""x""
+    print(s)
+}
+")
+    ce.expect_error(idxAssignBad, "字符串下标赋值 => 编译期报错", "不能给字符串下标赋值", 3)
+
+    // ② `==` 两侧静态类型不同：运行期按类型标记比 ⇒ 恒 false，零诊断
+    var eqCrossStr = dirs.join(work, "eq_cross_type.leno")
+    files.write(eqCrossStr, @"main() {
+    int a = 1
+    string s = ""1""
+    print(a == s)
+}
+")
+    ce.expect_warning(eqCrossStr, "int 与 string 比较 => 警告恒假", "跨类型比较恒假", 4)
+
+    // ②b 两个**不同 enum**：底层都是 int，值撞上时 == 为 true（更隐蔽）
+    var eqCrossEnum = dirs.join(work, "eq_cross_enum.leno")
+    files.write(eqCrossEnum, @"enum A { X = 0 }
+enum B { X = 0 }
+main() { print(A.X == B.X) }
+")
+    ce.expect_warning(eqCrossEnum, "不同 enum 比较 => 警告", "不同的 enum", 3)
+
+    // ②的正向对照：enum 与 int、bool 与数值、int 与 float 都**合法**，不许报
+    var ctOk = dirs.join(work, "eq_ok_numbers.leno")
+    files.write(ctOk, @"enum A { X = 0; Y = 1 }
+main() {
+    print(A.X == 0)
+    print(A.X == A.Y)
+    print(true == 1)
+    print(1 == 1.0)
+    print(""a"" == ""a"")
+}
+")
+    var ctOkOut = ce.expect_ok(ctOk, "数值/bool/enum-int 比较不得误报", "true")
+    ce.expect_no_warning(ctOkOut, "数值/bool/enum-int 比较不得误报", "跨类型比较恒假")
+
+    // ①的正向对照：数组下标赋值必须照常放行
+    var aiOk = dirs.join(work, "arr_index_assign_ok.leno")
+    files.write(aiOk, @"main() {
+    Array[int] a = [1]
+    a[0] = 2
+    print(a[0])
+}
+")
+    ce.expect_ok(aiOk, "数组下标赋值照常", "2")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 

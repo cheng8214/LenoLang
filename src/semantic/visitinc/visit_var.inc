@@ -844,6 +844,34 @@
                     // 索引表达式：访问索引节点进行语义分析
                     visit(s, target);
 
+                    // ★ 2026-12-02 压测：**下标赋值目标的类型不支持写** ⇒ 编译期拦截。
+                    //   实测 `var s = "abc"; s[0] = "x"` 编译通过、运行期才报
+                    //   「下标赋值: 对象不支持索引」（字符串不可变，VM 没有这条写路径）✗。
+                    //   只拦**类型确知且一定不支持**的（string / 数值 / bool）——
+                    //   Array / Dict / struct / cstruct / Ptr / any / 未推断 一律放行（宁漏勿误报）。
+                    {
+                        TypeInfo* wobj_t = infer_expr_type(s, target->u.index.obj);
+                        if (wobj_t) {
+                            TypeKind wk = wobj_t->kind;
+                            if (wk == TYPE_STRING) {
+                                error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                    "不能给字符串下标赋值：**字符串不可变**（运行期会报「下标赋值: 对象不支持索引」）；"
+                                    "要替换字符请构造新字符串（如 strings.slice 拼接 / strings.replace）");
+                            } else if (wk == TYPE_INT || wk == TYPE_FLOAT || wk == TYPE_BIGINT ||
+                                       wk == TYPE_BOOL || wk == TYPE_FUNCTION) {
+                                // ⚠ cstruct 的**数组字段**（`u8 data[16]`）静态类型只有元素类型（int），
+                                //   但 VM 有"字段视图"的写路径（实测 test_cstruct_array_field 的
+                                //   `w[0].data[2] = 200`）⇒ 不能按"int 不可下标"拦。
+                                if (sem_cstruct_array_field(s, target->u.index.obj, NULL) <= 0) {
+                                    error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                        "类型 '%s' 不支持下标赋值（只有 Array / Dict / struct / cstruct / Ptr 可写下标）",
+                                        type_to_string(wobj_t));
+                                }
+                            }
+                            type_free(wobj_t);
+                        }
+                    }
+
                     // 对于索引目标，获取索引对象变量的符号信息
                     // 这用于代码生成时计算临时槽位基址
                     if (target->u.index.obj && target->u.index.obj->kind == AST_VAR) {
