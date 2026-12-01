@@ -52,7 +52,8 @@ export struct WsMessage {
 }
 
 // ==================== SHA-1（FIPS 180-4）====================
-// 握手要算 `SHA1(key + GUID)`。纯 Leno 实现（与 examples/crypto/sha1.leno 同一算法）。
+// 握手要算 `SHA1(key + GUID)`。纯 Leno 实现（与 `LenoCrypto/lib/crypto_sha1.leno` 同一算法；
+//   WebSocket 握手只要这一个哈希，为此把整个 LenoCrypto 拖进来不划算，故本地留一份）。
 
 func _rotl32(int x, int c): int {
     int ux = _uint32(x)

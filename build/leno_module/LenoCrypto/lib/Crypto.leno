@@ -8,6 +8,8 @@
 //   · 全部来自 examples/crypto/*.leno 的**机械搬运**（截断各自 main()、逻辑逐字保留 ✓），
 //     所以库里没有"新写但没验证"的算法 —— 校验见 test/test_crypto_vectors.leno
 //     （向量由 node:crypto 生成，作为绝对期望值 ✓）。
+//   · 2026-12-01 起：sha1 / chacha20 / pbkdf2 收编后，**对应的 examples 文件已删除**
+//     （示例不再各留一份，避免两边实现分叉）；其余未收编的算法仍在 examples/crypto/ 里。
 
 import strings  // base64 / 文本⇄字节 一律直连标准库（2026-10-07 见下方说明）
 import "crypto_sha256.leno" as s256
