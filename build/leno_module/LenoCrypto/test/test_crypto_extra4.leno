@@ -1,0 +1,57 @@
+// LenoCrypto 追加校验（第四批，2026-12-01）：安全随机 / HMAC-SHA1 / HMAC-SHA512 / HKDF
+//   跑：build\leno.exe build\leno_module\LenoCrypto\test\test_crypto_extra4.leno build\leno_module\LenoCrypto\test
+// 期望值来源：
+//   · HMAC-SHA1 —— RFC 2202 Test Case 1
+//   · HMAC-SHA512 —— RFC 4231 Test Case 1
+//   · HKDF-SHA256 —— RFC 5869 Test Case 1 / Test Case 3（Python hmac 复算一致）
+import strings
+import "Crypto" as crypto
+
+func hexbytes(string h):Array[int] { return strings.to_bytes(strings.from_hex(h)) }
+func hex(Array[int] bs):string { return strings.from_bytes(bs).to_hex() }
+
+main() {
+    // ==================== 安全随机 ====================
+    Array[int] a = crypto.random_bytes(32)
+    Array[int] b = crypto.random_bytes(32)
+    assert_eq(a.len(), 32)
+    assert_eq(b.len(), 32)
+    assert_eq(hex(a) == hex(b), false)                 // 两次不同（概率上极端才相等）
+    int nz = 0
+    for a to x { if x != 0 { nz += 1 } }
+    assert_eq(nz > 0, true)
+    assert_eq(crypto.random_hex(16).len(), 32)
+    assert_eq(crypto.random_bytes(0).len(), 0)
+
+    // ==================== HMAC-SHA1（RFC 2202 用例 1）====================
+    Array[int] k20 = hexbytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    assert_eq(hex(crypto.hmac_sha1_bytes(k20, strings.to_bytes("Hi There"))),
+        "b617318655057264e28bc0b6fb378c8ef146be00")
+
+    // ==================== HMAC-SHA512（RFC 4231 用例 1）====================
+    assert_eq(hex(crypto.hmac_sha512_bytes(k20, strings.to_bytes("Hi There"))),
+        "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854")
+
+    // ==================== HKDF-SHA256（RFC 5869 用例 1）====================
+    Array[int] ikm = hexbytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    Array[int] salt = hexbytes("000102030405060708090a0b0c")
+    Array[int] info = hexbytes("f0f1f2f3f4f5f6f7f8f9")
+    assert_eq(hex(crypto.hkdf_sha256_extract(salt, ikm)),
+        "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
+    assert_eq(hex(crypto.hkdf_sha256(salt, ikm, info, 42)),
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+
+    // 用例 3：salt / info 都为空
+    assert_eq(hex(crypto.hkdf_sha256([], ikm, [], 42)),
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+
+    // 长度边界：1 字节 / 正好 32 字节（一个块）/ 33 字节（两个块）
+    assert_eq(crypto.hkdf_sha256(salt, ikm, info, 1).len(), 1)
+    assert_eq(crypto.hkdf_sha256(salt, ikm, info, 32).len(), 32)
+    assert_eq(crypto.hkdf_sha256(salt, ikm, info, 33).len(), 33)
+    // 33 字节 = 前 32 字节 + expand 第二块的第一个字节（前缀一致）
+    assert_eq(hex(crypto.hkdf_sha256(salt, ikm, info, 33))[0:63],
+        hex(crypto.hkdf_sha256(salt, ikm, info, 32)))
+
+    print("test_crypto_extra4 passed")
+}

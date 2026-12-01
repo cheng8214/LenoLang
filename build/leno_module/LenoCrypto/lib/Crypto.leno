@@ -30,6 +30,8 @@ import "crypto_vigenere.leno" as vig
 import "crypto_poly1305.leno" as p1305
 import "crypto_aead.leno" as aead
 import "crypto_rsa.leno" as rsam
+import "crypto_random.leno" as rnd
+import "crypto_hkdf.leno" as hkdf
 
 // ==================== Base64 / 文本⇄字节（2026-10-07 迁至核心标准库）====================
 // 原先这里转发 6 个函数（`base64_encode` / `base64_decode` / `b64_to_bytes` / `bytes_to_b64` /
@@ -154,6 +156,25 @@ export func rsa_encrypt(int message, Dict key):int { return rsam.rsa_encrypt(mes
 export func rsa_decrypt(int ciphertext, Dict key):int { return rsam.rsa_decrypt(ciphertext, key) }
 export func rsa_sign(int message, Dict key):int { return rsam.rsa_sign(message, key) }
 export func rsa_verify(int signature, int message, Dict key):bool { return rsam.rsa_verify(signature, message, key) }
+
+// ==================== 安全随机 / HKDF（2026-12-01 P0/P1）====================
+// random_bytes：OS 级 CSPRNG（Windows BCryptGenRandom / POSIX /dev/urandom）；
+//   取不到就抛错，**不回退 rands**（PCG32，非密码学安全）
+export func random_bytes(int n):Array[int] { return rnd.random_bytes(n) }
+export func random_hex(int n):string { return rnd.random_hex(n) }
+
+// HMAC 的 SHA-1 / SHA-512 版（SHA-256 版见上面的 hmac_sha256*）
+export func hmac_sha1_bytes(Array[int] key, Array[int] msg):Array[int] { return hkdf.hmac_sha1_bytes(key, msg) }
+export func hmac_sha512_bytes(Array[int] key, Array[int] msg):Array[int] { return hkdf.hmac_sha512_bytes(key, msg) }
+
+// HKDF-SHA256（RFC 5869）：共享密钥 → 多把子密钥
+export func hkdf_sha256_extract(Array[int] salt, Array[int] ikm):Array[int] { return hkdf.hkdf_sha256_extract(salt, ikm) }
+export func hkdf_sha256_expand(Array[int] prk, Array[int] info, int length):Array[int] {
+    return hkdf.hkdf_sha256_expand(prk, info, length)
+}
+export func hkdf_sha256(Array[int] salt, Array[int] ikm, Array[int] info, int length):Array[int] {
+    return hkdf.hkdf_sha256(salt, ikm, info, length)
+}
 
 // ==================== HMAC ====================
 export func hmac_sha256(string key, string message):string { return hmac.hmac_sha256(key, message) }

@@ -1,0 +1,57 @@
+// crypto_random.leno —— 密码学安全随机源
+//
+// 2026-12-01 收录（P0）：`rands` 是 PCG32，种子是 `time(NULL) ^ clock() ^ mix` ——
+//   **不是 CSPRNG**，拿它生成密钥/素数只是"看起来随机"。这里直接问操作系统要：
+//   · Windows：`BCryptGenRandom(NULL, buf, n, BCRYPT_USE_SYSTEM_PREFERRED_RNG)`
+//   · POSIX  ：读 `/dev/urandom`（Linux / macOS 都有）
+// 取不到就**抛错**，绝不回退到 rands（静默降级 = 用弱随机生成密钥，比报错危险得多）。
+import ffi
+import files
+import strings
+
+clib bcrypt {
+    i32 BCryptGenRandom(Ptr hAlg, Ptr[u8] buf, u32 cbBuffer, u32 dwFlags)
+}
+
+var _bc = null
+
+func _bcLib(): bcrypt {
+    if _bc == null { _bc = ffi.load("bcrypt.dll") }
+    return _bc
+}
+
+export func random_bytes(int n): Array[int] {
+    if n <= 0 { return [] }
+    Array[int] out = []
+
+    if _os() == "windows" {
+        Ptr[u8] p = ffi.malloc(n)
+        if p == null { throw "随机源不可用：ffi.malloc 失败" }
+        int rc = _bcLib().BCryptGenRandom(null, p, n, 2)      // 2 = BCRYPT_USE_SYSTEM_PREFERRED_RNG
+        if rc == 0 {
+            for 0:n - 1 to i { out.add(ffi.read_byte(p, i)) }
+        }
+        ffi.free(p)
+        if rc != 0 { throw "随机源不可用：BCryptGenRandom 返回 " + _str(rc) }
+        return out
+    }
+
+    var f = files.open("/dev/urandom", "rb")
+    if f == null { throw "随机源不可用：打不开 /dev/urandom" }
+    var raw = ""
+    try {
+        raw = f.read(n)
+    } catch e {
+        f.close()
+        throw "随机源不可用：读 /dev/urandom 失败（" + e + "）"
+    }
+    f.close()
+    if raw.byte_len() < n { throw "随机源不可用：/dev/urandom 读取不足" }
+    for 0:n - 1 to i { out.add(raw.byte(i)) }
+    return out
+}
+
+// 取 n 字节的十六进制（长度 2n），给"要文本 id / nonce"的调用方
+export func random_hex(int n): string {
+    return strings.from_bytes(random_bytes(n)).to_hex()
+}

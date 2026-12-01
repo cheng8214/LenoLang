@@ -6,12 +6,12 @@
 //
 // ⚠ 安全边界：
 //   · 只有裸 RSA（没有 OAEP / PKCS#1 v1.5 填充）⇒ 别直接拿它加密"可猜的短消息"；
-//   · 素数生成用的是 rands（系统随机，但不是密码学级 CSPRNG 保证的平台封装），
-//     且 Miller-Rabin 是概率判定；
+//   · 素数生成的随机源是 `crypto_random.random_bytes`（OS CSPRNG：BCryptGenRandom / /dev/urandom），
+//     但 Miller-Rabin 仍是概率判定（12 个固定 base）；
 //   · 没有盲化/常量时间，侧信道不设防。
 //   用途定位：教学、协议演示、离线小工具。
-import rands
 import maths
+import "crypto_random.leno" as rnd
 
 // 小素数表：先试除，省掉大部分 Miller-Rabin
 var _SMALL = [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73,
@@ -100,16 +100,17 @@ export func rsa_is_prime(int n):bool {
 }
 
 // 生成 bits 位的随机素数（bit 至少 8；测试用 128/256）
+//   ⚠ 随机源是 **OS CSPRNG**（crypto_random.random_bytes），不是 rands（PCG32）
 export func rsa_generate_prime(int bits):int {
     if bits < 8 { throw "RSA：素数至少 8 位" }
-    int words = (bits + 29) / 30
+    int nbytes = (bits + 7) / 8
     int top = _pow2(bits - 1)
     while true {
         int c = 0
-        for 0:words - 1 to i { c = c * 1073741824 + rands.ints(0, 1073741823) }
-        // ★ 2026-12-02 压测修：候选先**截到 bits 位**再置最高位。
-        //   原来只是"c < top 才加 top"，words*30 位的高位全保留 ⇒ 实际素数比要求宽：
-        //   实测 rsa_generate(128) 的模数约 180 位（54 位十进制，而不是 ~39 位）。
+        Array[int] rb = rnd.random_bytes(nbytes)
+        for rb to b { c = c * 256 + b }
+        // ★ 2026-12-02 压测修（e7a8b356）：候选先**截到 bits 位**再置最高位，
+        //   否则 nbytes*8 位的高位全保留，rsa_generate(128) 会给出 ~180 位的模数。
         c = c % top
         c = c | 1                                        // 奇数
         c = c + top                                      // 最高位（此时恰为 bits 位）
