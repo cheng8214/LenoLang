@@ -1949,6 +1949,16 @@ main() { print(""x"") }
 ")
     ce.expect_error(idxAssignBad, "字符串下标赋值 => 编译期报错", "不能给字符串下标赋值", 3)
 
+    // ①b 复合赋值走的是另一条 AST（INDEX_ASSIGN）⇒ 同一口径也要拦
+    var idxCompoundBad = dirs.join(work, "str_index_compound.leno")
+    files.write(idxCompoundBad, @"main() {
+    var s = ""abc""
+    s[0] += ""x""
+    print(s)
+}
+")
+    ce.expect_error(idxCompoundBad, "字符串下标复合赋值 => 编译期报错", "不能给字符串下标赋值", 3)
+
     // ② `==` 两侧静态类型不同：运行期按类型标记比 ⇒ 恒 false，零诊断
     var eqCrossStr = dirs.join(work, "eq_cross_type.leno")
     files.write(eqCrossStr, @"main() {

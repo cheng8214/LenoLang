@@ -487,6 +487,25 @@
             // 获取被赋值对象的类型（支持嵌套字段访问如 r.position.x）
             TypeInfo* obj_type = infer_expr_type(s, ast->u.index_assign.obj);
 
+            // ★ 2026-12-02：**复合赋值**也要拦"不支持下标写"的对象。
+            //   普通赋值 `s[0] = "x"` 走 AST_ASSIGN（visit_var.inc 已拦）；
+            //   而 `s[0] += "x"` 走这里 ⇒ 修前仍编译通过、运行期才报
+            //   「下标赋值: 对象不支持索引」（压测实测）。cstruct 数组字段照旧放行。
+            if (obj_type) {
+                TypeKind ok = obj_type->kind;
+                if (ok == TYPE_STRING) {
+                    error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                        "不能给字符串下标赋值：**字符串不可变**（运行期会报「下标赋值: 对象不支持索引」）；"
+                        "要替换字符请构造新字符串（如 strings.slice 拼接 / strings.replace）");
+                } else if ((ok == TYPE_INT || ok == TYPE_FLOAT || ok == TYPE_BIGINT ||
+                            ok == TYPE_BOOL || ok == TYPE_FUNCTION) &&
+                           sem_cstruct_array_field(s, ast->u.index_assign.obj, NULL) <= 0) {
+                    error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                        "类型 '%s' 不支持下标赋值（只有 Array / Dict / struct / cstruct / Ptr 可写下标）",
+                        type_to_string(obj_type));
+                }
+            }
+
             // ★ 2026-10-24：**字典键类型**检查
             //   原来只有值类型的检查（semantic_type_utils.c 的「字典值类型不匹配」），
             //   键完全不管 ⇒ `Dict[string, int] d = {}; d[123] = 5` 静默通过，
