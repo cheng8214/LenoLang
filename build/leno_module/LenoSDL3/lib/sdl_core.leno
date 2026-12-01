@@ -687,6 +687,21 @@ var _curMouseX = 0.0
 var _curMouseY = 0.0
 var _curMouseFrame = -1
 
+// ============================================================================
+// 滚轮「已经被更内层用掉」的序号（★ 2026-12-02，Aria 实测反哺）
+// ----------------------------------------------------------------------------
+// 症状：页面是一个 ScrollView，里面嵌了列表（热门下载），在列表上滚轮 ⇒ **内层和外层一起滚**
+// （用户："我鼠标在热门下载里滚动，但是滚动时外面整体会滚动"）。
+// 根因：事件是**祖先先处理**（Window → root ScrollView → content → 内层 ScrollView），
+//   外层在收到滚轮时就先滚了自己，轮不到内层"独占"。
+// 修法（只动滚动控件，不去改全局派发顺序）：ScrollView 的滚轮分支先转发给内容；
+//   内容里若有嵌套滚动控件真的滚了，就 +1。外层看到序号变了 ⇒ 自己不再滚 ✓
+//   Table 等自己处理滚轮的控件也调 noteWheelScroll()（见 sdl_table 的滚轮分支）。
+//   ⚠ 只在"真的能滚"时记；滚不动的内层不挡外层（页面还能正常滚 ✓）
+var _wheelSeq = 0
+export func wheelSeq(): int { return _wheelSeq }
+export func noteWheelScroll() { _wheelSeq = _wheelSeq + 1 }
+
 export func currentMousePos(): [float, float] {
     if _curMouseFrame == _frameId { return _curMouseX, _curMouseY }
     var pt = SDL_FPoint.malloc()
