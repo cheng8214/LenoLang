@@ -145,7 +145,24 @@
 //   同步点（唯一事实来源就是下面这一行 ✓）：
 //     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
 //     · LenoDocsSrc/site/待办与路线图.html 末尾的发行说明
-#define LENO_VERSION "0.3.0"
+// ★ 2026-12-01：第九个对外发行版 ⇒ 0.3.0 → **0.3.1**（发行目录 v0.3.1）
+//   这次走 patch：**没有语言语义变更**，内容集中在「数值正确性 + 模块修补」——
+//   · int48/int64 大值静默截断的一批修复（切片/数组下标、字典 int 键、strings 切片与重复、
+//     FFI 指针下标、files.tell/len >2GB、排序比较器、strings.format 大宽度/大精度越界）
+//   · LenoHw：新增硬件信息应用；磁盘 SMART（NVMe/SATA）、SIO 驱动、单盘身份 diskDesc；
+//     Linux 侧补 libhwcore.so
+//   · LenoHTTP：慢链路/公网隧道下的两个超时缺陷 —— 大文件发送被 5s 截断、
+//     请求头 10s 判 400（并发下行时尤其明显）
+//   · regexs/glob/strings：字符类按码点、类首 ']' 作字面量、split 的 limit 被 int 截断
+//   · 语义：use 同名类型冲突 / 别名遮蔽 / 非导出 face 跨模块可见性升级为编译错误；
+//     符号表缓存依赖校验补**传递闭包**（改叶子模块后不必再手工删缓存）
+//   ⚠ 字节码 / 模块缓存格式仍变了（v3.2.43 → **v3.2.44**、v58 → **v60**）：
+//     旧 `.lenb` / `.lenomc` 会被版本号挡下并**自动失效重编译**（fail-closed ✓）；
+//     **打包（-p）产物请重打**（内嵌 VM 也换了 ✓）
+//   同步点（唯一事实来源就是下面这一行 ✓）：
+//     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
+//     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
+#define LENO_VERSION "0.3.1"
 
 // 全局标志
 int debugMode = 0;
