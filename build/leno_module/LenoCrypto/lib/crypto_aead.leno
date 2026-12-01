@@ -1,0 +1,66 @@
+// crypto_aead.leno —— ChaCha20-Poly1305 AEAD（RFC 8439 §2.8）
+//
+// 2026-12-01 收录。组成：
+//   · 一次性密钥 = ChaCha20 block(counter = 0) 的前 32 字节
+//   · 密文 = ChaCha20(counter = 1) 异或明文
+//   · 标签 = Poly1305(pad16(aad) || pad16(ct) || le64(|aad|) || le64(|ct|))
+//
+// 为什么值得收：ChaCha20 单用没有完整性保护（改一位密文只会改一位明文）；
+//   带上 Poly1305 才是"能直接拿来用"的 AEAD，和 AES-GCM 对位。
+// 向量：RFC 8439 §2.8.2（tag = 1ae10b594f09e26a7e902ecbd0600691）
+import "crypto_chacha20.leno" as cc
+import "crypto_poly1305.leno" as poly
+
+func _pad16(Array[int] a, Array[int] out) {
+    for a to b { out.add(b & 255) }
+    while out.len() % 16 != 0 { out.add(0) }
+}
+
+func _le64(Array[int] out, int v) {
+    out.add(v & 255)
+    out.add((v >> 8) & 255)
+    out.add((v >> 16) & 255)
+    out.add((v >> 24) & 255)
+    out.add((v >> 32) & 255)
+    out.add((v >> 40) & 255)
+    out.add((v >> 48) & 255)
+    out.add((v >> 56) & 255)
+}
+
+func _tag(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct):Array[int] {
+    Array[int] otk = cc.chacha20_block(key, nonce, 0)
+    Array[int] pk = []
+    for 0:31 to i { pk.add(otk[i]) }
+
+    Array[int] mac = []
+    _pad16(aad, mac)
+    _pad16(ct, mac)
+    _le64(mac, aad.len())
+    _le64(mac, ct.len())
+    return poly.poly1305(pk, mac)
+}
+
+// 返回 密文 || 标签(16)
+export func chacha20_poly1305_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
+    if key.len() != 32 { throw "ChaCha20-Poly1305 密钥必须是 32 字节（实际 " + _str(key.len()) + "）" }
+    if nonce.len() != 12 { throw "ChaCha20-Poly1305 nonce 必须是 12 字节（实际 " + _str(nonce.len()) + "）" }
+    Array[int] ct = cc.chacha20_xor(key, nonce, 1, pt)
+    Array[int] tag = _tag(key, nonce, aad, ct)
+    Array[int] out = []
+    for ct to b { out.add(b) }
+    for tag to b { out.add(b) }
+    return out
+}
+
+// 校验标签后返回明文；不符**抛错**（不交付未认证的明文）
+export func chacha20_poly1305_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
+    if sealed.len() < 16 { throw "ChaCha20-Poly1305：密文长度不足（缺标签）" }
+    int n = sealed.len() - 16
+    Array[int] ct = []
+    for 0:n - 1 to i { ct.add(sealed[i]) }
+    Array[int] tag = []
+    for n:sealed.len() - 1 to i { tag.add(sealed[i]) }
+    Array[int] want = _tag(key, nonce, aad, ct)
+    if not poly.poly1305_verify(want, tag) { throw "ChaCha20-Poly1305：标签校验失败（数据被改或密钥/nonce 不对）" }
+    return cc.chacha20_xor(key, nonce, 1, ct)
+}

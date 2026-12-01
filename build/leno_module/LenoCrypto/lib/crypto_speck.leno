@@ -1,0 +1,90 @@
+// crypto_speck.leno —— Speck64/128（NSA 2013 的轻量块密码）
+//
+// 2026-12-01 收录。块 64 位（两个 32 位字）、密钥 128 位（4 个字）、27 轮。
+// 字节口径：密钥与数据块都按**小端**拆字（软件实现的常见约定）；
+// 官方文档向量（按字序）：
+//   key = 1b1a1918 13121110 0b0a0908 03020100（k0 为最低字 = 0x03020100）
+//   pt  = 3b726574 7475432d（x=0x3b726574, y=0x7475432d）⇒ ct = 8c6fa548 454e028b
+//   本文件的小端字节表示：key = 00 01 02 03 08 09 0a 0b 10 11 12 13 18 19 1a 1b
+//   pt = 74 65 72 3b 2d 43 75 74 ⇒ ct = 48 a5 6f 8c 8b 02 4e 45（test_crypto_extra3 锁死）
+//
+// ⚠ 轻量密码：设计目标是"资源受限设备上快"，不是"抵抗侧信道"；新设计仍优先 AES-GCM / ChaCha20。
+
+func _le32(Array[int] d, int off):int {
+    return _int32(d[off] | (d[off + 1] << 8) | (d[off + 2] << 16) | (d[off + 3] << 24))
+}
+
+func _put_le32(Array[int] d, int v) {
+    d.add(v & 255)
+    d.add((v >> 8) & 255)
+    d.add((v >> 16) & 255)
+    d.add((v >> 24) & 255)
+}
+
+func _rotl(int x, int n):int {
+    int k = n & 31
+    if k == 0 { return _int32(x) }
+    return _int32(_int32(_int32(x) << k) | _int32(_uint32(x) >> (32 - k)))
+}
+
+func _rotr(int x, int n):int {
+    int k = n & 31
+    if k == 0 { return _int32(x) }
+    return _int32(_int32(_uint32(x) >> k) | _int32(x) << (32 - k))
+}
+
+// 27 个轮密钥
+export func speck_key_schedule(Array[int] key):Array[int] {
+    if key.len() != 16 { throw "Speck64/128 密钥必须是 16 字节（实际 " + _str(key.len()) + "）" }
+    Array[int] k = [_le32(key, 0)]
+    Array[int] l = [_le32(key, 4), _le32(key, 8), _le32(key, 12)]
+
+    Array[int] rk = [k[0]]
+    for 0:26 to i {
+        int li = _int32(_int32(k[i] + _rotr(l[i], 8)) ^ i)
+        l.add(li)
+        int ki = _int32(_rotl(k[i], 3) ^ li)
+        k.add(ki)
+        rk.add(ki)
+    }
+    return rk
+}
+
+export func speck_encrypt_block(int x, int y, Array[int] rk):Array[int] {
+    for 0:26 to i {
+        x = _int32(_int32(_rotr(x, 8) + y) ^ rk[i])
+        y = _int32(_rotl(y, 3) ^ x)
+    }
+    return [x, y]
+}
+
+export func speck_decrypt_block(int x, int y, Array[int] rk):Array[int] {
+    int i = 26
+    while i >= 0 {
+        y = _int32(_rotr(_int32(y ^ x), 3))
+        x = _int32(_rotl(_int32(_int32(x ^ rk[i]) - y), 8))
+        i -= 1
+    }
+    return [x, y]
+}
+
+// 单块（8 字节）
+export func speck_encrypt(Array[int] key, Array[int] data):Array[int] {
+    if data.len() != 8 { throw "Speck 单块必须是 8 字节（实际 " + _str(data.len()) + "）" }
+    Array[int] rk = speck_key_schedule(key)
+    Array[int] v = speck_encrypt_block(_le32(data, 0), _le32(data, 4), rk)
+    Array[int] out = []
+    _put_le32(out, v[0])
+    _put_le32(out, v[1])
+    return out
+}
+
+export func speck_decrypt(Array[int] key, Array[int] data):Array[int] {
+    if data.len() != 8 { throw "Speck 单块必须是 8 字节（实际 " + _str(data.len()) + "）" }
+    Array[int] rk = speck_key_schedule(key)
+    Array[int] v = speck_decrypt_block(_le32(data, 0), _le32(data, 4), rk)
+    Array[int] out = []
+    _put_le32(out, v[0])
+    _put_le32(out, v[1])
+    return out
+}

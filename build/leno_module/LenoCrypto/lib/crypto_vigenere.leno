@@ -1,0 +1,46 @@
+// crypto_vigenere.leno —— 维吉尼亚（Vigenère）多表替换
+//
+// 2026-12-01 收录（从 examples/crypto/vigenere.leno 收编，只保留"加密/解密"两个入口；
+//   示例里的频率分析 / Kasiski / 破解属于教学演示，不进库 —— 库不该提供"破解"API）。
+//
+// ⚠ 这不是密码学意义上的加密（古典多表替换，频率分析即可破），只用于解谜 / 老文本 /
+//   教学演示。密钥取 A-Z（大小写不敏感），非字母字符原样保留、且不消耗密钥位。
+import strings
+
+func _key_shifts(string key):Array[int] {
+    Array[int] out = []
+    for strings.to_bytes(key) to b {
+        int c = b | 32                                  // 转小写看
+        if c >= 97 and c <= 122 { out.add(c - 97) }
+    }
+    if out.len() == 0 { throw "Vigenère 密钥至少要有一个字母" }
+    return out
+}
+
+func _shift(string text, Array[int] shifts, int dir):string {
+    Array[int] out = []
+    int ki = 0
+    for strings.to_bytes(text) to b {
+        int lower = b | 32
+        if lower >= 97 and lower <= 122 {
+            int base = 97
+            if b >= 65 and b <= 90 { base = 65 }
+            int off = b - base
+            off = (off + dir * shifts[ki % shifts.len()]) % 26
+            if off < 0 { off += 26 }
+            out.add(base + off)
+            ki += 1
+        } else {
+            out.add(b)
+        }
+    }
+    return strings.from_bytes(out)
+}
+
+export func vigenere_encrypt(string key, string text):string {
+    return _shift(text, _key_shifts(key), 1)
+}
+
+export func vigenere_decrypt(string key, string ciphertext):string {
+    return _shift(ciphertext, _key_shifts(key), -1)
+}

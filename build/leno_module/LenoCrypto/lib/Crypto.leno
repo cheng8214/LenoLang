@@ -25,6 +25,11 @@ import "crypto_xtea.leno" as xtea
 import "crypto_xxtea.leno" as xxtea
 import "crypto_rc4.leno" as r4
 import "crypto_rc5.leno" as r5
+import "crypto_speck.leno" as spk
+import "crypto_vigenere.leno" as vig
+import "crypto_poly1305.leno" as p1305
+import "crypto_aead.leno" as aead
+import "crypto_rsa.leno" as rsam
 
 // ==================== Base64 / 文本⇄字节（2026-10-07 迁至核心标准库）====================
 // 原先这里转发 6 个函数（`base64_encode` / `base64_decode` / `b64_to_bytes` / `bytes_to_b64` /
@@ -117,6 +122,38 @@ export func rc5_decrypt_block(int a, int b, int k0, int k1, int k2, int k3):Arra
 }
 export func rc5_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return r5.rc5_ecb_encrypt(key, data) }
 export func rc5_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return r5.rc5_ecb_decrypt(key, ct) }
+
+// ==================== Speck / Vigenère / Poly1305 / AEAD / RSA（2026-12-01 第三批）====================
+export func speck_key_schedule(Array[int] key):Array[int] { return spk.speck_key_schedule(key) }
+export func speck_encrypt_block(int x, int y, Array[int] rk):Array[int] { return spk.speck_encrypt_block(x, y, rk) }
+export func speck_decrypt_block(int x, int y, Array[int] rk):Array[int] { return spk.speck_decrypt_block(x, y, rk) }
+export func speck_encrypt(Array[int] key, Array[int] data):Array[int] { return spk.speck_encrypt(key, data) }
+export func speck_decrypt(Array[int] key, Array[int] data):Array[int] { return spk.speck_decrypt(key, data) }
+
+export func vigenere_encrypt(string key, string text):string { return vig.vigenere_encrypt(key, text) }
+export func vigenere_decrypt(string key, string ciphertext):string { return vig.vigenere_decrypt(key, ciphertext) }
+
+export func poly1305(Array[int] key, Array[int] msg):Array[int] { return p1305.poly1305(key, msg) }
+export func poly1305_verify(Array[int] tag1, Array[int] tag2):bool { return p1305.poly1305_verify(tag1, tag2) }
+
+export func chacha20_poly1305_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
+    return aead.chacha20_poly1305_seal(key, nonce, aad, pt)
+}
+export func chacha20_poly1305_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
+    return aead.chacha20_poly1305_open(key, nonce, aad, sealed)
+}
+
+// RSA 为**教学版**：模数 < 2^22（Leno 无 bigint，模幂直接乘 int48）⇒ 不能保护真实数据
+export func rsa_pow_mod(int base, int exp, int m):int { return rsam.rsa_pow_mod(base, exp, m) }
+export func rsa_extended_gcd(int a, int b):Array[int] { return rsam.rsa_extended_gcd(a, b) }
+export func rsa_mod_inverse(int a, int m):int { return rsam.rsa_mod_inverse(a, m) }
+export func rsa_is_prime(int n):bool { return rsam.rsa_is_prime(n) }
+export func rsa_generate_prime(int bits):int { return rsam.rsa_generate_prime(bits) }
+export func rsa_generate(int bits):Dict { return rsam.rsa_generate(bits) }
+export func rsa_encrypt(int message, Dict key):int { return rsam.rsa_encrypt(message, key) }
+export func rsa_decrypt(int ciphertext, Dict key):int { return rsam.rsa_decrypt(ciphertext, key) }
+export func rsa_sign(int message, Dict key):int { return rsam.rsa_sign(message, key) }
+export func rsa_verify(int signature, int message, Dict key):bool { return rsam.rsa_verify(signature, message, key) }
 
 // ==================== HMAC ====================
 export func hmac_sha256(string key, string message):string { return hmac.hmac_sha256(key, message) }

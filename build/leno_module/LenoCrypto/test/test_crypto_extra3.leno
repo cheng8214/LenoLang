@@ -1,0 +1,97 @@
+// LenoCrypto 追加校验（第三批，2026-12-01）：Speck / Vigenère / Poly1305 / AEAD / RSA
+//   跑：build\leno.exe build\leno_module\LenoCrypto\test\test_crypto_extra3.leno build\leno_module\LenoCrypto\test
+// 期望值来源：
+//   · Speck —— 官方文档向量（字序 3b726574/7475432d ⇒ 8c6fa548/454e028b），按本库的小端字节口径换算
+//   · Vigenère —— 教科书向量 LEMON / ATTACKATDAWN ⇒ LXFOPVEFRNHR
+//   · Poly1305 / ChaCha20-Poly1305 —— RFC 8439 §2.5.2 与 §2.8.2（Python 参考实现复算一致）
+//   · RSA —— 经典教科书密钥 n=3233, e=17, d=2753, m=65 ⇒ 2790
+import strings
+import "Crypto" as crypto
+
+func hexbytes(string h):Array[int] { return strings.to_bytes(strings.from_hex(h)) }
+func hex(Array[int] bs):string { return strings.from_bytes(bs).to_hex() }
+
+main() {
+    // ==================== Speck64/128 ====================
+    Array[int] skey = hexbytes("0001020308090a0b1011121318191a1b")
+    Array[int] spt = hexbytes("7465723b2d437574")
+    Array[int] sct = crypto.speck_encrypt(skey, spt)
+    assert_eq(hex(sct), "48a56f8c8b024e45")
+    assert_eq(hex(crypto.speck_decrypt(skey, sct)), hex(spt))
+
+    // ==================== Vigenère ====================
+    assert_eq(crypto.vigenere_encrypt("LEMON", "ATTACKATDAWN"), "LXFOPVEFRNHR")
+    assert_eq(crypto.vigenere_decrypt("LEMON", "LXFOPVEFRNHR"), "ATTACKATDAWN")
+    // 大小写保留、非字母原样、且不消耗密钥位
+    var mixed = "Hello, World! 2026"
+    assert_eq(crypto.vigenere_decrypt("key", crypto.vigenere_encrypt("key", mixed)), mixed)
+
+    // ==================== Poly1305（RFC 8439 §2.5.2）====================
+    Array[int] pkey = hexbytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    Array[int] pmsg = strings.to_bytes("Cryptographic Forum Research Group")
+    assert_eq(hex(crypto.poly1305(pkey, pmsg)), "a8061dc1305136c6c22b8baf0c0127a9")
+    // 空消息：h = 0 ⇒ 标签就是 key[16..31]（s 部分）
+    assert_eq(hex(crypto.poly1305(pkey, [])), "0103808afb0db2fd4abff6af4149f51b")
+    assert_eq(crypto.poly1305_verify(hexbytes("a8061dc1305136c6c22b8baf0c0127a9"),
+        crypto.poly1305(pkey, pmsg)), true)
+
+    // ==================== ChaCha20-Poly1305（RFC 8439 §2.8.2）====================
+    Array[int] akey = hexbytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    Array[int] anonce = hexbytes("070000004041424344454647")
+    Array[int] aaad = hexbytes("50515253c0c1c2c3c4c5c6c7")
+    string apt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    Array[int] sealed = crypto.chacha20_poly1305_seal(akey, anonce, aaad, strings.to_bytes(apt))
+    assert_eq(hex(sealed), "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116" + "1ae10b594f09e26a7e902ecbd0600691")
+    assert_eq(strings.from_bytes(crypto.chacha20_poly1305_open(akey, anonce, aaad, sealed)), apt)
+    // 改一字节密文 ⇒ 标签校验失败（必须抛错，不交付明文）
+    Array[int] bad = []
+    for sealed to b { bad.add(b) }
+    bad[0] = bad[0] ^ 1
+    var rejected = false
+    try {
+        crypto.chacha20_poly1305_open(akey, anonce, aaad, bad)
+    } catch e {
+        rejected = true
+    }
+    assert_eq(rejected, true)
+    // AAD 改了也同样拒绝
+    Array[int] badAad = hexbytes("50515253c0c1c2c3c4c5c6c8")
+    try {
+        crypto.chacha20_poly1305_open(akey, anonce, badAad, sealed)
+        rejected = false
+    } catch e {
+        rejected = true
+    }
+    assert_eq(rejected, true)
+
+    // ==================== RSA（自动提升整数 + 原生 pow_mod）====================
+    assert_eq(crypto.rsa_pow_mod(2, 10, 1000), 24)
+    assert_eq(crypto.rsa_pow_mod(3, 7, 50), 37)
+    assert_eq(crypto.rsa_mod_inverse(17, 3120), 2753)
+    Array[int] eg = crypto.rsa_extended_gcd(35, 15)
+    assert_eq(eg[0], 5)
+    assert_eq(35 * eg[1] + 15 * eg[2], 5)
+    assert_eq(crypto.rsa_is_prime(97), true)
+    assert_eq(crypto.rsa_is_prime(91), false)
+    assert_eq(crypto.rsa_is_prime(2), true)
+    assert_eq(crypto.rsa_is_prime(2305843009213693951), true)     // 2^61-1（梅森素数）
+
+    Dict key = {n: 3233, e: 17, d: 2753}
+    assert_eq(crypto.rsa_encrypt(65, key), 2790)
+    assert_eq(crypto.rsa_decrypt(2790, key), 65)
+    int sig = crypto.rsa_sign(42, key)
+    assert_eq(crypto.rsa_verify(sig, 42, key), true)
+    assert_eq(crypto.rsa_verify(sig, 43, key), false)
+
+    // 真·大整数：256 位密钥自洽（加解密、签名验签）
+    Dict gen = crypto.rsa_generate(256)
+    int n = gen.get("n", 0)
+    assert_eq(n > 10000000000000000000000000000000000000000000000000000000000000000000000000000, true)  // > 1e76
+    int m = 123456789012345678901234567890
+    assert_eq(crypto.rsa_decrypt(crypto.rsa_encrypt(m, gen), gen), m)
+    int sig2 = crypto.rsa_sign(m, gen)
+    assert_eq(crypto.rsa_verify(sig2, m, gen), true)
+    assert_eq(crypto.rsa_verify(sig2, m + 1, gen), false)
+
+    print("test_crypto_extra3 passed")
+}

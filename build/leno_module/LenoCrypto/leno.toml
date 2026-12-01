@@ -1,7 +1,7 @@
 [package]
 name = "LenoCrypto"
-version = "1.3.0"
-description = "Leno 通用加密库（SHA-1 / SHA-256 / SHA-512 / MD5 / HMAC-SHA256 / PBKDF2 / ChaCha20 / TEA / XTEA / XXTEA / RC4 / RC5 / AES-128 与 AES-256 含 CBC+PKCS7+GCM/AEAD），纯 Leno 实现"
+version = "1.4.0"
+description = "Leno 通用加密库（SHA-1 / SHA-256 / SHA-512 / MD5 / HMAC-SHA256 / PBKDF2 / ChaCha20 / Poly1305 / ChaCha20-Poly1305 / TEA / XTEA / XXTEA / RC4 / RC5 / Speck / Vigenère / RSA / AES-128 与 AES-256 含 CBC+PKCS7+GCM/AEAD），纯 Leno 实现"
 authors = ""
 license = "Apache-2.0"
 
