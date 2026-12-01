@@ -1,0 +1,35 @@
+// crypto_rc4.leno —— RC4（ARCFOUR）流密码
+//
+// 2026-12-01 收录（从 examples/crypto/rc4.leno 搬运，逻辑逐字保留，入口改成字节口径）。
+//
+// ⚠ RC4 已被证明存在大量偏置（首字节偏差、密钥流相关性），TLS 早在 2015 年禁用它。
+//   收录只为对接老协议/老存档。
+// 向量：key = "Key"、明文 "Plaintext" ⇒ 密文 BB F3 16 E8 D9 40 AF 0A D3
+
+export func rc4(Array[int] key, Array[int] data):Array[int] {
+    if key.len() == 0 { throw "RC4 密钥不能为空" }
+
+    Array[int] s = []
+    for 0:255 to i { s.add(i) }
+    int j = 0
+    for 0:255 to i {
+        j = _uint8(j + s[i] + (key[i % key.len()] & 255))
+        int tmp = s[i]
+        s[i] = s[j]
+        s[j] = tmp
+    }
+
+    Array[int] out = []
+    int a = 0
+    int b = 0
+    for data to byte_in {
+        a = _uint8(a + 1)
+        b = _uint8(b + s[a])
+        int tmp = s[a]
+        s[a] = s[b]
+        s[b] = tmp
+        int ks = s[_uint8(s[a] + s[b])]
+        out.add((byte_in & 255) ^ ks)
+    }
+    return out
+}

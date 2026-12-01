@@ -1,0 +1,87 @@
+// crypto_xtea.leno —— XTEA（eXtended TEA）
+//
+// 2026-12-01 收录，按 Wheeler & Needham 2004 的定义重写（不照抄 examples：
+//   那份和 TEA 示例同源，本轮统一以标准向量为准）。key=0 / 明文=0 / 32 轮 ⇒
+//   0xDEE9D4D8 / 0xF7131ED9（见 test_crypto_extra2）。
+//
+// 相对 TEA 的改动：密钥表用 sum 的位选（轮次相关），修掉 TEA 的"密钥表等价"弱点。
+// 模式：ECB + PKCS7（8 字节块）。
+
+func _be32(Array[int] d, int off):int {
+    return _int32((d[off] << 24) | (d[off + 1] << 16) | (d[off + 2] << 8) | d[off + 3])
+}
+
+func _put_be32(Array[int] d, int v) {
+    d.add((v >> 24) & 255)
+    d.add((v >> 16) & 255)
+    d.add((v >> 8) & 255)
+    d.add(v & 255)
+}
+
+func _subkeys(Array[int] key):Array[int] {
+    if key.len() != 16 { throw "XTEA 密钥必须是 16 字节（实际 " + _str(key.len()) + "）" }
+    return [_be32(key, 0), _be32(key, 4), _be32(key, 8), _be32(key, 12)]
+}
+
+// 混合项：((v<<4) ^ (v>>>5)) + v，再与 (sum + key) 异或
+//   ⚠ `v >>> 5` 是**逻辑**右移（_uint32 后再 >>）；sum 也是 32 位无符号累加，
+//     `sum >> 11` 同口径 —— 用带符号右移会和标准向量对不上
+func _f(int v, int sum, int key):int {
+    return _int32(_int32(_int32(_int32(v << 4) ^ _int32(_uint32(v) >> 5)) + v) ^ _int32(sum + key))
+}
+
+export func xtea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    Array[int] k = [k0, k1, k2, k3]
+    int sum = 0
+    for 32 {
+        v0 = _int32(v0 + _f(v1, sum, k[sum & 3]))
+        sum = _int32(sum + 0x9E3779B9)
+        v1 = _int32(v1 + _f(v0, sum, k[(_uint32(sum) >> 11) & 3]))
+    }
+    return [v0, v1]
+}
+
+export func xtea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    Array[int] k = [k0, k1, k2, k3]
+    int sum = _int32(0x9E3779B9 * 32)
+    for 32 {
+        v1 = _int32(v1 - _f(v0, sum, k[(_uint32(sum) >> 11) & 3]))
+        sum = _int32(sum - 0x9E3779B9)
+        v0 = _int32(v0 - _f(v1, sum, k[sum & 3]))
+    }
+    return [v0, v1]
+}
+
+export func xtea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] {
+    Array[int] k = _subkeys(key)
+    Array[int] buf = []
+    for data to b { buf.add(b & 255) }
+    int pad = 8 - buf.len() % 8
+    for 1:pad to i { buf.add(pad) }
+
+    Array[int] out = []
+    int i = 0
+    while i < buf.len() {
+        Array[int] v = xtea_encrypt_block(_be32(buf, i), _be32(buf, i + 4), k[0], k[1], k[2], k[3])
+        _put_be32(out, v[0])
+        _put_be32(out, v[1])
+        i += 8
+    }
+    return out
+}
+
+export func xtea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] {
+    if ct.len() % 8 != 0 or ct.len() == 0 { throw "XTEA 密文必须是 8 字节的整数倍" }
+    Array[int] k = _subkeys(key)
+    Array[int] out = []
+    int i = 0
+    while i < ct.len() {
+        Array[int] v = xtea_decrypt_block(_be32(ct, i), _be32(ct, i + 4), k[0], k[1], k[2], k[3])
+        _put_be32(out, v[0])
+        _put_be32(out, v[1])
+        i += 8
+    }
+    int pad = out[out.len() - 1]
+    if pad < 1 or pad > 8 { throw "XTEA 解密：PKCS7 填充非法" }
+    return out[0 : out.len() - pad - 1]
+}

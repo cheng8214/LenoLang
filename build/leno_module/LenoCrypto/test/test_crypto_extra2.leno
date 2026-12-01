@@ -1,0 +1,77 @@
+// LenoCrypto 追加校验（第二批，2026-12-01）：TEA / XTEA / XXTEA / RC4 / RC5
+//   跑：build\leno.exe build\leno_module\LenoCrypto\test\test_crypto_extra2.leno build\leno_module\LenoCrypto\test
+// 期望值来源：
+//   · TEA / XTEA / RC5 —— 公开标准向量（零密钥 + 零明文），Python 参考实现复算一致
+//   · RC4            —— 经典向量（"Key"/"Plaintext"、"Wiki"/"pedia"）
+//   · XXTEA          —— Python 按 spec 写的参考实现算出（另加往返验证）
+import strings
+import "Crypto" as crypto
+
+func hexbytes(string h):Array[int] { return strings.to_bytes(strings.from_hex(h)) }
+func hex(Array[int] bs):string { return strings.from_bytes(bs).to_hex() }
+
+main() {
+    Array[int] zero16 = hexbytes("00000000000000000000000000000000")
+
+    // ==================== TEA ====================
+    Array[int] t = crypto.tea_encrypt_block(0, 0, 0, 0, 0, 0)
+    assert_eq(t[0], 0x41EA3A0A)
+    assert_eq(t[1], _int32(0x94BAA940))
+    Array[int] tb = crypto.tea_decrypt_block(t[0], t[1], 0, 0, 0, 0)
+    assert_eq(tb[0], 0)
+    assert_eq(tb[1], 0)
+    Array[int] tct = crypto.tea_ecb_encrypt(strings.to_bytes("0123456789abcdef"), strings.to_bytes("Hello, TEA!"))
+    assert_eq(tct.len() % 8, 0)
+    assert_eq(hex(crypto.tea_ecb_decrypt(strings.to_bytes("0123456789abcdef"), tct)), hex(strings.to_bytes("Hello, TEA!")))
+    // 空数据也走满一个块（PKCS7 补 8 个 0x08）
+    assert_eq(crypto.tea_ecb_encrypt(zero16, []).len(), 8)
+
+    // ==================== XTEA ====================
+    Array[int] x = crypto.xtea_encrypt_block(0, 0, 0, 0, 0, 0)
+    assert_eq(x[0], _int32(0xDEE9D4D8))
+    assert_eq(x[1], _int32(0xF7131ED9))
+    Array[int] xb = crypto.xtea_decrypt_block(x[0], x[1], 0, 0, 0, 0)
+    assert_eq(xb[0], 0)
+    assert_eq(xb[1], 0)
+    Array[int] xct = crypto.xtea_ecb_encrypt(hexbytes("00112233445566778899aabbccddeeff"),
+        strings.to_bytes("0123456789abcdef"))
+    assert_eq(hex(crypto.xtea_ecb_decrypt(hexbytes("00112233445566778899aabbccddeeff"), xct)), "30313233343536373839616263646566")
+
+    // ==================== XXTEA（字数组，key 全 0）====================
+    Array[int] zk = hexbytes("00000000000000000000000000000000")
+    Array[int] e0 = crypto.xxtea_encrypt_words([0, 0], zk)
+    assert_eq(e0[0], 0x053704AB)
+    assert_eq(e0[1], _int32(0x575D8C80))
+    assert_eq(crypto.xxtea_decrypt_words(e0, zk)[0], 0)
+    Array[int] e1 = crypto.xxtea_encrypt_words([1, 2], zk)
+    assert_eq(e1[0], _int32(0xDF7106C6))
+    assert_eq(e1[1], 0x19444E64)
+    Array[int] d1 = crypto.xxtea_decrypt_words(e1, zk)
+    assert_eq(d1[0], 1)
+    assert_eq(d1[1], 2)
+    // 字节入口（大端打包）
+    Array[int] be = crypto.xxtea_encrypt(zk, hexbytes("0000000000000000"))
+    assert_eq(hex(be), "053704ab575d8c80")
+    assert_eq(hex(crypto.xxtea_decrypt(zk, be)), "0000000000000000")
+
+    // ==================== RC4 ====================
+    assert_eq(hex(crypto.rc4(strings.to_bytes("Key"), strings.to_bytes("Plaintext"))), "bbf316e8d940af0ad3")
+    assert_eq(hex(crypto.rc4(strings.to_bytes("Wiki"), strings.to_bytes("pedia"))), "1021bf0420")
+    // 流密码：再加解密一次即还原
+    Array[int] rct = crypto.rc4(strings.to_bytes("Secret"), strings.to_bytes("中文 payload!"))
+    assert_eq(hex(crypto.rc4(strings.to_bytes("Secret"), rct)), hex(strings.to_bytes("中文 payload!")))
+    // RFC 6229：key 0x0102030405 的前 4 字节密钥流
+    assert_eq(hex(crypto.rc4(hexbytes("0102030405"), hexbytes("00000000"))), "b2396305")
+
+    // ==================== RC5（RFC 2040，12 轮）====================
+    Array[int] r5 = crypto.rc5_encrypt_block(0, 0, 0, 0, 0, 0)
+    assert_eq(r5[0], _int32(0xEEDBA521))
+    assert_eq(r5[1], 0x6D8F4B15)
+    Array[int] r5b = crypto.rc5_decrypt_block(r5[0], r5[1], 0, 0, 0, 0)
+    assert_eq(r5b[0], 0)
+    assert_eq(r5b[1], 0)
+    Array[int] rct5 = crypto.rc5_ecb_encrypt(zero16, strings.to_bytes("RC5 test payload"))
+    assert_eq(hex(crypto.rc5_ecb_decrypt(zero16, rct5)), hex(strings.to_bytes("RC5 test payload")))
+
+    print("test_crypto_extra2 passed")
+}

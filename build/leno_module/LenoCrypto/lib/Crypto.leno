@@ -20,6 +20,11 @@ import "crypto_md5.leno" as m5
 import "crypto_sha1.leno" as s1
 import "crypto_chacha20.leno" as cc
 import "crypto_pbkdf2.leno" as kdf
+import "crypto_tea.leno" as tea
+import "crypto_xtea.leno" as xtea
+import "crypto_xxtea.leno" as xxtea
+import "crypto_rc4.leno" as r4
+import "crypto_rc5.leno" as r5
 
 // ==================== Base64 / 文本⇄字节（2026-10-07 迁至核心标准库）====================
 // 原先这里转发 6 个函数（`base64_encode` / `base64_decode` / `b64_to_bytes` / `bytes_to_b64` /
@@ -73,6 +78,45 @@ export func chacha20_block(Array[int] key, Array[int] nonce, int counter):Array[
 export func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data):Array[int] {
     return cc.chacha20_xor(key, nonce, counter, data)
 }
+
+// ==================== TEA / XTEA / XXTEA / RC4 / RC5（2026-12-01 收录）====================
+// ⚠ 这五个都属"过时算法"：只用于对接老格式，新设计请用 AES-GCM / ChaCha20-Poly1305
+export func tea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    return tea.tea_encrypt_block(v0, v1, k0, k1, k2, k3)
+}
+export func tea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    return tea.tea_decrypt_block(v0, v1, k0, k1, k2, k3)
+}
+export func tea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return tea.tea_ecb_encrypt(key, data) }
+export func tea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return tea.tea_ecb_decrypt(key, ct) }
+
+export func xtea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    return xtea.xtea_encrypt_block(v0, v1, k0, k1, k2, k3)
+}
+export func xtea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    return xtea.xtea_decrypt_block(v0, v1, k0, k1, k2, k3)
+}
+export func xtea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return xtea.xtea_ecb_encrypt(key, data) }
+export func xtea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return xtea.xtea_ecb_decrypt(key, ct) }
+
+export func xxtea_encrypt_words(Array[int] v, Array[int] key):Array[int] { return xxtea.xxtea_encrypt_words(v, key) }
+export func xxtea_decrypt_words(Array[int] v, Array[int] key):Array[int] { return xxtea.xxtea_decrypt_words(v, key) }
+export func xxtea_encrypt(Array[int] key, Array[int] data):Array[int] { return xxtea.xxtea_encrypt(key, data) }
+export func xxtea_decrypt(Array[int] key, Array[int] data):Array[int] { return xxtea.xxtea_decrypt(key, data) }
+
+export func rc4(Array[int] key, Array[int] data):Array[int] { return r4.rc4(key, data) }
+
+export func rc5_key_schedule(int k0, int k1, int k2, int k3):Array[int] {
+    return r5.rc5_key_schedule(k0, k1, k2, k3)
+}
+export func rc5_encrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    return r5.rc5_encrypt_block(a, b, k0, k1, k2, k3)
+}
+export func rc5_decrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    return r5.rc5_decrypt_block(a, b, k0, k1, k2, k3)
+}
+export func rc5_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return r5.rc5_ecb_encrypt(key, data) }
+export func rc5_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return r5.rc5_ecb_decrypt(key, ct) }
 
 // ==================== HMAC ====================
 export func hmac_sha256(string key, string message):string { return hmac.hmac_sha256(key, message) }

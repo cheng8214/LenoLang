@@ -1,0 +1,121 @@
+// crypto_rc5.leno —— RC5-32/12/16（RFC 2040）
+//
+// 2026-12-01 收录。⚠ 不照抄 examples/crypto/rc5.leno：那份的密钥扩展在
+//   "B = ROTL(L[j] + A + B, A + B)" 里用的是**更新前**的 A+B（先算了 sum_ab），
+//   与 RFC 2040 不符 ⇒ 和官方测试向量对不上。这里按 RFC 重写，并用
+//   key=0 / 明文=0 / 12 轮 ⇒ 字值 0xEEDBA521 / 0x6D8F4B15 锁死
+//   （RFC 表里按字节写成 21 A5 DB EE 15 4B 8F 6D）。
+//
+// 参数：32 位字、12 轮、16 字节密钥（= 4 个字）。模式 ECB + PKCS7（8 字节块）。
+
+func _rotl32(int x, int n):int {
+    int k = _int32(n) & 31
+    if k == 0 { return _int32(x) }
+    return _int32(_int32(_int32(x) << k) | _int32(_uint32(x) >> (32 - k)))
+}
+
+func _rotr32(int x, int n):int {
+    return _rotl32(x, 32 - (_int32(n) & 31))
+}
+
+func _be32(Array[int] d, int off):int {
+    return _int32((d[off] << 24) | (d[off + 1] << 16) | (d[off + 2] << 8) | d[off + 3])
+}
+
+func _put_be32(Array[int] d, int v) {
+    d.add((v >> 24) & 255)
+    d.add((v >> 16) & 255)
+    d.add((v >> 8) & 255)
+    d.add(v & 255)
+}
+
+// 密钥扩展：4 个字 → 26 个轮密钥（t = 2*(12+1)）
+export func rc5_key_schedule(int k0, int k1, int k2, int k3):Array[int] {
+    Array[int] l = [k0, k1, k2, k3]
+    Array[int] s = [0xB7E15163]                       // P32
+    for 1:25 to i { s.add(_int32(s[i - 1] + 0x9E3779B9)) }   // + Q32
+
+    int a = 0
+    int b = 0
+    int ii = 0
+    int jj = 0
+    for 0:77 to step {
+        a = _int32(s[ii] + a + b)
+        a = _rotl32(a, 3)
+        s[ii] = a
+        // ⚠ 旋转量是「**新的** A + 旧的 B」（RFC 2040 原文：ROTL(L[j]+A+B, A+B)），
+        //    必须先把 A+B 记下来，再拿它去旋转 —— 旋转完再取就成了 A+(L+A+B)
+        int s_ab = _int32(a + b)
+        b = _rotl32(_int32(l[jj] + s_ab), s_ab)
+        l[jj] = b
+        ii = (ii + 1) % 26
+        jj = (jj + 1) % 4
+    }
+    return s
+}
+
+export func rc5_encrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    Array[int] s = rc5_key_schedule(k0, k1, k2, k3)
+    a = _int32(a + s[0])
+    b = _int32(b + s[1])
+    for 1:12 to i {
+        a = _int32(_rotl32(_int32(a ^ b), b) + s[2 * i])
+        b = _int32(_rotl32(_int32(b ^ a), a) + s[2 * i + 1])
+    }
+    return [a, b]
+}
+
+export func rc5_decrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    Array[int] s = rc5_key_schedule(k0, k1, k2, k3)
+    for 12:1:-1 to i {
+        b = _int32(_rotr32(_int32(b - s[2 * i + 1]), a) ^ a)
+        a = _int32(_rotr32(_int32(a - s[2 * i]), b) ^ b)
+    }
+    b = _int32(b - s[1])
+    a = _int32(a - s[0])
+    return [a, b]
+}
+
+export func rc5_ecb_encrypt(Array[int] key, Array[int] data):Array[int] {
+    if key.len() != 16 { throw "RC5 密钥必须是 16 字节（实际 " + _str(key.len()) + "）" }
+    int k0 = _be32(key, 0)
+    int k1 = _be32(key, 4)
+    int k2 = _be32(key, 8)
+    int k3 = _be32(key, 12)
+
+    Array[int] buf = []
+    for data to b { buf.add(b & 255) }
+    int pad = 8 - buf.len() % 8
+    for 1:pad to i { buf.add(pad) }
+
+    Array[int] out = []
+    int i = 0
+    while i < buf.len() {
+        Array[int] v = rc5_encrypt_block(_be32(buf, i), _be32(buf, i + 4), k0, k1, k2, k3)
+        _put_be32(out, v[0])
+        _put_be32(out, v[1])
+        i += 8
+    }
+    return out
+}
+
+export func rc5_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] {
+    if key.len() != 16 { throw "RC5 密钥必须是 16 字节（实际 " + _str(key.len()) + "）" }
+    if ct.len() % 8 != 0 or ct.len() == 0 { throw "RC5 密文必须是 8 字节的整数倍" }
+    int k0 = _be32(key, 0)
+    int k1 = _be32(key, 4)
+    int k2 = _be32(key, 8)
+    int k3 = _be32(key, 12)
+
+    Array[int] out = []
+    int i = 0
+    while i < ct.len() {
+        Array[int] v = rc5_decrypt_block(_be32(ct, i), _be32(ct, i + 4), k0, k1, k2, k3)
+        _put_be32(out, v[0])
+        _put_be32(out, v[1])
+        i += 8
+    }
+    int pad = out[out.len() - 1]
+    if pad < 1 or pad > 8 { throw "RC5 解密：PKCS7 填充非法" }
+    return out[0 : out.len() - pad - 1]
+}
