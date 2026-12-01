@@ -1,0 +1,104 @@
+// crypto_sha1.leno —— SHA-1（FIPS 180-4）
+//
+// 2026-12-01 从 examples/crypto/sha1.leno 机械搬运（逻辑逐字保留，只把入口改成
+// 「string → hex」「Array[int] → 20 字节」两种口径，与 sha256/sha512/md5 一致）。
+//
+// 为什么收：不少老接口的签名仍是 SHA-1（旧 OAuth、部分音乐/网盘 API、git 老对象），
+//   以前每个项目都要从 examples 抄一份。⚠ 安全性：SHA-1 有已知碰撞攻击，新设计别用它，
+//   只用于对接既有协议。
+import strings
+
+func _left_rotate(int x, int c):int {
+    int ux = _uint32(x)
+    return _int32((ux << c) | (ux >> (32 - c)))
+}
+
+func _append_be32(Array[int] arr, int v) {
+    arr.add(_uint8(v >> 24))
+    arr.add(_uint8(v >> 16))
+    arr.add(_uint8(v >> 8))
+    arr.add(_uint8(v))
+}
+
+func _be32(Array[int] arr, int offset):int {
+    return _int32((_uint32(arr[offset]) << 24) | (_uint32(arr[offset + 1]) << 16)
+        | (_uint32(arr[offset + 2]) << 8) | _uint32(arr[offset + 3]))
+}
+
+// 核心：字节数组 → 20 字节摘要（大端序）
+export func sha1_bytes(Array[int] msg_in):Array[int] {
+    int h0 = 0x67452301
+    int h1 = 0xEFCDAB89
+    int h2 = 0x98BADCFE
+    int h3 = 0x10325476
+    int h4 = 0xC3D2E1F0
+
+    int orig_len = msg_in.len()
+    Array[int] msg = []
+    for orig_len to i { msg.add(msg_in[i] & 255) }
+
+    msg.add(0x80)
+    int pad_len = (56 - msg.len() % 64 + 64) % 64
+    for pad_len to i { msg.add(0) }
+    _append_be32(msg, 0)                        // 位数的高 32 位（>512MB 的消息才非 0）
+    _append_be32(msg, _int32(orig_len * 8))     // 位数的低 32 位
+
+    int num_blocks = msg.len() / 64
+    for 0:(num_blocks - 1) to block_idx {
+        Array[int] w = []
+        for 0:15 to j { w.add(_be32(msg, block_idx * 64 + j * 4)) }
+        for 16:79 to j {
+            int wj = w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16]
+            w.add(_left_rotate(wj, 1))
+        }
+
+        int a = h0
+        int b = h1
+        int c = h2
+        int d = h3
+        int e = h4
+
+        for 0:79 to i {
+            int f = 0
+            int k = 0
+            if i <= 19 {
+                f = (b & c) | (_uint32(~b) & d)
+                k = 0x5A827999
+            } else if i <= 39 {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if i <= 59 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            int temp = _int32(_int32(_left_rotate(a, 5) + _int32(f + e)) + _int32(w[i] + k))
+            e = d
+            d = c
+            c = _left_rotate(b, 30)
+            b = a
+            a = temp
+        }
+
+        h0 = _int32(h0 + a)
+        h1 = _int32(h1 + b)
+        h2 = _int32(h2 + c)
+        h3 = _int32(h3 + d)
+        h4 = _int32(h4 + e)
+    }
+
+    Array[int] out = []
+    _append_be32(out, h0)
+    _append_be32(out, h1)
+    _append_be32(out, h2)
+    _append_be32(out, h3)
+    _append_be32(out, h4)
+    return out
+}
+
+// 文本 → 40 位小写十六进制
+export func sha1(string input):string {
+    return strings.from_bytes(sha1_bytes(strings.to_bytes(input))).to_hex()
+}

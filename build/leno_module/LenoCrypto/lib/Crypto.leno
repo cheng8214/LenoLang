@@ -15,6 +15,9 @@ import "crypto_sha512.leno" as s512
 import "crypto_hmac_sha256.leno" as hmac
 import "crypto_aes.leno" as aes
 import "crypto_md5.leno" as m5
+import "crypto_sha1.leno" as s1
+import "crypto_chacha20.leno" as cc
+import "crypto_pbkdf2.leno" as kdf
 
 // ==================== Base64 / 文本⇄字节（2026-10-07 迁至核心标准库）====================
 // 原先这里转发 6 个函数（`base64_encode` / `base64_decode` / `b64_to_bytes` / `bytes_to_b64` /
@@ -43,6 +46,31 @@ export func sha512_bytes(Array[int] msg):Array[int] { return s512.sha512_bytes(m
 //   ⚠ 它作为**摘要算法**早已不适用安全场景（碰撞廉价）——收录理由与边界见 crypto_md5.leno 头部 ✓
 export func md5(string input):string { return m5.md5(input) }
 export func md5_bytes(Array[int] msg):Array[int] { return m5.md5_bytes(msg) }
+
+// ==================== SHA-1 / PBKDF2 / ChaCha20（2026-12-01 收录）====================
+// SHA-1：只为对接既有协议（旧 OAuth / 部分 API 签名）；新设计别用（有已知碰撞）
+export func sha1(string input):string { return s1.sha1(input) }
+export func sha1_bytes(Array[int] msg):Array[int] { return s1.sha1_bytes(msg) }
+// PBKDF2：口令派生（dk_len 字节；string 版给 hex）
+export func pbkdf2_sha256(string password, string salt, int iterations, int dk_len):string {
+    return kdf.pbkdf2_sha256(password, salt, iterations, dk_len)
+}
+export func pbkdf2_sha256_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
+    return kdf.pbkdf2_sha256_bytes(password, salt, iterations, dk_len)
+}
+export func pbkdf2_sha1(string password, string salt, int iterations, int dk_len):string {
+    return kdf.pbkdf2_sha1(password, salt, iterations, dk_len)
+}
+export func pbkdf2_sha1_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
+    return kdf.pbkdf2_sha1_bytes(password, salt, iterations, dk_len)
+}
+// ChaCha20：key 32 字节、nonce 12 字节；加密=解密（异或密钥流）
+export func chacha20_block(Array[int] key, Array[int] nonce, int counter):Array[int] {
+    return cc.chacha20_block(key, nonce, counter)
+}
+export func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data):Array[int] {
+    return cc.chacha20_xor(key, nonce, counter, data)
+}
 
 // ==================== HMAC ====================
 export func hmac_sha256(string key, string message):string { return hmac.hmac_sha256(key, message) }

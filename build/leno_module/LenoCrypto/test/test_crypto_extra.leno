@@ -1,0 +1,76 @@
+// LenoCrypto 追加校验（2026-12-01 收录的三组）：SHA-1 / PBKDF2 / ChaCha20
+//   跑：build\leno.exe build\leno_module\LenoCrypto\test\test_crypto_extra.leno build\leno_module\LenoCrypto\test
+// 期望值来源：
+//   · SHA-1 / PBKDF2 —— Python `hashlib`（sha1 / pbkdf2_hmac）生成的绝对期望值
+//   · ChaCha20       —— RFC 8439 §2.3.2（密钥流块）与 §2.4.2（加密 114 字节明文）
+import strings
+import "Crypto" as crypto
+
+func hexbytes(string h):Array[int] {
+    return strings.to_bytes(strings.from_hex(h))
+}
+
+main() {
+    // ==================== SHA-1 ====================
+    assert_eq(crypto.sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709")
+    assert_eq(crypto.sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d")
+    assert_eq(crypto.sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "84983e441c3bd26ebaae4aa1f95129e5e54670f1")
+    assert_eq(crypto.sha1("The quick brown fox jumps over the lazy dog"),
+        "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12")
+    var a1000 = ""
+    for 1000 to i { a1000 = a1000 + "a" }
+    assert_eq(crypto.sha1(a1000), "291e9a6c66994949b57ba5e650361e98fc36b1ba")   // 跨 15 个块
+    assert_eq(crypto.sha1_bytes(strings.to_bytes("abc")).len(), 20)
+    assert_eq(strings.from_bytes(crypto.sha1_bytes(strings.to_bytes("abc"))).to_hex(),
+        "a9993e364706816aba3e25717850c26c9cd0d89d")
+
+    // ==================== PBKDF2-HMAC-SHA1（RFC 6070）====================
+    assert_eq(crypto.pbkdf2_sha1("password", "salt", 1, 20),
+        "0c60c80f961f0e71f3a9b524af6012062fe037a6")
+    assert_eq(crypto.pbkdf2_sha1("password", "salt", 2, 20),
+        "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
+    assert_eq(crypto.pbkdf2_sha1("password", "salt", 4096, 20),
+        "4b007901b765489abead49d926f721d065a429c1")
+    assert_eq(crypto.pbkdf2_sha1("passwordPASSWORDpassword",
+        "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25),
+        "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
+
+    // ==================== PBKDF2-HMAC-SHA256 ====================
+    assert_eq(crypto.pbkdf2_sha256("password", "salt", 1, 32),
+        "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+    assert_eq(crypto.pbkdf2_sha256("password", "salt", 2, 32),
+        "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43")
+    assert_eq(crypto.pbkdf2_sha256("password", "salt", 4096, 32),
+        "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+    assert_eq(crypto.pbkdf2_sha256("passwordPASSWORDpassword",
+        "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 40),
+        "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9")
+    // 字节口径：长度按调用方要的给（不是 hLen 的整数倍也对）
+    var dk = crypto.pbkdf2_sha256_bytes(strings.to_bytes("password"), strings.to_bytes("salt"), 7, 47)
+    assert_eq(dk.len(), 47)
+    assert_eq(strings.from_bytes(dk).to_hex(), crypto.pbkdf2_sha256("password", "salt", 7, 47))
+
+    // ==================== ChaCha20（RFC 8439）====================
+    Array[int] key = hexbytes("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    Array[int] nonce = hexbytes("000000000000004a00000000")
+    // §2.3.2：nonce 换成 000000090000004a00000000、counter = 1 的密钥流块
+    Array[int] n9 = hexbytes("000000090000004a00000000")
+    assert_eq(strings.from_bytes(crypto.chacha20_block(key, n9, 1)).to_hex(),
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4ed2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e")
+    assert_eq(crypto.chacha20_block(key, n9, 1).len(), 64)
+
+    // §2.4.2：counter = 1，加密 114 字节明文
+    string pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    Array[int] ct = crypto.chacha20_xor(key, nonce, 1, strings.to_bytes(pt))
+    assert_eq(strings.from_bytes(ct).to_hex(),
+        "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d")
+    // 解密 = 再异或一次
+    assert_eq(strings.from_bytes(crypto.chacha20_xor(key, nonce, 1, ct)), pt)
+
+    // 非 64 字节对齐：取前 100 字节回退验证
+    Array[int] part = crypto.chacha20_xor(key, nonce, 7, strings.to_bytes("hello chacha20"))
+    assert_eq(strings.from_bytes(crypto.chacha20_xor(key, nonce, 7, part)), "hello chacha20")
+
+    print("test_crypto_extra passed")
+}
