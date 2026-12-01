@@ -722,6 +722,10 @@ func render_list(Array[string] lines, int start, int base_indent, bool ordered):
 // ---------------------------------------------------------------- 块级主循环
 
 // ⚠ 参数名不能叫 `to`（保留字，语法错误）；用 end_idx
+// ★ 2026-12-01：渲染期"已用过的标题锚点"。render 是递归的，用局部变量会在每层重置 ⇒ 用模块级，
+//   由 to_html() 在每次渲染前清空（本模块单线程使用；build_html 也是单线程）。
+Array[string] g_seen_ids = []
+
 func render(Array[string] lines, int from, int end_idx):string {
     Array[string] out = []
     var i = from
@@ -787,7 +791,12 @@ func render(Array[string] lines, int from, int end_idx):string {
         if lvl > 0 {
             var raw = ""
             if lvl < line.len() { raw = strings.trim(line.slice(lvl, line.len() - 1)) }
-            var id = slug(strip_inline(raw))
+            // ★ 2026-12-01：**同名标题要用和 headings() 一样的去重编号** ——
+            //   原来这里直接 slug()，重复标题会产出多个相同 id（非法 HTML），
+            //   而页面目录（toc，读 headings()）用的是 `xxx_1`/`xxx_2`
+            //   ⇒ 本页目录里第 2、3 个同名小节点了不跳（实测 Leno参考篇/进阶篇）。
+            var id = unique_id(g_seen_ids, slug(strip_inline(raw)))
+            g_seen_ids.add(id)
             var tagl = _str(lvl)
             out.add("<h" + tagl + " id=\"" + id + "\">" + inline(raw) + "</h" + tagl + ">\n")
             i += 1
@@ -880,6 +889,7 @@ func render(Array[string] lines, int from, int end_idx):string {
 
 export func to_html(string text):string {
     var lines = strings.split(normalize(text), "\n")
+    g_seen_ids = []                      // ★ 2026-12-01：每次渲染重置"已用锚点"（同名标题编号用）
     return render(lines, 0, lines.len())
 }
 
