@@ -63,6 +63,8 @@ export func gpuFanSpeed(int index): int { return sns.gpuFanSpeed(index) }
 export func diskCount(): int { return sns.diskCount() }
 export func diskTemp(int index): float { return sns.diskTemp(index) }
 export func diskHealth(int index): Dict { return sns.diskHealth(index) }
+// ★ 2026-11-30：单块盘身份 {ok, name, bytes, isSsd, bus}
+export func diskDesc(int index): Dict { return sns.diskDesc(index) }
 // ★ 2026-11-29：CPU 总占用 / 内存占用（%）；读不到 -1
 export func cpuLoad(): int { return sns.cpuLoad() }
 export func memLoad(): int { return sns.memLoad() }
@@ -91,6 +93,14 @@ export func sioModelId(): int { return sns.sioModelId() }
 export func voltCount(): int { return sns.voltCount() }
 export func volt(int index): float { return sns.volt(index) }
 export func voltNameId(int index): int { return sns.voltNameId(index) }
+
+// ★ 2026-11-30：**主板级通道名**（LHM 板级表；空串 = 这块板子没这条通道的名字）
+//   同一颗芯片在不同厂商板子上通道含义不同，所以名字只能按板子查表 —— 见 hw_sio_boards.c
+export func boardTempName(int index): string { return sns.boardTempName(index) }
+export func sioFanName(int index): string { return sns.sioFanName(index) }
+export func voltName(int index): string { return sns.voltName(index) }
+// ★ 2026-11-30 诊断：{hit, text} —— 是否命中 LHM 板级表（text 如 "IT8772E @ Gigabyte/Z68XP-UD3R"）
+export func sioBoardMatch(): Dict { return sns.sioBoardMatch() }
 
 // 一次取齐：{cpu, gpu, gpuLoad, disk, board, board2, fan, sioOk, chipId}
 export func snapshot(): Dict { return sns.snapshot() }

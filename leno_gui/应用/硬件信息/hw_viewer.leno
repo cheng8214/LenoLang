@@ -129,6 +129,7 @@ func sioName(int mid): string {
         case 42 { name = "ITE IT8772E" }
         case 43 { name = "ITE IT8790E" }
         case 44 { name = "ITE IT8792E" }
+        case 45 { name = "ITE IT8638E" }
         case 60 { name = "Winbond W836xx" }
         case 61 { name = "Winbond W83627DHG" }
         case 62 { name = "Winbond W83667HG" }
@@ -163,6 +164,23 @@ func boardTempUnavailable(): string {
 }
 
 // 主板温度串（带通道名）
+// ★ 2026-11-30：板级表命中情况 —— 没命中时电压名/分压比只能按芯片默认，读数可能不准
+func sioBoardMatchText(): string {
+    Dict bm = hw.sioBoardMatch()
+    if bm["hit"] as bool { return _str(bm["text"]) + "（已匹配 LHM 板级表）" }
+    return _str(bm["text"])
+}
+
+// 第一个在转的风扇通道名（板级表有名字才返回，否则空串）
+func firstFanLabel(): string {
+    int i = 0
+    while i < hw.sioFanCount() {
+        if hw.sioFanSpeed(i) > 0 { return hw.sioFanName(i) }
+        i = i + 1
+    }
+    return ""
+}
+
 func boardTempsText(): string {
     int n = hw.boardTempCount()
     if n <= 0 { return "" }
@@ -170,8 +188,11 @@ func boardTempsText(): string {
     int i = 0
     while i < n {
         string nm = "[" + _str(i) + "]"
+        // ★ 2026-11-30：优先用 LHM 板级表的通道名（CPUTIN/SYSTIN/CPU/Sensor #1 …）
+        string bn = hw.boardTempName(i)
         int nid = hw.boardTempNameId(i)
-        if nid == 1 { nm = "[PECI]" }
+        if bn != "" { nm = "[" + bn + "]" }
+        eif nid == 1 { nm = "[PECI]" }
         eif nid == 2 { nm = "[CPUTIN]" }
         eif nid == 3 { nm = "[SYSTIN]" }
         eif nid == 4 { nm = "[AUXTIN0]" }
@@ -215,6 +236,8 @@ func sioStatusText(): string {
     eif st == 3 { why = "RwDrv 服务安装失败" }
     eif st == 4 { why = "RwDrv 装好但设备仍打不开" }
     eif st == 5 { why = "RwDrv 端口 IOCTL 失败" }
+    // ★ 2026-11-30：驱动没问题但两对配置口（含补过 LPC 译码窗口）都读不到
+    eif st == 6 { why = "驱动可用，但配置口 0x2E/0x4E 都无响应（BIOS 没开 SIO 译码，补窗口后仍读不到）" }
     string code = ""
     if er == 2 { code = "找不到设备" }
     eif er == 5 { code = "拒绝访问（需管理员）" }
@@ -392,10 +415,12 @@ func rowsBoard(): Array {
     rows.add(["主板", hw.board()])
     rows.add(["BIOS", hw.bios()])
     rows.add(["SIO 芯片", sioStatusText()])
+    rows.add(["板级表", sioBoardMatchText()])
     rows.add(["主板温度", (if hw.boardTempCount() > 0 then boardTempsText() else boardTempUnavailable())])
     Dict s = hw.snapshot()
     int fan = s["fan"] as int
-    if fan > 0 { rows.add(["机箱风扇", _str(fan) + " RPM"]) }
+    string fl = firstFanLabel()
+    if fan > 0 { rows.add(["机箱风扇", (if fl != "" then fl + " " else "") + _str(fan) + " RPM"]) }
     else if fan == 0 { rows.add(["机箱风扇", "未接 / 停转"]) }
     else { rows.add(["机箱风扇", "通道不可用"]) }
     // 电压
@@ -408,7 +433,10 @@ func rowsBoard(): Array {
             if one != "—" {
                 int vid = hw.voltNameId(vi)
                 string label = "V" + _str(vi)
-                if vid == 1 { label = "+12V" }
+                // ★ 2026-11-30：优先用 LHM 板级表的通道名（+12V/+5V/Vcore/DIMM …）
+                string bn = hw.voltName(vi)
+                if bn != "" { label = bn }
+                eif vid == 1 { label = "+12V" }
                 eif vid == 2 { label = "+5V" }
                 eif vid == 3 { label = "VCore" }
                 eif vid == 4 { label = "SIO" }
@@ -422,6 +450,9 @@ func rowsBoard(): Array {
                 eif vid == 12 { label = "VSB" }
                 eif vid == 13 { label = "AVSB" }
                 eif vid == 14 { label = "VBAT" }
+                // ITE 家族只有这两个通道是芯片级通用的（其余逐通道名是主板级的）
+                eif vid == 15 { label = "+3VSB" }
+                eif vid == 16 { label = "CMOS 电池" }
                 if vs != "" { vs = vs + "   " }
                 vs = vs + label + " " + one
             }
@@ -434,24 +465,46 @@ func rowsBoard(): Array {
     return rows
 }
 
+// ★ 2026-11-30：磁盘页改成**按块列出**（模块新增 diskDesc/diskHealth(i)，两块盘都能显示）
+func diskMediaText(int ssd): string {
+    if ssd == 1 { return "固态" }
+    if ssd == 0 { return "机械" }
+    return "未知"
+}
+
+func diskSensorText(int i): string {
+    string s = f1(hw.diskTemp(i)) + " ℃"
+    Dict hp = hw.diskHealth(i)
+    if hp["ok"] as bool {
+        s = s + " ｜ 健康 " + _str(hp["health"] as int) + " % ｜ 通电 " + _str(hp["hours"] as int) + " 小时"
+        float wgb = hp["writtenGb"] as float
+        if wgb >= 1024.0 { s = s + " ｜ 写入 " + _str(maths.roundi(wgb / 1024.0)) + " TB" }
+        eif wgb >= 0.0 { s = s + " ｜ 写入 " + _str(maths.roundi(wgb)) + " GB" }
+    } else {
+        s = s + " ｜ 健康 未读取（该盘 SMART 通道不支持）"
+    }
+    return s
+}
+
 func rowsDisk(): Array {
     Array rows = []
-    rows.add(["主硬盘", hw.disk()])
-    Dict hp = hw.diskHealth(0)
-    if hp["ok"] as bool {
-        string line = _str(hp["health"]) + " % / 通电 " + _str(hp["hours"]) + " 小时"
-        float wgb = hp["writtenGb"] as float
-        if wgb >= 0.0 {
-            float g = wgb / 1024.0
-            if g >= 1.0 { line = line + " / 写入 " + _str(maths.roundi(g)) + " TB" }
-            else { line = line + " / 写入 " + _str(maths.roundi(wgb)) + " GB" }
-        }
-        rows.add(["磁盘健康", line])
-    } else {
-        rows.add(["磁盘健康", "未读取（NVMe 本机通道不支持）"])
+    int n = hw.diskCount()
+    if n <= 0 {
+        rows.add(["磁盘", "未检测到"])
+        return rows
     }
-    Dict s = hw.snapshot()
-    rows.add(["磁盘温度", f1(s["disk"] as float) + " ℃"])
+    int i = 0
+    while i < n {
+        Dict d = hw.diskDesc(i)
+        string label = "磁盘 1"
+        if i > 0 { label = "磁盘 " + _str(i + 1) }
+        string line = _str(d["name"])
+        if d["ok"] as bool {
+            line = line + "（" + strings.fmt_size(_int(d["bytes"])) + " / " + diskMediaText(d["isSsd"] as int) + "）"
+        }
+        rows.add([label, line + "  " + diskSensorText(i)])
+        i = i + 1
+    }
     return rows
 }
 

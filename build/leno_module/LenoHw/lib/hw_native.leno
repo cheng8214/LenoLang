@@ -25,6 +25,8 @@ clib hwcore {
     i32 HWCORE_GetDiskHealth(i32 index, Ptr healthPct, Ptr powerOnHours)
     // ★ 2026-11-29：NVMe 累计写入量（GB）；非 NVMe 返回 -1
     i32 HWCORE_GetDiskWrittenGb(i32 index, Ptr gb)
+    // ★ 2026-11-30：单块盘身份（型号 UTF-8 / 容量字节 / 1=固态 0=机械 -1=未知 / 总线类型）
+    i32 HWCORE_GetDiskDesc(i32 index, Ptr buf, i32 cch, Ptr bytes, Ptr isSsd, Ptr busType)
     // ★ 2026-11-29：CPU 总占用 / 内存占用（%；读不到 -1）
     i32 HWCORE_GetCpuLoad(Ptr percent)
     i32 HWCORE_GetMemLoad(Ptr percent)
@@ -40,6 +42,12 @@ clib hwcore {
     i32 HWCORE_GetSioVolt(i32 index, Ptr volts)
     // ★ 2026-11-29：电压通道名编号（EC 家族 1..14；其它厂商 0）
     i32 HWCORE_GetSioVoltNameId(i32 index)
+    // ★ 2026-11-30：主板级通道名（LHM 板级表；0 = 有名字写进 buf）
+    i32 HWCORE_GetSioVoltName(i32 index, Ptr buf, i32 cch)
+    i32 HWCORE_GetSioTempName(i32 index, Ptr buf, i32 cch)
+    i32 HWCORE_GetSioFanName(i32 index, Ptr buf, i32 cch)
+    // ★ 2026-11-30：诊断 —— 0 = 命中 LHM 板级表（buf 给 "芯片@厂商/型号"）
+    i32 HWCORE_GetSioBoardMatch(Ptr buf, i32 cch)
     i32 HWCORE_GetSioFanCount(Ptr count)
     i32 HWCORE_GetSioFanSpeed(i32 index, Ptr rpm)
     i32 HWCORE_GetSioInfo(Ptr chipId, Ptr revision, Ptr basePort)
@@ -244,6 +252,29 @@ export func disk_health(int index): Dict {
     return d
 }
 
+// ★ 2026-11-30：单块盘身份 {ok, name, bytes, isSsd, bus}（bus: 0=未知 17=NVMe …见 BusType）
+export func disk_desc(int index): Dict {
+    var l = lib()
+    if l == null { return {"ok": false, "name": "", "bytes": 0, "isSsd": -1, "bus": 0} }
+    Ptr buf = ffi.malloc(256)
+    Ptr sz  = ffi.malloc(8)
+    Ptr ssd = ffi.malloc(4)
+    Ptr bus = ffi.malloc(4)
+    int rc = l.HWCORE_GetDiskDesc(index, buf, 256, sz, ssd, bus) as int
+    Dict d = {"ok": rc == 0, "name": "", "bytes": 0, "isSsd": -1, "bus": 0}
+    if rc == 0 {
+        d["name"]  = ffi.read_string(buf, 0)
+        d["bytes"] = ffi.read_int64(sz, 0)
+        d["isSsd"] = ffi.read_int(ssd, 0)
+        d["bus"]   = ffi.read_int(bus, 0)
+    }
+    ffi.free(buf)
+    ffi.free(sz)
+    ffi.free(ssd)
+    ffi.free(bus)
+    return d
+}
+
 // ★ 2026-11-29：CPU 总占用（%）；读不到 -1（PDH 需要两次采样，200ms 内的调用返回 -1）
 export func cpu_load(): int {
     var l = lib()
@@ -360,6 +391,36 @@ export func sio_volt_name_id(int index): int {
     return l.HWCORE_GetSioVoltNameId(index) as int
 }
 
+// ★ 2026-11-30：主板级通道名（LHM 板级表）—— 空串 = 这块板子没有该通道的名字
+func sio_name_of(int index, int kind): string {
+    var l = lib()
+    if l == null { return "" }
+    Ptr buf = ffi.malloc(96)
+    int rc = -1
+    if kind == 0 { rc = l.HWCORE_GetSioVoltName(index, buf, 96) as int }
+    eif kind == 1 { rc = l.HWCORE_GetSioTempName(index, buf, 96) as int }
+    else { rc = l.HWCORE_GetSioFanName(index, buf, 96) as int }
+    string s = ""
+    if rc == 0 { s = ffi.read_string(buf, 0) }
+    ffi.free(buf)
+    return s
+}
+
+export func sio_volt_name(int index): string { return sio_name_of(index, 0) }
+export func sio_temp_name(int index): string { return sio_name_of(index, 1) }
+export func sio_fan_name(int index): string { return sio_name_of(index, 2) }
+
+// ★ 2026-11-30：诊断 —— 0 = 命中 LHM 板级表；buf 里是 "IT8772E @ Gigabyte/Z68XP-UD3R"
+export func sio_board_match(): Dict {
+    var l = lib()
+    if l == null { return {"hit": false, "text": ""} }
+    Ptr buf = ffi.malloc(192)
+    int rc = l.HWCORE_GetSioBoardMatch(buf, 192) as int
+    string s = ffi.read_string(buf, 0)
+    ffi.free(buf)
+    return {"hit": rc == 0, "text": s}
+}
+
 export func sio_fan_count(): int {
     var l = lib()
     if l == null { return 0 }
@@ -443,6 +504,7 @@ export func sio_model_id(): int {
 
 // ★ 2026-11-29：**RwDrv 装载诊断** {stage, sysErr}
 //   stage: 0=未尝试 1=设备已打开 2=CreateFile 失败 3=装服务失败 4=装好但设备仍开不了 5=IOCTL 失败
+//          6=驱动可用但配置口无响应（★ 2026-11-30 新增；补过 LPC 译码窗口之后仍读不到）
 //   sysErr: 对应 Win32 错误码（5=拒绝访问 / 577=签名校验失败 / 1058=服务被禁用 / 2=找不到设备）
 export func sio_drv_diag(): Dict {
     var l = lib()
