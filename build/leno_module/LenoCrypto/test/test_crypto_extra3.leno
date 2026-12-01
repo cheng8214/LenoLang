@@ -83,6 +83,17 @@ main() {
     assert_eq(crypto.rsa_verify(sig, 42, key), true)
     assert_eq(crypto.rsa_verify(sig, 43, key), false)
 
+    // ★ 2026-12-02 压测修：`rsa_generate(bits)` 必须给出**恰好 bits 位**的模数。
+    //   修前素数候选没截位 ⇒ 128 位请求实际得到 ~180 位（54 位十进制）。
+    Dict g64 = crypto.rsa_generate(64)
+    int n64 = g64.get("n", 0)
+    int p64 = g64.get("p", 0)
+    int q64 = g64.get("q", 0)
+    assert_eq(n64 < 18446744073709551616, true)        // < 2^64
+    assert_eq(n64 >= 4611686018427387904, true)        // >= 2^62（两个 32 位素数的乘积）
+    assert_eq(p64 < 4294967296 and p64 >= 2147483648, true)   // p 恰 32 位
+    assert_eq(q64 < 4294967296 and q64 >= 2147483648, true)   // q 恰 32 位
+
     // 真·大整数：256 位密钥自洽（加解密、签名验签）
     Dict gen = crypto.rsa_generate(256)
     int n = gen.get("n", 0)

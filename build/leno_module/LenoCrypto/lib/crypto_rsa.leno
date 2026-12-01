@@ -103,13 +103,16 @@ export func rsa_is_prime(int n):bool {
 export func rsa_generate_prime(int bits):int {
     if bits < 8 { throw "RSA：素数至少 8 位" }
     int words = (bits + 29) / 30
+    int top = _pow2(bits - 1)
     while true {
         int c = 0
         for 0:words - 1 to i { c = c * 1073741824 + rands.ints(0, 1073741823) }
+        // ★ 2026-12-02 压测修：候选先**截到 bits 位**再置最高位。
+        //   原来只是"c < top 才加 top"，words*30 位的高位全保留 ⇒ 实际素数比要求宽：
+        //   实测 rsa_generate(128) 的模数约 180 位（54 位十进制，而不是 ~39 位）。
+        c = c % top
         c = c | 1                                        // 奇数
-        // 置最高位（用乘法，避免大移位）
-        int top = _pow2(bits - 1)
-        if c < top { c = c + top }
+        c = c + top                                      // 最高位（此时恰为 bits 位）
         if c % 3 != 0 and rsa_is_prime(c) { return c }
     }
 }
