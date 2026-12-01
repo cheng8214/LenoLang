@@ -424,5 +424,63 @@ main() {
     assert_eq(regexs.find("a?b", "a\\?b"), 0, "转义的 ? 是字面量")
     assert_eq(regexs.find("ab", "a?b"), 0, "可选量词照常")
 
+    // ========== 零宽匹配与 UTF-8 起点（2026-12-01 压测修复）==========
+    //   修前三类静默错值：
+    //   ① 零宽匹配按 1 **字节**推进 ⇒ 串尾 `$` 被反复命中（find_all("ab","$") 给 2 个）、
+    //      汉字被拆进起点（find_all("中文","") 给 6 个、start/last 前后颠倒）；
+    //   ② replace_all 的零宽路径 `*dst++ = *pos++` 按字节复制 ⇒ "-中-文-" 变成字节间夹 '-'（非法 UTF-8），
+    //      串尾零宽还会复制并越过 '\0'（replace_all("ab","$","X") 多一个 NUL）；
+    //   ③ find_match 起点逐字节推进 ⇒ 允许从汉字中间开始匹配（find("中","..") 曾返回 1，
+    //      文本是 2 字节非法 UTF-8）。现在起点只落在字符边界。
+    var z1 = regexs.find_all("中文", "")
+    assert_eq(z1.len(), 3, "零宽 find_all 按字符推进（两个汉字 ⇒ 3 个空匹配）")
+    assert_eq(z1[0].start, 0, "第 1 个空匹配在字符 0")
+    assert_eq(z1[1].start, 1, "第 2 个空匹配在字符 1")
+    assert_eq(z1[2].start, 2, "第 3 个空匹配在字符 2（串尾）")
+    assert_eq(z1[2].last, 1, "空匹配的 last = start - 1")
+
+    assert_eq(regexs.find_all("ab", "$").len(), 1, "串尾零宽只命中 1 次")
+    assert_eq(regexs.extract_all("ab", "$").len(), 1, "extract_all 串尾零宽同样只 1 次")
+    assert_eq(regexs.replace_all("ab", "$", "X"), "abX", "串尾零宽替换不越界、不多字符")
+    assert_eq(regexs.replace_all("ab", "$", "X").byte_len(), 3, "输出长度正确（无尾随 NUL）")
+
+    assert_eq(regexs.replace_all("中文", "", "-"), "-中-文-", "空模式替换按字符插入，不拆汉字")
+    assert_eq(regexs.replace_all("中文", "", "-").byte_len(), 9, "替换结果是合法 UTF-8")
+    assert_eq(regexs.replace_all("a中b", "x?", "-"), "-a-中-b-", "可零宽量词同样按字符推进")
+    assert_eq(regexs.replace_all("aa", "a*", "X"), "XX", "整段匹配后串尾空匹配也要算一次")
+    assert_eq(regexs.find_all("", "").len(), 1, "空串上的零宽匹配（位置 0）")
+    assert_eq(regexs.find_all("", "^").len(), 1, "空串上的 ^ 命中一次")
+
+    // 起点必须是**字符边界**：不能从汉字中间开始匹配
+    assert_eq(regexs.find("中", ".."), -1, "一个汉字不满足两个字符")
+    assert_eq(regexs.find_all("中", "..").len(), 0, "不得从汉字中间切出非法文本")
+    assert_eq(regexs.find_all("中文", "...").len(), 0, "两个汉字不满足三个字符")
+    var z2 = regexs.find_all("中文", "..")
+    assert_eq(z2.len(), 1, "`..` 在两个汉字上命中一次")
+    assert_eq(z2[0].text, "中文", "命中内容是整两个汉字")
+    assert_eq(z2[0].text.byte_len(), 6, "结果是合法 UTF-8（6 字节）")
+
+    // ========== `?` 之后还有后续节点（2026-12-01 压测修复）==========
+    //   修前 RE_QUESTION 可选单元匹配成功就直接返回成功，**不匹配后续链** ⇒ `a?b` 被当成 `a?`：
+    //   `match("abc","^a?b$")` 曾为 true、`extract("ab","a?b")` 给 "a"、`(a?)(b)` 只捕获到 "a"。
+    //   现在与 `*` / `+` / `{n,m}` 同一套"单元 + 续延"语义 ✓
+    assert_eq(regexs.match("a", "a?b"), false, "a?b 不能退化成 a?")
+    assert_eq(regexs.match("abc", "^a?b$"), false, "后面的 b / $ 必须真的匹配上")
+    assert_eq(regexs.extract("ab", "a?b"), "ab", "extract 取完整匹配而非只取可选部分")
+    assert_eq(regexs.extract("xab", "xa?b"), "xab", "可选单元前面的字面量照常")
+    assert_eq(regexs.match("ac", "^a?c$"), true, "吃一次可选单元后接上 c")
+    assert_eq(regexs.match("c", "^a?c$"), true, "跳过可选单元后接上 c")
+    assert_eq(regexs.extract("abab", "(ab)?ab"), "abab", "可选分组后面还有同形内容")
+    var q1 = regexs.groups("ab", "(a?)(b)")
+    assert_eq(q1.len(), 3)
+    assert_eq(q1[0], "ab", "整体匹配是 ab")
+    assert_eq(q1[1], "a", "组 1 捕获到 a")
+    assert_eq(q1[2], "b", "组 2 捕获到 b")
+    var q2 = regexs.groups("xy", "(x?)(y)")
+    assert_eq(q2[0], "xy")
+    assert_eq(q2[1], "x")
+    assert_eq(q2[2], "y")
+    assert_eq(regexs.groups("y", "(x?)(y)")[1], "", "可选组未参与 ⇒ 空串")
+
     print("\n=== 所有测试通过! ===")
 }

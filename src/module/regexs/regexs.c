@@ -921,7 +921,16 @@ static bool m_chain(ReNode* node, const char* pos, ReCtx* ctx, const char** out)
             break;
         case RE_QUESTION: {
             int mark = ctx->nlog;
-            if (m_chain(node->left, pos, ctx, out)) { ok = true; break; }   // 先试"吃一次"
+            const char* at = NULL;
+            // ★ 2026-12-01：可选单元匹配成功后**必须接着匹配后续链**。
+            //   原来直接 `ok = true` 返回 ⇒ `a?b` 被当成 `a?` 用：实测
+            //   `match("abc","^a?b$")` 曾为 **true**、`extract("ab","a?b")` 给 **"a"**、
+            //   `(a?)(b)` 只捕获到 "a"（组 2 反而空）。与 `*` / `+` / `{n,m}`（m_repeat 里
+            //   匹配完单元再 `m_chain(node->next, ...)`）保持同一套"单元 + 续延"语义。
+            if (m_chain(node->left, pos, ctx, &at) && m_chain(node->next, at, ctx, out)) {
+                ok = true;
+                break;
+            }
             re_cap_rollback(ctx, mark);                                     // 失败 ⇒ 撤销
             ok = m_chain(node->next, pos, ctx, out);                        // 再试"跳过"
             break;
@@ -960,7 +969,8 @@ static bool m_chain(ReNode* node, const char* pos, ReCtx* ctx, const char** out)
 //     （2026-10-01 实测：`replace_all("a1b2", "([a-z])([0-9])", "$1")` 曾得到 "aa" ✗）
 static const char* find_match(ReNode* pattern, const char* base, const char* from, int ngroup, ReCtx* ctx,
                               const char** start, const char** end) {
-    for (const char* pos = from; ; pos++) {
+    const char* pos = from;
+    for (;;) {
         re_ctx_reset(ctx, base, ngroup);         // 每个起点都从干净状态试 ✓（基准恒为 base ✓）
         const char* e = NULL;
         if (m_chain(pattern, pos, ctx, &e)) {
@@ -971,6 +981,11 @@ static const char* find_match(ReNode* pattern, const char* base, const char* fro
             return e;
         }
         if (*pos == '\0') break;                 // 串尾也试过了 ⇒ 结束
+        // ★ 2026-12-01：起点按**字符**前进（原来 pos++ 是 1 字节）。
+        //   从 UTF-8 续字节起试会匹配出"半个汉字"：实测 `find("中","..")` 返回 1、
+        //   `find_all("中","..")` 给出 2 字节非法 UTF-8 且 start/last 前后颠倒。
+        //   所有正常匹配都结束在字符边界 ⇒ 起点也只该落在边界 ✓
+        pos += re_utf8_char_len_at(pos);
     }
     return NULL;
 }
@@ -1154,7 +1169,7 @@ static Value regex_find_all(int argc, Value* args) {
     gc_push_root(&result_val);
     
     const char* pos = str->chars;
-    while (*pos) {
+    for (;;) {
         const char* start = NULL;
         const char* end = NULL;
         find_match(pattern, str->chars, pos, ngroup, &ctx, &start, &end);
@@ -1183,11 +1198,16 @@ static Value regex_find_all(int argc, Value* args) {
         arr_push_custom(result, m_val);
         gc_pop_root();   // m_val
         
-        if (end == start) {
-            pos++; // 避免空匹配无限循环
-        } else {
+        if (end > start) {
             pos = end;
+            continue;
         }
+        // ★ 2026-12-01：零宽匹配从**匹配位置**按**字符**推进（原来 pos++ 是 1 字节）——
+        //   ① 串尾零宽（`$` / 空模式）会被反复命中：`find_all("ab","$")` 曾返回 2 个；
+        //   ② 1 字节推进会把后续起点挪进汉字中间 ⇒ start/last 错乱、切片取到半个字。
+        //   串尾的零宽匹配只算一次 ⇒ 直接结束（与 Python 的 findall 口径一致）。
+        if (*end == '\0') break;
+        pos = end + re_utf8_char_len_at(end);
     }
     
     gc_pop_root();   // result_val
@@ -1252,9 +1272,13 @@ static Value regex_extract_all(int argc, Value* args) {
         re_free_all();
         return val_null();
     }
+    // ★ 2026-12-01：循环里 `str_copy` 会 gc_alloc ⇒ result 还没交出去，必须自己 root
+    //   （同 find_all / dirs.walk 的说明；缺了它 GC 一跑就可能把数组收回 ⇒ 写已释放内存）
+    Value result_val = val_obj((Object*)result);
+    gc_push_root(&result_val);
     
     const char* pos = str->chars;
-    while (*pos) {
+    for (;;) {
         const char* start = NULL;
         const char* end = NULL;
         find_match(pattern, str->chars, pos, ngroup, &ctx, &start, &end);
@@ -1265,15 +1289,18 @@ static Value regex_extract_all(int argc, Value* args) {
         ObjString* matched_str = str_copy(start, match_len);
         arr_push_custom(result, val_obj((Object*)matched_str));
         
-        if (end == start) {
-            pos++;
-        } else {
+        // 零宽匹配按**字符**推进（1 字节会挪进汉字中间 / 反复命中串尾，见 find_all 的说明）
+        if (end > start) {
             pos = end;
+            continue;
         }
+        if (*end == '\0') break;
+        pos = end + re_utf8_char_len_at(end);
     }
     
     re_free_all();
-    return val_obj((Object*)result);
+    gc_pop_root();
+    return result_val;
 }
 
 // 5b. 取所有 `open … close` 之间的内容（**不含**两端标记）
@@ -1296,6 +1323,9 @@ static Value regex_find_between(int argc, Value* args) {
     if (!str || !open || !close || open->len == 0 || close->len == 0) {
         return val_obj((Object*)result);
     }
+    // 循环里 str_copy 会 gc_alloc ⇒ 未交出去的数组要自己 root（同 extract_all）
+    Value result_val = val_obj((Object*)result);
+    gc_push_root(&result_val);
     const char* p = str->chars;
     const char* end_all = str->chars + str->len;
     while (p < end_all) {
@@ -1307,7 +1337,8 @@ static Value regex_find_between(int argc, Value* args) {
         arr_push_custom(result, val_obj((Object*)str_copy(body, (int)(c - body))));
         p = c + close->len;
     }
-    return val_obj((Object*)result);
+    gc_pop_root();
+    return result_val;
 }
 
 // 6. 替换第一个匹配
@@ -1395,7 +1426,7 @@ static Value regex_replace_all(int argc, Value* args) {
     int total_match_len = 0;
     int total_repl_len = 0;
 
-    while (*pos) {
+    while (1) {
         const char* start = NULL;
         const char* end = NULL;
         find_match(pattern, str->chars, pos, ngroup, &ctx, &start, &end);
@@ -1405,8 +1436,13 @@ static Value regex_replace_all(int argc, Value* args) {
         int rl = re_expand_replacement(replacement->chars, str, &ctx, NULL);
         if (rl < 0) { re_free_all(); return val_null(); }   // 不存在的捕获组（已登记异常）
         total_repl_len += rl;
-        if (end == start) pos++;
-        else pos = end;
+        if (end > start) {
+            pos = end;
+            continue;
+        }
+        // 零宽匹配按**字符**推进（同 find_all）；串尾零宽只算一次
+        if (*end == '\0') break;
+        pos = end + re_utf8_char_len_at(end);
     }
 
     if (match_count == 0) {
@@ -1426,7 +1462,7 @@ static Value regex_replace_all(int argc, Value* args) {
     pos = str->chars;
     char* dst = result;
     
-    while (*pos) {
+    while (1) {
         const char* start = NULL;
         const char* end = NULL;
         find_match(pattern, str->chars, pos, ngroup, &ctx, &start, &end);
@@ -1441,9 +1477,15 @@ static Value regex_replace_all(int argc, Value* args) {
         dst += re_expand_replacement(replacement->chars, str, &ctx, dst);
         
         pos = end;
-        if (end == start) {
-            *dst++ = *pos++;
-        }
+        if (end > start) continue;
+        // ★ 2026-12-01：零宽匹配点那一整个**字符**原样保留 —— 原来 `*dst++ = *pos++` 按字节复制，
+        //   ① 会把汉字拆开（`replace_all("中文","","-")` ⇒ 6 个 '-' 夹在字节之间 ⇒ 非法 UTF-8）；
+        //   ② 串尾零宽时会复制并越过 '\0'（实测 `replace_all("ab","$","X")` 输出尾部多一个 NUL）。
+        if (*end == '\0') break;
+        int clen = re_utf8_char_len_at(pos);
+        memcpy(dst, pos, clen);
+        dst += clen;
+        pos += clen;
     }
     
     // 复制剩余内容
@@ -1498,6 +1540,9 @@ static Value regex_split(int argc, Value* args) {
         re_free_all();
         return val_null();
     }
+    // 循环里 str_copy 会 gc_alloc ⇒ 未交出去的数组要自己 root（同 find_all / extract_all）
+    Value result_val = val_obj((Object*)result);
+    gc_push_root(&result_val);
     
     const char* pos = str->chars;
     const char* last_pos = pos;
@@ -1512,13 +1557,11 @@ static Value regex_split(int argc, Value* args) {
         // ★ 2026-11-15：**零宽匹配**（空模式 / `\b` 这类）不能当分隔符。
         //   原来 `pos = end` 原地不动 ⇒ 无限追空串，数组涨到内存耗尽后写空指针
         //   —— 实测 `regexs.split("ab", "")` 直接 **0xC0000005 崩溃**（不是慢，是崩）✗
-        //   这里跳过**一个字符**（连 UTF-8 续字节一起跳），`last_pos` 不动
-        //   （被跳过的内容仍属于下一段，输出里不会丢字）。
+        //   这里从**匹配位置**跳过**一个字符**（不是 1 字节，否则会挪进汉字中间），
+        //   `last_pos` 不动（被跳过的内容仍属于下一段，输出里不会丢字）。
         if (end == start) {
-            if (!*pos) break;
-            const char* adv = pos + 1;
-            while ((*adv & 0xC0) == 0x80) adv++;      // UTF-8 续字节（10xxxxxx）
-            pos = adv;
+            if (*end == '\0') break;
+            pos = end + re_utf8_char_len_at(end);
             continue;
         }
 
@@ -1543,7 +1586,8 @@ static Value regex_split(int argc, Value* args) {
     }
     
     re_free_all();
-    return val_obj((Object*)result);
+    gc_pop_root();
+    return result_val;
 }
 
 // 9. groups(str, pattern) —— 返回 `[整体匹配, 组1, 组2, ...]`
