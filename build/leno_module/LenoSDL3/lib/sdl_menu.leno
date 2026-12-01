@@ -179,6 +179,12 @@ export struct MenuBar impl Widget, Themeable, Tickable {
     pri float imgSize = 16.0      // 图标边长（0 = 不绘制图标）
     pri float imgPad = 10.0       // 图标左侧内边距
     pri float imgGap = 6.0        // 图标与文字间距
+    // 图标色是否**跟随文字色**（默认 true：白 PNG × txtColor ⇒ 浅色主题深图标 / 深色主题浅图标）
+    //   ★ 2026-12-01：加这个开关 —— 2026-11-27 的"图标跟随文字色"假定图标源是**纯白**的，
+    //     但有的应用用的是**彩色**图标（LenoMusic 右键菜单那批蓝/红/黄小图标）⇒ 乘上近黑的
+    //     文字色后全部变成黑块（实测：蓝色"100"歌词图标、白底红线的复制图标都成纯黑 ✗）。
+    //     关掉后按 `#FFFFFFFF` 原色画（见 draw_icon ✓）。
+    pri bool iconFollowText = true
     // 图标纹理缓存（路径 → 纹理）。★ 2026-11-24：原来两条平行数组 + 线性扫描，而且
     // **没有容量上限**（只增不减 ⇒ 长跑的菜单应用持续占显存，等于泄漏）。现在换成
     // LenoContainers.ClockLRU：
@@ -286,6 +292,7 @@ export struct MenuBar impl Widget, Themeable, Tickable {
         imgSize = opts.get("image_size", 16.0)
         imgPad  = opts.get("image_pad", 10.0)
         imgGap  = opts.get("image_gap", 6.0)
+        iconFollowText = opts.get("icon_follow_text", true)
         open = -1; hoverTop = -1; hoverItem = -1; openSub = -1; hoverSub = -1   // 重置所有展开/悬停索引
         enabled = opts.get("enabled", true)
         visible = opts.get("visible", true)
@@ -324,6 +331,9 @@ export struct MenuBar impl Widget, Themeable, Tickable {
     func set_image_size(float s) { imgSize = s }
     func set_image_pad(float p)  { imgPad = p }
     func set_image_gap(float g)  { imgGap = g }
+    // 图标是否跟随文字色：true（默认）适合**纯白单色**图标；彩色图标传 false 按原色画
+    //   ★ 2026-12-01：见 `iconFollowText` 字段注释（彩色图标被乘成黑块的问题 ✓）
+    func set_icon_follow_text(bool on) { iconFollowText = on }
     // 记录所属窗口句柄，供上下文菜单按窗口隔离绘制（渲染循环据 hwnd 只画本窗口菜单）
     func setWindowHandle(Ptr[u8] hwnd) { winHnd = hwnd }
     func getWindowHandle(): Ptr[u8] { return winHnd }
@@ -831,7 +841,8 @@ export struct MenuBar impl Widget, Themeable, Tickable {
         r.setTextureAlpha(tex, 255)
         // 图标源统一是纯白透明 PNG：白 × txtColor = txtColor。
         // 这样浅色主题里是深灰图标、深色主题里是浅色图标，不再"白底上白图标" ✗
-        r.setTextureColor(tex, txtColor)
+        // ★ 2026-12-01：彩色图标源可关掉（`icon_follow_text = false` ⇒ 不用乘法着色，按原色画）
+        if iconFollowText { r.setTextureColor(tex, txtColor) } else { r.setTextureColor(tex, #FFFFFFFF) }
         var[float, float](nw, nh) = r.getTextureSize(tex)
         // aspectFit：保持比例完整显示
         float s = imgSize / nw; if imgSize / nh < s { s = imgSize / nh }
