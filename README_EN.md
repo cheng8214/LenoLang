@@ -13,6 +13,22 @@ and can also write cross-platform GUIs directly (with a bundled SDL3 module).
 
 Leno was born from a love of and exploration into programming language design; it is not perfect, but it is a joy to work on.
 
+## What it is for
+
+> **A single-maintainer, cross-platform application language: one-file distribution, FFI straight to C, GUI built in — simple enough that you can trace any odd behaviour into the compiler source.**
+
+It is not trying to replace Python / Rust / Go. The target is narrow: **one person finishing a desktop tool, a CLI program or a small service, and shipping it directly.**
+
+**Good fit**: desktop GUI tools, CLI programs, internal services, thin ergonomic shells over C libraries.
+**Not a fit**: projects that need a huge third-party ecosystem, or large multi-team codebases — the ecosystem is deliberately small and only covers what tool-building actually needs.
+
+Four differences you can verify yourself:
+
+- **Clean distribution**: compiles to a single executable — no runtime, no `pip` / `node_modules` on the target machine
+- **FFI is syntax**: declarative `clib` calls plus `cstruct` / `union` / `Ptr`, not "possible, but you write glue"
+- **GUI ships with the language**: SDL3 is a bundled module, not a third-party binding you assemble yourself
+- **The stack is open**: the semantics, the runtime and the compiler are all this one source tree — odd behaviour can be traced into the C code
+
 <img src="assets/screenshots/dashboard-main.png" width="880" alt="LenoSDL3 dashboard: sidebar layout / widget composition / line chart / custom-drawn Canvas ring">
 
 > The image above is a **real running screenshot** of `leno_gui/应用/数据看板/` (captured with its `DSHOT` headless screenshot hook, not a design mockup) —
