@@ -1107,10 +1107,17 @@ int type_is_compatible(TypeInfo* target, TypeInfo* source) {
     //     a[0]                     // 200 → -56  ← **静默错值**
     //   这不是"类型放宽"，是别名污染；C 里 `unsigned char*` → `signed char*` 同样要警告。
     if (target->kind == TYPE_PTR_GENERIC && source->kind == TYPE_PTR_GENERIC) {
-        TypeKind te = target->element_type ? target->element_type->kind : TYPE_ANY;
-        TypeKind se = source->element_type ? source->element_type->kind : TYPE_ANY;
-        if (te != TYPE_ANY && se != TYPE_ANY && te != se) return 0;
-        return 1;
+        // ★ 2026-12-02（压测发现）：此前只比**元素 kind** ⇒ `Ptr[A]` 与 `Ptr[B]`
+        //   （不同 struct）被判兼容，运行期按错误布局读同序字段 —— 与上面"T == U"的
+        //   设计意图自相矛盾。改为：kind 必须一致，且同 kind 时元素**严格判等**
+        //   （名字 / 泛型实参 / 嵌套容器都算上；`type_equals` 不做数值提升，
+        //    所以 `Ptr[int]` 与 `Ptr[float]` 仍被拒 ✓）。任一侧元素未知 / any ⇒ 放行。
+        if (!target->element_type || !source->element_type) return 1;   // 元素未知 ⇒ 不判
+        TypeKind te = target->element_type->kind;
+        TypeKind se = source->element_type->kind;
+        if (te == TYPE_ANY || se == TYPE_ANY) return 1;                  // any = 未知 ⇒ 放行
+        if (te != se) return 0;
+        return type_equals(target->element_type, source->element_type);
     }
 
     // ★ 2026-11-10（载荷 enum 跨模块）：**同名 STRUCT ↔ ENUM 视为兼容**。

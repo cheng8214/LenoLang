@@ -460,5 +460,29 @@ main() {
         + "    print(\"T=\" + _str(t != null))\n}\n")
     ce.expect_ok(m15thr_ok, "Thread[int] = threads.start(...) 不得误报", "T=true")
 
-    print("test_diag_error_batteries passed（48 例）")
+    // ---- Ptr[T] 的元素**名字**也要比（2026-12-02 压测发现）----
+    //   修前 `type_is_compatible` 的 Ptr 分支只比元素 **kind** ⇒ `Ptr[A]` 与 `Ptr[B]`
+    //   （两个不同 struct）被判兼容，运行期按 A 的布局读 B 会**静默错值**。
+    //   这与该分支自己注释里"只有 T == U 才兼容"的设计意图自相矛盾。
+    var m15ptr = dirs.join(m15dir, "m15_ptr_elem.leno")
+    files.write(m15ptr,
+        "struct A { int x = 0 }\n"
+        + "struct B { int y = 0 }\n\n"
+        + "main() {\n"
+        + "    Ptr[A] a = null\n"
+        + "    Ptr[B] b = a\n"
+        + "    print(_str(b))\n}\n")
+    ce.expect_error(m15ptr, "Ptr[T] 不同元素 struct 不得兼容（否则按错布局读写）",
+        "变量 'b' 声明类型与初始化值类型不匹配", 6)
+    // 正向对照：同元素类型仍要能赋值（不得收紧成误报）
+    var m15ptr_ok = dirs.join(m15dir, "m15_ptr_ok.leno")
+    files.write(m15ptr_ok,
+        "struct A { int x = 0 }\n\n"
+        + "main() {\n"
+        + "    Ptr[A] a = null\n"
+        + "    Ptr[A] b = a\n"
+        + "    print(\"P=\" + _str(b == null))\n}\n")
+    ce.expect_ok(m15ptr_ok, "Ptr[T] 同元素类型赋值不得误报", "P=true")
+
+    print("test_diag_error_batteries passed（50 例）")
 }
