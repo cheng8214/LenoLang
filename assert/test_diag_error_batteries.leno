@@ -834,5 +834,33 @@ main() {
         + "    print(\"R=\" + _str(a) + \":\" + _str(b))\n}\n")
     ce.expect_ok(m15racc_ok, "reduce 累加器合法（带/不带初始值）不得误报", "R=6:6")
 
-    print("test_diag_error_batteries passed（87 例）")
+    // ---- 容器里存的函数值**直接调用**（2026-12-03 压测）----
+    //   `Dict[string, func(int):int] d; d["f"]("hello")` 此前落进"按名分发"直接返回 any：
+    //   实参一个都不比，运行期把 string 塞进 int 回调（静默错值）。
+    var m15dictcb = dirs.join(m15dir, "m15_dict_callable_bad.leno")
+    files.write(m15dictcb,
+        "main() {\n    Dict[string, func(int):int] d = {}\n"
+        + "    d[\"f\"] = func(int x) { return x }\n"
+        + "    print(_str(d[\"f\"](\"hello\")))\n}\n")
+    ce.expect_error(m15dictcb, "Dict 里存的函数值直接调用：实参要按签名校验",
+        "下标取出的函数值 'f' 第 1 个参数类型不匹配：期望 'int'，实际 'string'", 4)
+    var m15dictcb_ok = dirs.join(m15dir, "m15_dict_callable_ok.leno")
+    files.write(m15dictcb_ok,
+        "main() {\n    Dict[string, func(int):int] d = {}\n"
+        + "    d[\"f\"] = func(int x) { return x * 2 }\n"
+        + "    int n = d[\"f\"](3)\n"
+        + "    print(\"V=\" + _str(n) + \":\" + _str(d.get(\"f\", null) != null))\n}\n")
+    ce.expect_ok(m15dictcb_ok, "Dict 函数值的合法调用 + d.get 不得误报", "V=6:true")
+
+    // ---- sort 比较器至少要能收 (a, b) 两个参数（2026-12-03 压测）----
+    //   只声明 1 个时运行期第二个形参是 null（比较器拿不到 b），静态零诊断。
+    var m15sorta = dirs.join(m15dir, "m15_sort_arity_bad.leno")
+    files.write(m15sorta,
+        "main() {\n    Array[int] xs = [3, 1, 2]\n"
+        + "    xs.sort(func(int a) { return a })\n"
+        + "    print(_str(xs))\n}\n")
+    ce.expect_error(m15sorta, "sort 比较器只声明 1 个参数要报错",
+        "方法 'sort' 的比较器需要 2 个参数（a, b），实际只声明了 1 个", 3)
+
+    print("test_diag_error_batteries passed（90 例）")
 }

@@ -2730,6 +2730,60 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     // 推断对象类型
                     TypeInfo* obj_type = infer_expr_type(s, index_ast->u.index.obj);
                     if (obj_type) {
+                        // ★ 2026-12-03（压测）：**容器/字段里存的函数值被直接调用** ——
+                        //   `Dict[string, func(int):int] d; d["f"]("hello")` 此前落进"按名分发"
+                        //   ⇒ 直接返回 any：实参一个都不比，运行期把 string 塞进 int 回调（静默错值）。
+                        //   判据：名字**不是**该类型的原生方法，且下标取出的静态类型确实是
+                        //   TYPE_FUNCTION ⇒ 按函数值校验实参并返回其返回类型。
+                        //   （原生方法优先 ⇒ `d.get("k")` 不会被误当成"调用键 get 的函数值"。）
+                        {
+                            const char* tn = native_get_type_name(obj_type->kind);
+                            int is_native_method = (tn && native_find_instance_method(tn, method_name)) ? 1 : 0;
+                            // ⚠ 只在"**容器/字段里确实存着函数值**"时才走这条：
+                            //   普通 struct 方法调用（`u.take(...)` 在 visit 后也是 INDEX 形态）
+                            //   的下标推断也可能给出函数类型 —— 若也拦，会把方法调用
+                            //   提前 return、跳过泛型返回类型代入（实测 90 个用例回归）。
+                            int is_callable_value = 0;
+                            if (obj_type->kind == TYPE_DICT) {
+                                is_callable_value = (obj_type->value_type &&
+                                                     obj_type->value_type->kind == TYPE_FUNCTION);
+                            } else if ((obj_type->kind == TYPE_STRUCT || obj_type->kind == TYPE_CSTRUCT) &&
+                                       obj_type->struct_name) {
+                                Symbol* fsym = scope_resolve(s->current, obj_type->struct_name);
+                                if (fsym && fsym->struct_field_names && fsym->struct_field_types) {
+                                    for (int fi = 0; fi < fsym->struct_field_count; fi++) {
+                                        if (strcmp(fsym->struct_field_names[fi], method_name) == 0 &&
+                                            fsym->struct_field_types[fi] &&
+                                            fsym->struct_field_types[fi]->kind == TYPE_FUNCTION) {
+                                            is_callable_value = 1;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (!is_native_method && is_callable_value) {
+                                TypeInfo* idx_ft = infer_expr_type(s, index_ast);
+                                if (idx_ft && idx_ft->kind == TYPE_FUNCTION && idx_ft->return_type) {
+                                    char fn_label[256];
+                                    if (obj_type->kind == TYPE_STRUCT || obj_type->kind == TYPE_CSTRUCT) {
+                                        snprintf(fn_label, sizeof(fn_label),
+                                                 "函数类型字段 '%s'", method_name);
+                                    } else {
+                                        snprintf(fn_label, sizeof(fn_label),
+                                                 "下标取出的函数值 '%s'", method_name);
+                                    }
+                                    semantic_check_callable_value_args(s, idx_ft, fn_label,
+                                                                       &ast->u.call.args,
+                                                                       ast->line, ast->column);
+                                    TypeInfo* ret = type_copy(idx_ft->return_type);
+                                    ast->cached_type = type_copy(ret);
+                                    type_free(idx_ft);
+                                    type_free(obj_type);
+                                    return ret;
+                                }
+                                if (idx_ft) type_free(idx_ft);
+                            }
+                        }
                         // ★ 2026-11-04：跨模块 extend 里**裸写 pri 方法名**的调用也要拦。
                         //   transform_method_body 会把裸调用改写成 `self["方法名"](self, ...)`，
                         //   走的是"按名分发"这条路径，而点号调用那条（visit_module / 下面的

@@ -896,6 +896,14 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
         return;
     }
 
+    // ★ 2026-12-03（压测）：sort 比较器必须能收 **(a, b)** 两个参数；只声明 1 个时
+    //   运行期第二个形参是 null（比较器拿不到 b，排序结果无意义），静态却零诊断。
+    if (strcmp(method_name, "sort") == 0 && fn->param_count < 2) {
+        error_add_at_fmt(ERR_TYPE_MISMATCH, line, column,
+            "方法 'sort' 的比较器需要 2 个参数（a, b），实际只声明了 %d 个 —— "
+            "运行期会传两个元素，缺的那个形参是 null", fn->param_count);
+    }
+
     // reduce 的**累加器**：有初始值 ⇒ 必须是初始值能流进去的类型；没有 ⇒ 要能接元素
     if (is_reduce) {
         TypeInfo* acc_expected = NULL;       // 借指针或独立副本（need_free 区分）
