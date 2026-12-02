@@ -810,6 +810,91 @@ void semantic_check_printf_style(const char* callee, AstList* args, int line, in
 }
 
 // ============================================================================
+// Array 风格回调（map / filter / sort / reduce）的**回调签名**校验（唯一实现）
+// ----------------------------------------------------------------------------
+// 为什么需要：这些内建方法的回调形参在原生表里只登记成裸 `TYPE_FUNCTION`（没有签名）
+//   ⇒ 实参只要"是个函数"就放过。实测（2026-12-02 压测）：
+//     `Array[int].map(func(string s) { return s + "!" })`
+//   编译全绿、运行期把 int 当 string 拼接（**不报错**，静默产出错误数据）；
+//   `Array[int].sort(func(string a, string b) …)` 同理。
+// 判据（宁漏不误报）：
+//   · 只查**元素位置**：map/filter 第 1 位、sort 第 1/2 位、reduce 第 2 位；
+//   · 回调该位声明成 any / 泛型参数 ⇒ 不查；
+//   · face / enum 这类"名字/实现关系"判不清的 ⇒ 不查（enum 与 int 运行期同值）；
+//   · index 位置（map/filter 第 2 位、reduce 第 3 位）必须能收 int。
+// 参数个数/返回类型的检查不在这里（`map` 的返回类型已由返回规格推断；sort 比较器
+//   返回类型有单独检查）。
+void semantic_check_array_callback_params(Semantic* s, const char* method_name,
+                                          TypeInfo* elem_type, Ast* arg_ast,
+                                          int line, int column) {
+    if (!s || !method_name || !elem_type || !arg_ast) return;
+    if (elem_type->kind == TYPE_ANY || elem_type->kind == TYPE_GENERIC_PARAM ||
+        elem_type->kind == TYPE_UNKNOWN || elem_type->kind == TYPE_POISON) return;
+
+    int elem_pos[2] = { -1, -1 };
+    int elem_n = 0;
+    int index_pos = -1;
+    if (strcmp(method_name, "map") == 0 || strcmp(method_name, "filter") == 0) {
+        elem_pos[elem_n++] = 0;
+        index_pos = 1;
+    } else if (strcmp(method_name, "sort") == 0) {
+        elem_pos[elem_n++] = 0;
+        elem_pos[elem_n++] = 1;
+    } else if (strcmp(method_name, "reduce") == 0) {
+        elem_pos[elem_n++] = 1;
+        index_pos = 2;
+    } else {
+        return;
+    }
+
+    TypeInfo* fn = infer_expr_type(s, arg_ast);
+    if (!fn || fn->kind != TYPE_FUNCTION || !fn->param_types || fn->param_count <= 0) {
+        if (fn) type_free(fn);
+        return;
+    }
+
+    for (int k = 0; k < elem_n; k++) {
+        int p = elem_pos[k];
+        if (p < 0 || p >= fn->param_count) continue;
+        TypeInfo* declared = fn->param_types[p];
+        if (!declared) continue;
+        if (declared->kind == TYPE_ANY || declared->kind == TYPE_GENERIC_PARAM ||
+            declared->kind == TYPE_UNKNOWN || declared->kind == TYPE_POISON) continue;
+        if (elem_type->kind == TYPE_FACE || elem_type->kind == TYPE_ENUM ||
+            declared->kind == TYPE_FACE || declared->kind == TYPE_ENUM) continue;
+        if (type_is_compatible(declared, elem_type)) continue;
+        char idx_str[16];
+        snprintf(idx_str, sizeof(idx_str), "%d", p + 1);
+        error_add_at_fmt(ERR_TYPE_MISMATCH, line, column, "%s",
+            format_type_error_text(
+                "方法 '%s3' 的回调第 %s4 个参数类型不匹配: 期望元素类型 %s1, 实际 %s2"
+                "（回调会收到数组元素，按声明的参数类型使用它）",
+                elem_type, declared, method_name, idx_str, NULL));
+    }
+
+    if (index_pos >= 0 && index_pos < fn->param_count) {
+        TypeInfo* declared = fn->param_types[index_pos];
+        if (declared && declared->kind != TYPE_ANY &&
+            declared->kind != TYPE_GENERIC_PARAM &&
+            declared->kind != TYPE_UNKNOWN && declared->kind != TYPE_POISON) {
+            TypeInfo index_ti;
+            memset(&index_ti, 0, sizeof(index_ti));
+            index_ti.kind = TYPE_INT;
+            if (!type_is_compatible(&index_ti, declared)) {
+                char idx_str[16];
+                snprintf(idx_str, sizeof(idx_str), "%d", index_pos + 1);
+                error_add_at_fmt(ERR_TYPE_MISMATCH, line, column, "%s",
+                    format_type_error_text(
+                        "方法 '%s3' 的回调第 %s4 个参数（索引）必须能接收 int, 实际是 %s2",
+                        NULL, declared, method_name, idx_str, NULL));
+            }
+        }
+    }
+
+    type_free(fn);
+}
+
+// ============================================================================
 // 跨模块 struct 方法的实参检查（**唯一实现**）
 // ----------------------------------------------------------------------------
 // 为什么需要它：方法调用的实参检查在本仓有**两份拷贝**，而且两份犯**同一个**错 ——

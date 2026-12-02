@@ -1467,6 +1467,16 @@
                                             
                                             TypeInfo* arg_type = infer_expr_type(s, ast->u.call.args.items[i]);
 
+                                            // ★ 2026-12-02（压测）：map/filter/sort/reduce 的**回调签名**
+                                            //   —— 原生表只登记裸 TYPE_FUNCTION（没有签名）⇒ 回调把元素声明成
+                                            //   别的类型时编译全绿、运行期静默错值。用接收者元素类型比。
+                                            if (expected_param_type == TYPE_FUNCTION && receiver_type->element_type) {
+                                                semantic_check_array_callback_params(s, method_name,
+                                                    receiver_type->element_type,
+                                                    ast->u.call.args.items[i],
+                                                    ast->line, ast->column);
+                                            }
+
                                             // ★ 2026-12-02（parser 造错）：**sort 比较器的返回类型**
                                             //   此前只判"实参是函数"，不判返回类型 ⇒
                                             //   `a.sort(func(int x, int y) { return x < y })` 编过、运行期才抛。

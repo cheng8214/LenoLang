@@ -735,5 +735,62 @@ main() {
         + "    print(\"F=\" + _str(a))\n}\n")
     ce.expect_ok(m15tpcount_ok, "泛型方法写对类型实参个数不得误报", "F=2")
 
-    print("test_diag_error_batteries passed（75 例）")
+    // ---- and/or 的静态类型 = **操作数的类型**（2026-12-02 压测）----
+    //   `and`/`or` 是 Python 式**返回操作数**（运行期实测 `1 and 2` = 2、`"" or "hello"` = "hello"），
+    //   而静态类型此前**写死 bool** ⇒ `bool b = "" or "hello"` 编过、运行期把 string 存进 bool。
+    var m15andor = dirs.join(m15dir, "m15_andor_bad.leno")
+    files.write(m15andor,
+        "main() {\n    bool b = \"\" or \"hello\"\n    print(b)\n}\n")
+    ce.expect_error(m15andor, "and/or 返回操作数：string 结果不能赋给 bool",
+        "变量 'b' 声明类型与初始化值类型不匹配", 2)
+    var m15andor_ok = dirs.join(m15dir, "m15_andor_ok.leno")
+    files.write(m15andor_ok,
+        "main() {\n    int n = 1 or 0\n    int a = 1\n    int c = 2\n"
+        + "    if a and c { print(\"A=\" + _str(n)) }\n}\n")
+    ce.expect_ok(m15andor_ok, "and/or 操作数同类型时按该类型推断（条件仍按真值）", "A=1")
+
+    // ---- map/filter/sort/reduce 的**回调签名**要按数组元素类型校验（2026-12-02 压测）----
+    //   原生表只登记裸 `TYPE_FUNCTION`（没有签名）⇒ 回调把元素声明成别的类型时编译全绿、
+    //   运行期静默错值（实测 `Array[int].map(func(string s) { return s + "!" })` 不报错）。
+    var m15cbm = dirs.join(m15dir, "m15_cb_map_bad.leno")
+    files.write(m15cbm,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.map(func(string s) { return s + \"!\" })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbm, "map 回调第 1 个参数要能接收数组元素",
+        "方法 'map' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbsort = dirs.join(m15dir, "m15_cb_sort_bad.leno")
+    files.write(m15cbsort,
+        "main() {\n    Array[int] xs = [3, 1, 2]\n"
+        + "    xs.sort(func(string a, string b) {\n"
+        + "        if a < b { return -1 }\n        if a > b { return 1 }\n        return 0\n    })\n"
+        + "    print(_str(xs))\n}\n")
+    ce.expect_error(m15cbsort, "sort 比较器的两个形参都要能接收数组元素",
+        "方法 'sort' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbred = dirs.join(m15dir, "m15_cb_reduce_bad.leno")
+    files.write(m15cbred,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var acc = xs.reduce(func(string acc0, string x) { return acc0 }, \"\")\n"
+        + "    print(acc)\n}\n")
+    ce.expect_error(m15cbred, "reduce 回调第 2 个参数（元素）要能接收数组元素",
+        "方法 'reduce' 的回调第 2 个参数类型不匹配: 期望元素类型 int, 实际 string", 3)
+    var m15cbmod = dirs.join(m15dir, "m15_cb_module_bad.leno")
+    files.write(m15cbmod,
+        "import arrays\nmain() {\n    Array[int] xs = [1, 2]\n"
+        + "    var ys = arrays.map(xs, func(string s) { return s })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbmod, "模块形态 arrays.map(xs, cb) 的回调签名同样要校验",
+        "方法 'map' 的回调第 1 个参数类型不匹配: 期望元素类型 int, 实际 string", 4)
+    var m15cbok = dirs.join(m15dir, "m15_cb_ok.leno")
+    files.write(m15cbok,
+        "struct SongRow { int id = 0 }\nmain() {\n"
+        + "    Array[SongRow] rows = [new SongRow(id=2), new SongRow(id=1)]\n"
+        + "    rows.sort(func(SongRow a, SongRow b) { return a.id - b.id })\n"
+        + "    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.map(func(float x) { return x })\n"
+        + "    var zs = xs.filter(func(int x, any i) { return x > 1 })\n"
+        + "    print(\"B=\" + _str(rows[0].id) + \":\" + _str(ys.len()) + \":\" + _str(zs.len()))\n}\n")
+    ce.expect_ok(m15cbok, "回调签名合法（struct 比较器/数值提升/any 索引）不得误报", "B=1:3:2")
+
+    print("test_diag_error_batteries passed（82 例）")
 }

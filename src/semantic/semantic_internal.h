@@ -107,6 +107,14 @@ void semantic_register_struct_from_module(Semantic* s, const ModuleStructSymbol*
 void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable* table,
                                           int line, int column);
 
+// Array 风格回调（map/filter/sort/reduce）的回调签名校验（唯一实现，2026-12-02 压测）。
+//   elem_type = 接收者数组的**元素类型**；arg_ast = 回调实参。
+//   只查元素位置（sort 两处、reduce 第 2 个）与 index 位置（必须是 int），
+//   any / 泛型 / face / enum 一律跳过（宁漏不误报）。
+void semantic_check_array_callback_params(Semantic* s, const char* method_name,
+                                          TypeInfo* elem_type, Ast* arg_ast,
+                                          int line, int column);
+
 // 跨模块 struct 方法的实参检查（**唯一实现**）：方法调用的实参检查在本仓有两份拷贝，
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
 // 本函数改用 semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）

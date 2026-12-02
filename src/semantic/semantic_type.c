@@ -2377,10 +2377,28 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     break;
                 case TOK_EQEQ:
                 case TOK_NEQ:
-                case TOK_AND:
-                case TOK_OR:
                     result = type_new(TYPE_BOOL);
                     break;
+                case TOK_AND:
+                case TOK_OR: {
+                    // ★ 2026-12-02（压测）：`and` / `or` 是 **Python 式返回操作数**
+                    //   （运行期实测：`1 and 2` = 2、`"" or "hello"` = "hello"），
+                    //   静态类型却**写死 bool** ⇒ `bool b = "" or "hello"` 编译通过、
+                    //   运行期把 string 存进 bool（`type(b)` 是 string）。
+                    //   改为：两侧类型相同 ⇒ 该类型；不同 ⇒ any（运行期可能是任一侧，
+                    //   要类型安全就让两边一致）。
+                    if (left && right && left->kind == TYPE_POISON) {
+                        result = type_new(TYPE_POISON);
+                    } else if (right && right->kind == TYPE_POISON) {
+                        result = type_new(TYPE_POISON);
+                    } else if (left && right && left->kind == right->kind &&
+                               left->kind != TYPE_ANY && left->kind != TYPE_UNKNOWN) {
+                        result = type_copy(left);
+                    } else {
+                        result = type_new(TYPE_ANY);
+                    }
+                    break;
+                }
                 case TOK_IN:
                 case TOK_NOT_IN: {
                     // ★ 2026-10-24：**`in` / `not in` 的类型检查**

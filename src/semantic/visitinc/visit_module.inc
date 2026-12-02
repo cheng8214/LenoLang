@@ -545,6 +545,14 @@
                         if (expected_type == TYPE_ANY && array_elem_type) {
                             expected_type = array_elem_type->kind;
                         }
+
+                        // ★ 2026-12-02（压测）：模块形态 `arrays.map/filter/sort/reduce(xs, cb)` 的
+                        //   回调签名校验（原生表只有裸 TYPE_FUNCTION）
+                        if (expected_type == TYPE_FUNCTION && array_elem_type) {
+                            semantic_check_array_callback_params(s, ast->u.module_call.method_name,
+                                array_elem_type, ast->u.module_call.args.items[i],
+                                ast->line, ast->column);
+                        }
                         
                         // 处理数组元素修改方法（add/insert）：向空数组添加第一个元素时更新类型
                         const char* method_name = ast->u.module_call.method_name;
@@ -1757,6 +1765,16 @@
                             for (int i = 0; i < actual_arity; i++) {
                                 TypeKind expected_param_type = native_get_instance_method_param_type(obj_type_name, method_name, i);
                                 TypeInfo* arg_type = infer_expr_type(s, ast->u.module_call.args.items[i]);
+
+                                // ★ 2026-12-02（压测）：map/filter/sort/reduce 的**回调签名**校验
+                                //   （语句位置入口；表达式位置见 visit_expr.inc）
+                                if (expected_param_type == TYPE_FUNCTION && obj_sym->type &&
+                                    obj_sym->type->kind == TYPE_ARRAY && obj_sym->type->element_type) {
+                                    semantic_check_array_callback_params(s, method_name,
+                                        obj_sym->type->element_type,
+                                        ast->u.module_call.args.items[i],
+                                        ast->line, ast->column);
+                                }
 
                                 // ★ 2026-12-02：`arr.sort(cmp)` 比较器的返回类型必须是数字
                                 //   （语句位置入口；表达式位置见 visit_expr.inc，模块形态见本文件下方）
