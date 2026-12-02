@@ -1287,6 +1287,25 @@
                                     if (method_ast && method_ast->kind == AST_FUNC_DEF &&
                                         strcmp(method_ast->u.func.name, method_name) == 0) {
                                         int actual_arity = ast->u.module_call.args.count;
+                                        // ★ 2026-12-02（压测）：类型实参**个数**校验（与自由函数同一口径）。
+                                        //   修前 `u.take[int](...)`（非泛型方法）/ `u.idf[int,string](...)`
+                                        //   （方法只有 1 个形参）都静默通过 —— 多写的直接丢、少写的悬空。
+                                        {
+                                            int call_tp = ast->u.module_call.generic_type_count;
+                                            if (call_tp > 0) {
+                                                char** own_tp = NULL;
+                                                int decl_tp = 0;
+                                                sem_method_own_type_params(method_ast, &own_tp, &decl_tp);
+                                                if (decl_tp == 0) {
+                                                    error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                                        "方法 '%s' 不是泛型方法，不能写类型参数", method_name);
+                                                } else if (call_tp != decl_tp) {
+                                                    error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                                        "方法 '%s' 需要 %d 个类型参数，实际写了 %d 个",
+                                                        method_name, decl_tp, call_tp);
+                                                }
+                                            }
+                                        }
                                         // ★ 前向定义时方法 AST 未变换（self 未在 visit_type_def
                                         //   阶段前置）⇒ 按 params[0] 是否为 "self" 调整个数与下标
                                         int has_self = method_ast->u.func.pcnt > 0 &&
@@ -1320,27 +1339,35 @@
                                             int gp_count = 0;
 
                                             // struct 的泛型参数（如 Box[T] 的 T）
-                                            if (obj_type->generic_count > 0 && obj_type->generic_args) {
-                                                gp_count = obj_type->generic_count;
-                                                gp_names = (char**)malloc(sizeof(char*) * (gp_count + method_ast->u.func.type_param_count));
-                                                gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * (gp_count + method_ast->u.func.type_param_count));
-                                                if (struct_def_ast->u.struct_def.type_params) {
-                                                    for (int gi = 0; gi < gp_count; gi++) {
-                                                        gp_names[gi] = struct_def_ast->u.struct_def.type_params[gi];
-                                                        gp_types[gi] = type_copy(obj_type->generic_args[gi]);
-                                                    }
+                                            // ⚠ **影子**（2026-12-02 压测）：方法自己声明了同名类型形参
+                                            //   （`Box[T] { func conv[T](T): T }`）时方法级优先 ⇒ 接收者这层
+                                            //   **跳过**该名字；否则 struct 的 T 先被代掉、方法的显式实参无处可代
+                                            //   ⇒ 形参按 struct 的 T 检查（把错的类型收下，运行期才炸）。
+                                            //   ⚠ 只认**方法自己声明**的（struct 注入的那份不算，见
+                                            //     sem_method_own_type_params）。
+                                            char** mtp_names = NULL;
+                                            int mtp_count = 0;
+                                            sem_method_own_type_params(method_ast, &mtp_names, &mtp_count);
+                                            int gp_cap = obj_type->generic_count + mtp_count;
+                                            gp_names = (char**)malloc(sizeof(char*) * (gp_cap > 0 ? gp_cap : 1));
+                                            gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * (gp_cap > 0 ? gp_cap : 1));
+                                            gp_count = 0;
+                                            if (obj_type->generic_count > 0 && obj_type->generic_args &&
+                                                struct_def_ast->u.struct_def.type_params) {
+                                                for (int gi = 0; gi < obj_type->generic_count; gi++) {
+                                                    const char* spn = struct_def_ast->u.struct_def.type_params[gi];
+                                                    if (sem_name_in_list(spn, mtp_names, mtp_count)) continue;
+                                                    gp_names[gp_count] = (char*)spn;
+                                                    gp_types[gp_count] = type_copy(obj_type->generic_args[gi]);
+                                                    gp_count++;
                                                 }
-                                            } else {
-                                                gp_names = (char**)malloc(sizeof(char*) * method_ast->u.func.type_param_count);
-                                                gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * method_ast->u.func.type_param_count);
-                                                gp_count = 0;
                                             }
 
                                             // 方法的泛型参数（如 map[U] 的 U）
-                                            if (method_ast->u.func.type_param_count > 0 && method_ast->u.func.type_params) {
-                                                for (int gi = 0; gi < method_ast->u.func.type_param_count; gi++) {
+                                            if (mtp_count > 0) {
+                                                for (int gi = 0; gi < mtp_count; gi++) {
                                                     int idx = gp_count;
-                                                    gp_names[idx] = method_ast->u.func.type_params[gi];
+                                                    gp_names[idx] = mtp_names[gi];
                                                     if (ast->u.module_call.generic_type_args && gi < ast->u.module_call.generic_type_count) {
                                                         gp_types[idx] = type_copy(ast->u.module_call.generic_type_args[gi]);
                                                     } else {

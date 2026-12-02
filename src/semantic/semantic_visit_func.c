@@ -917,6 +917,9 @@ void visit_func_impl(Semantic* s, Ast* ast, int is_struct_method) {
             if (!ast->u.func.type_params && !ast->u.func.type_param_count) {
                 ast->u.func.type_param_count = gp_count;
                 ast->u.func.type_params = gp_names;
+                // ★ 2026-12-02（压测）：标记"这份是 struct 注入的" —— 与"方法自己声明"区分开
+                //   （否则 `Box[T].get(): T` 的 T 会被当成方法级影子形参）。
+                ast->u.func.type_params_from_struct = 1;
                 // 约束一并挂到函数 AST 上（resolve_generic_in_ast 读的就是这份）
                 if (gp_cons) {
                     ast->u.func.type_param_constraints =

@@ -1789,15 +1789,35 @@
                                             TypeInfo** gp_types = NULL;
                                             int gp_count = 0;
 
-                                            if (receiver_type->generic_count > 0 && receiver_type->generic_args) {
-                                                gp_count = receiver_type->generic_count;
-                                                gp_names = (char**)malloc(sizeof(char*) * gp_count);
-                                                gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * gp_count);
-                                                if (struct_def_ast->u.struct_def.type_params) {
-                                                    for (int gi = 0; gi < gp_count; gi++) {
-                                                        gp_names[gi] = struct_def_ast->u.struct_def.type_params[gi];
-                                                        gp_types[gi] = type_copy(receiver_type->generic_args[gi]);
+                                            // ⚠ **影子**（2026-12-02 压测）：方法自己声明了同名类型形参时
+                                            //   方法级优先 ⇒ 接收者这层跳过该名字（否则 struct 的 T 先被代掉）
+                                            //   ⚠ 只认**方法自己声明**的（struct 注入的那份不算）。
+                                            char** mtp_names = NULL;
+                                            int mtp_count = 0;
+                                            sem_method_own_type_params(method_ast, &mtp_names, &mtp_count);
+                                            int gp_cap = receiver_type->generic_count + mtp_count;
+                                            gp_names = (char**)malloc(sizeof(char*) * (gp_cap > 0 ? gp_cap : 1));
+                                            gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * (gp_cap > 0 ? gp_cap : 1));
+                                            if (receiver_type->generic_count > 0 && receiver_type->generic_args &&
+                                                struct_def_ast->u.struct_def.type_params) {
+                                                for (int gi = 0; gi < receiver_type->generic_count; gi++) {
+                                                    const char* spn = struct_def_ast->u.struct_def.type_params[gi];
+                                                    if (sem_name_in_list(spn, mtp_names, mtp_count)) continue;
+                                                    gp_names[gp_count] = (char*)spn;
+                                                    gp_types[gp_count] = type_copy(receiver_type->generic_args[gi]);
+                                                    gp_count++;
+                                                }
+                                            }
+                                            // 方法自己的类型形参（显式实参；未写则 any ⇒ 该位跳过）
+                                            if (mtp_count > 0) {
+                                                for (int gi = 0; gi < mtp_count; gi++) {
+                                                    gp_names[gp_count] = mtp_names[gi];
+                                                    if (ast->u.call.generic_type_args && gi < ast->u.call.generic_type_count) {
+                                                        gp_types[gp_count] = type_copy(ast->u.call.generic_type_args[gi]);
+                                                    } else {
+                                                        gp_types[gp_count] = type_new(TYPE_ANY);
                                                     }
+                                                    gp_count++;
                                                 }
                                             }
 

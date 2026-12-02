@@ -290,6 +290,14 @@ struct Ast {
             char** type_param_constraints; // 类型参数约束 face 名（如 ["Comparable", NULL]）
             char** type_param_defaults;    // 类型参数默认值（如 ["int", NULL]），NULL=无默认
             int type_param_count;      // 类型参数数量
+            // ★ 2026-12-02（压测）：`type_params` 是否**从 struct 注入**（不是方法自己声明的）。
+            //   为什么必须有：`Box[T] { func get(): T }` 在语义阶段会把 struct 的 [T] 拷进方法
+            //   AST（见 semantic_visit_func.c 的 visit_func_impl），于是"方法自己的类型形参"
+            //   与"struct 注入的"在 AST 上**完全同形**，无法区分 ⇒
+            //     ① 泛型返回类型没法按接收者实参替换（T 被误判成方法自己的影子形参）；
+            //     ② `b.get[int]()` 会被误当成合法（get 其实不是泛型方法）。
+            //   置 1 = 这份 type_params 是注入的；方法自己声明的保持 0。
+            int type_params_from_struct;
         } func;
         Ast* ret;
         struct {

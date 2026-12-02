@@ -21,7 +21,17 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast);
 //   声明/返回/实参检查看到 TYPE_POISON 就跳过，避免级联诊断 ✓
 void semantic_poison_expr(Ast* ast);
 TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* method_name,
-                                   TypeInfo** call_type_args, int call_type_arg_count);
+                                   TypeInfo** call_type_args, int call_type_arg_count,
+                                   AstList* call_args);
+
+// 名字是否在「类型形参名列表」里 —— **影子判定**（方法级类型形参遮蔽 struct 级同名形参）的
+//   唯一实现（2026-12-02）。泛型代入必须跳过被遮蔽的名字，否则接收者的实参先被代掉、
+//   方法自己的显式实参无处可代 ⇒ 形参按 struct 的类型检查（把错的类型收下）。
+int sem_name_in_list(const char* name, char** names, int count);
+
+// 取**方法自己声明**的类型形参（排除语义阶段从 struct 注入的那份；见 leno_ast.h 的
+//   type_params_from_struct）。返回 1 = 有自己的类型形参；0 = 没有（含注入的情况）。
+int sem_method_own_type_params(Ast* func_def, char*** out_names, int* out_count);
 TypeInfo* infer_field_type(Semantic* s, TypeInfo* obj_type, const char* field_name, int* out_field_index);
 
 // cstruct **数组字段**查询（**唯一实现**，2026-11-11）：
