@@ -337,6 +337,51 @@ void semantic_register_struct_from_module(Semantic* s, const ModuleStructSymbol*
 //   运行期由 `OP_STRUCT_EXTEND` 真正把方法挂到 class 上（按名字查表，不需要索引）。
 // ⚠ 只登记**方法存在性 + 签名**；方法体在扩展模块里编译，本模块不碰。
 // ============================================================================
+// 把一棵类型树里「与目标 struct 的类型形参同名」的 `TYPE_STRUCT` 占位改成
+// `TYPE_GENERIC_PARAM`（递归：Array / Dict / Ptr / Thread / Channel / Future / func / 泛型实参）。
+//   为什么需要（2026-12-02，M15 的 extend 收尾）：扩展模块里的 `T` 在**它的** AST/符号表里
+//   只是 `TYPE_STRUCT("T")`（那个模块不知道目标类型带参数）⇒ 直接拿去比较会误判
+//   「期望 struct T, 实际 int」；改成 GENERIC_PARAM 后，检查点
+//   `semantic_type_has_placeholder_param()` 会**跳过该位**（宁漏不误报），
+//   而同一签名里不含 T 的位（如 `Array[SongRow]`）仍然按完整类型检查 ✓
+static void extend_mark_target_generic(TypeInfo* t, char** tparams, int tpc, int depth) {
+    if (!t || tpc <= 0 || !tparams || depth > 8) return;
+    if (t->kind == TYPE_STRUCT && t->struct_name) {
+        for (int i = 0; i < tpc; i++) {
+            if (tparams[i] && strcmp(t->struct_name, tparams[i]) == 0) {
+                t->kind = TYPE_GENERIC_PARAM;
+                if (!t->type_param_name) t->type_param_name = strdup(t->struct_name);
+                return;
+            }
+        }
+    }
+    switch (t->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+        case TYPE_THREAD:
+        case TYPE_CHANNEL:
+        case TYPE_FUTURE:
+            extend_mark_target_generic(t->element_type, tparams, tpc, depth + 1);
+            break;
+        case TYPE_DICT:
+            extend_mark_target_generic(t->key_type, tparams, tpc, depth + 1);
+            extend_mark_target_generic(t->value_type, tparams, tpc, depth + 1);
+            break;
+        case TYPE_FUNCTION:
+        case TYPE_MULTI_RET:
+            extend_mark_target_generic(t->return_type, tparams, tpc, depth + 1);
+            for (int i = 0; i < t->param_count; i++) {
+                extend_mark_target_generic(t->param_types[i], tparams, tpc, depth + 1);
+            }
+            break;
+        default:
+            break;
+    }
+    for (int i = 0; i < t->generic_count; i++) {
+        extend_mark_target_generic(t->generic_args[i], tparams, tpc, depth + 1);
+    }
+}
+
 void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable* table,
                                           int line, int column) {
     if (!s || !table || table->extend_count <= 0) return;
@@ -429,12 +474,14 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
                     } else {
                         // ★ 2026-12-02（v52，M15 同款）：有**完整**参数类型就用它 ——
                         //   `Array[SongRow]` 的元素类型只有它带得过来（下面那条只有裸 Kind + 名字）。
-                        //   ⚠ 目标 struct **带类型参数**时不用：那套 `T` 的按名替换在这里没重建
-                        //   （extend 形参里的 `T` 只是 TYPE_STRUCT 占位）⇒ 会误报，退回旧路径 ✓
-                        TypeInfo* full = (target_tpc == 0 && m->param_type_infos)
-                                             ? m->param_type_infos[pi] : NULL;
-                        if (full && !semantic_type_has_placeholder_param(full)) {
-                            ph->u.func.param_types[1 + pi] = type_copy(full);
+                        //   目标 struct **带类型参数**时，先把树里与类型形参同名的 `T` 占位
+                        //   改成 TYPE_GENERIC_PARAM（见 extend_mark_target_generic）——
+                        //   含 T 的位由检查点跳过，其余位（`Array[SongRow]`）照常检查 ✓
+                        TypeInfo* full = m->param_type_infos ? m->param_type_infos[pi] : NULL;
+                        if (full) {
+                            TypeInfo* cp = type_copy(full);
+                            if (cp) extend_mark_target_generic(cp, target_tparams, target_tpc, 0);
+                            ph->u.func.param_types[1 + pi] = cp;
                         } else {
                             ph->u.func.param_types[1 + pi] = type_new(pt);
                             if (ph->u.func.param_types[1 + pi] && psn) {

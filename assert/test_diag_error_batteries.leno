@@ -270,5 +270,36 @@ main() {
     ce.expect_error(m15e_main, "数组元素类型不匹配要在跨模块 **extend 方法**调用边界报错（M15 同款）",
         "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
 
-    print("test_diag_error_batteries passed（33 例）")
+    // ---- 泛型目标 struct 的 extend（2026-12-02，M15 收尾）----
+    //   目标带类型参数（`struct Holder[T]`）时，扩展方法形参里的 `T` 在扩展模块里只是
+    //   `TYPE_STRUCT("T")` 占位 —— 修前整类退回旧路径（连 `Array[SongRow]` 都不查）。
+    //   现在先把与目标类型形参同名的 `T` 翻成 TYPE_GENERIC_PARAM（该位跳过检查），
+    //   其余位照常按完整类型判 ✓
+    files.write(dirs.join(m15dir, "m15_gext_base.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Holder[T] {\n    int v = 0\n    func get(): int { return v }\n}\n")
+    files.write(dirs.join(m15dir, "m15_gext_ext.leno"),
+        "import \"m15_gext_base.leno\" as b\nuse b.SongRow\nuse b.Holder\n\n"
+        + "extend b.Holder {\n"
+        + "    func take(Array[SongRow] jobs): int { return jobs.len() }\n"
+        + "    func wrap(T x): int { return 1 }\n}\n")
+    var m15g_main = dirs.join(m15dir, "m15_gext_main.leno")
+    files.write(m15g_main,
+        "import \"m15_gext_base.leno\" as b\nimport \"m15_gext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    b.Holder[int] h = new b.Holder[int]()\n"
+        + "    print(_str(h.take([row])))\n}\n")
+    ce.expect_error(m15g_main, "泛型目标 struct 的 extend：不含 T 的位仍要检查元素类型（M15 收尾）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+    // 反向对照：`wrap(T x)` 的 T 位必须跳过（不得误报「期望 struct T, 实际 int」）
+    var m15g_ok = dirs.join(m15dir, "m15_gext_ok.leno")
+    files.write(m15g_ok,
+        "import \"m15_gext_base.leno\" as b\nimport \"m15_gext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    b.Holder[int] h = new b.Holder[int]()\n"
+        + "    print(\"W=\" + _str(h.wrap(5)))\n}\n")
+    ce.expect_ok(m15g_ok, "泛型目标 struct 的 extend：T 形参不得误报", "W=1")
+
+    print("test_diag_error_batteries passed（34 例）")
 }
