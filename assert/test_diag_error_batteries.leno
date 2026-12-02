@@ -528,6 +528,21 @@ main() {
         + "    print(_str(s))\n}\n")
     ce.expect_error(m15gmeth_bad, "跨模块泛型方法：显式类型实参要代入形参再判（u.idf[SongRow](\"hello\")）",
         "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 7)
+    // 同款的 **extend 泛型方法**：扩展方法登记在 ModuleExtendSymbol 的 extends 里（不在 ss->methods）
+    //   ⇒ mp_names 查找也要覆盖 extends（v55 顺带补）。
+    files.write(dirs.join(m15dir, "m15_gext2_base.leno"),
+        "export struct SongRow { int id = 0 }\nexport struct Player { int n = 0 }\n")
+    files.write(dirs.join(m15dir, "m15_gext2_ext.leno"),
+        "import \"m15_gext2_base.leno\" as b\nuse b.SongRow\nuse b.Player\n\n"
+        + "extend b.Player {\n    func idf[U](U x): U { return x }\n}\n")
+    var m15gext2_bad = dirs.join(m15dir, "m15_gext2_bad.leno")
+    files.write(m15gext2_bad,
+        "import \"m15_gext2_base.leno\" as b\nimport \"m15_gext2_ext.leno\" as e\n"
+        + "use b.SongRow\nuse b.Player\n\n"
+        + "main() {\n    Player p = new Player()\n    SongRow s = p.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s.id))\n}\n")
+    ce.expect_error(m15gext2_bad, "跨模块 extend 泛型方法：显式类型实参要代入再判",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
 
-    print("test_diag_error_batteries passed（53 例）")
+    print("test_diag_error_batteries passed（54 例）")
 }

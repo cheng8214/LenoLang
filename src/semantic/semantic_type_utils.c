@@ -866,18 +866,37 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
         for (int mi = 0; mi < s->imported_module_count; mi++) {
             ImportedModuleInfo* mod = &s->imported_modules[mi];
             if (!mod->sym_table) continue;
+            // ① struct 自己声明的方法（名字存成 "Struct::method"）
             ModuleStructSymbol* ss = module_symbol_table_find_struct(mod->sym_table, struct_name);
-            if (!ss || !ss->methods) continue;
-            for (int k = 0; k < ss->method_count; k++) {
-                const char* fullname = ss->methods[k].name;
-                const char* sep = fullname ? strstr(fullname, "::") : NULL;
-                const char* bare = sep ? sep + 2 : fullname;
-                if (!bare || strcmp(bare, method_name) != 0) continue;
-                if (ss->methods[k].type_param_count > 0 && ss->methods[k].type_param_names) {
-                    mp_names = ss->methods[k].type_param_names;
-                    mp_count = ss->methods[k].type_param_count;
+            if (ss && ss->methods) {
+                for (int k = 0; k < ss->method_count; k++) {
+                    const char* fullname = ss->methods[k].name;
+                    const char* sep = fullname ? strstr(fullname, "::") : NULL;
+                    const char* bare = sep ? sep + 2 : fullname;
+                    if (!bare || strcmp(bare, method_name) != 0) continue;
+                    if (ss->methods[k].type_param_count > 0 && ss->methods[k].type_param_names) {
+                        mp_names = ss->methods[k].type_param_names;
+                        mp_count = ss->methods[k].type_param_count;
+                    }
+                    break;
                 }
-                break;
+            }
+            // ② 跨模块 **extend** 登记（扩展方法不在 ss->methods 里，名字存裸名）
+            if (!mp_names) {
+                ModuleSymbolTable* st = mod->sym_table;
+                for (int ei = 0; ei < st->extend_count && !mp_names; ei++) {
+                    ModuleExtendSymbol* ex = &st->extends[ei];
+                    if (!ex->type_name || strcmp(ex->type_name, struct_name) != 0) continue;
+                    for (int k = 0; k < ex->method_count; k++) {
+                        const char* nm = ex->methods[k].name;
+                        if (!nm || strcmp(nm, method_name) != 0) continue;
+                        if (ex->methods[k].type_param_count > 0 && ex->methods[k].type_param_names) {
+                            mp_names = ex->methods[k].type_param_names;
+                            mp_count = ex->methods[k].type_param_count;
+                        }
+                        break;
+                    }
+                }
             }
             if (mp_names) break;
         }
