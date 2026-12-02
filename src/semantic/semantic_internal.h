@@ -134,6 +134,11 @@ void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, i
 //   `as Box[string]` 恒成功。返回 1 仅当静态可判定"同 base 名、具体实参不同"（宁漏不误报）。
 int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b);
 
+// 目标类型是否"天然接受 null"（可空 / any / 泛型 / 句柄类 ⇒ 1；非空值类型 ⇒ 0）。
+//   可空流诊断的共用判据（原 static 于 semantic_visit_ast.c，2026-12-03 压测暴露给
+//   semantic_type.c 的 as 收窄诊断复用，避免复制句柄清单导致两处口径漂移）。
+int type_null_literal_ok(TypeInfo* t);
+
 // 跨模块 struct 方法的实参检查（**唯一实现**）：方法调用的实参检查在本仓有两份拷贝，
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
 // 本函数改用 semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）

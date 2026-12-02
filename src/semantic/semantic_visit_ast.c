@@ -2028,7 +2028,7 @@ static int sem_expr_maybe_null(Semantic* s, Ast* e, int depth) {
 //        · 值类型（int/float/bool/bigint）/ string / Array / Dict / struct / face / enum ⇒ 报
 //   ③ 本版只报**警告**（L1）；升错误是 L3 的事，期间用户照文案改成 `T?` 即可 ✓
 // ============================================================================
-static int type_null_literal_ok(TypeInfo* t) {
+int type_null_literal_ok(TypeInfo* t) {
     if (!t) return 1;                       // 没标注 ⇒ 不判
     if (t->kind < 0 || t->kind >= TYPE_KIND_COUNT) return 1;   // 认不出的类型 ⇒ 放行（宁漏勿误报）
     if (t->nullable) return 1;              // T?

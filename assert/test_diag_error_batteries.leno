@@ -948,5 +948,13 @@ main() {
     ce.expect_warning(m15coalcb, "?? 两侧都可空：结果仍可能为 null 要警告",
         "`??` 两侧都可能为空", 4)
 
-    print("test_diag_error_batteries passed（100 例）")
+    // ---- `as` 收窄自可空值：源为 null 时给 null，但结果按非空用（2026-12-03 压测）----
+    //   `int? a = null; int y = a as int` 得到 y=null、type(y)="null"（静默空值流入非空）。
+    var m15asn = dirs.join(m15dir, "m15_as_nullable.leno")
+    files.write(m15asn,
+        "main() {\n    int? a = null\n    int y = a as int\n    print(_str(y))\n}\n")
+    ce.expect_warning(m15asn, "as 收窄自可空值：结果按非空用要警告",
+        "`as` 的源是可空值", 3)
+
+    print("test_diag_error_batteries passed（101 例）")
 }

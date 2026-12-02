@@ -4481,6 +4481,26 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
             // 类型推断返回目标类型（与 is 不同，as 的结果类型是目标类型）
             if (ast->u.type_check.type) {
                 result = type_copy(ast->u.type_check.type);
+                // ★ 2026-12-03（压测）：**源是可空值**、目标是非空值类型 ⇒ `as` 在源为 null 时
+                //   返回 null，但结果按非空用 ⇒ 静默空值流入（实测 `int? a=null; int y=a as int`
+                //   得到 y=null、type(y)="null"）。这里给**定向警告**而不改结果类型 ——
+                //   `as` 的"可失败也按目标类型用"是既有设计，改类型会级联误伤大量代码。
+                //   目标天然接受 null（可空/any/泛型/句柄）时本就不成问题 ⇒ type_null_literal_ok 放行。
+                if (ast->u.type_check.expr && !type_null_literal_ok(ast->u.type_check.type)) {
+                    TypeInfo* src_asn = infer_expr_type(s, ast->u.type_check.expr);
+                    if (src_asn && src_asn->nullable &&
+                        src_asn->kind != TYPE_ANY && src_asn->kind != TYPE_UNKNOWN &&
+                        src_asn->kind != TYPE_INFER && src_asn->kind != TYPE_NULL &&
+                        src_asn->kind != TYPE_GENERIC_PARAM) {
+                        char tbuf[128];
+                        snprintf(tbuf, sizeof(tbuf), "%s", type_to_string(result));
+                        warning_add_at_fmt(WARN_NULLABLE_FLOW, ast->line, ast->column,
+                            "`as` 的源是可空值（可能为 null）—— 源为 null 时 as 返回 null，"
+                            "但结果按非空 '%s' 使用 ✗；请用 '%s?' 接、先判空，或确保源非空",
+                            tbuf, tbuf);
+                    }
+                    if (src_asn) type_free(src_asn);
+                }
             } else {
                 result = type_new(TYPE_ANY);
             }
