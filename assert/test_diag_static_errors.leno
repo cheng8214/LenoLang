@@ -2001,6 +2001,63 @@ main() {
 ")
     ce.expect_ok(aiOk, "数组下标赋值照常", "2")
 
+    // ---- ②c 大小比较：操作数「两边」都必须是可比类型 ----
+    //   旧判据是"只要有一边是数值/字符串就放行"⇒ 下面这些全部**编译通过、运行期才炸**
+    //   （「LT 操作数类型不对」），而且错误现场离真正写错的地方很远。
+    var cmpBool = dirs.join(work, "cmp_bool_int.leno")
+    files.write(cmpBool, @"main() {
+    var b = true
+    if b < 1 { print(""x"") }
+}
+")
+    ce.expect_error(cmpBool, "bool < int => 编译期报错",
+        "不兼容的类型不能进行大小比较", 3)
+
+    var cmpArr = dirs.join(work, "cmp_array_int.leno")
+    files.write(cmpArr, @"main() {
+    var a = [1]
+    if a < 2 { print(""x"") }
+}
+")
+    ce.expect_error(cmpArr, "数组 < int => 编译期报错",
+        "不兼容的类型不能进行大小比较", 3)
+
+    var cmpStruct = dirs.join(work, "cmp_struct_int.leno")
+    files.write(cmpStruct, @"struct S { int a = 0 }
+main() {
+    var s = new S()
+    if s < 2 { print(""x"") }
+}
+")
+    ce.expect_error(cmpStruct, "struct < int => 编译期报错",
+        "不兼容的类型不能进行大小比较", 4)
+
+    // 正向对照：数值↔数值 / string↔string / enum↔enum / enum↔数值 / 多返回值 > 数值
+    // 都必须照常放行（多返回值按既有口径取第一个）
+    var cmpOk = dirs.join(work, "cmp_ok.leno")
+    files.write(cmpOk, @"enum E { A = 0; B = 1 }
+func three(): [int, string, float] { return 42, ""h"", 3.14 }
+main() {
+    print(_str(1 < 2.5))
+    print(_str(""a"" < ""b""))
+    print(_str(E.A < E.B))
+    print(_str(E.A < 5))
+    print(_str(three() > 0))
+}
+")
+    ce.expect_ok(cmpOk, "可比类型的大小比较不得误报", "true")
+
+    // ---- ②d enum 成员值求值失败后的**错误恢复** ----
+    //   以前直接 break 停在 ';' ⇒ 后排成员被当成残渣，再刷「期望 '}'」等无关错误。
+    //   现在跳到 ';' / '}' 继续，只保留一条真因。
+    var enumBad = dirs.join(work, "enum_bad_value_recover.leno")
+    files.write(enumBad, @"enum E { A = ""x""; B = 2 }
+main() { print(_str(E.B)) }
+")
+    var enumBadOut = ce.expect_error(enumBad, "enum 非整数常量只报一条",
+        "enum 成员显式值必须是编译期整数常量表达式", 1)
+    ce.expect_no_warning(enumBadOut, "enum 非整数常量不再级联", "期望 '}' 结束 enum 定义")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 

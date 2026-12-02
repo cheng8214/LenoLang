@@ -4234,7 +4234,29 @@ Ast* parse_enum_stmt(Parser* p) {
                 error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column, "enum 成员显式值必须是编译期整数常量表达式");
                 free(member_name);
                 ast_free(expr);
-                break;
+                // ★ 2026-12-02（parser 造错）：错误恢复 —— 跳到本成员的 ';' / '}' / EOF。
+                //   此前直接 break ⇒ `enum E { A = "x"; B = 2 }` 停在 ';'，后面的成员全被
+                //   外层当成"期望 '}'"的残渣，再刷两三条无关错误，盖住真因。
+                while (p->lex.current.type != TOK_SEMI &&
+                       p->lex.current.type != TOK_RBRACE &&
+                       p->lex.current.type != TOK_EOF) {
+                    lexer_next(&p->lex);
+                }
+                if (p->lex.current.type == TOK_SEMI) lexer_next(&p->lex);
+                // 该成员没有落地（成员数组不会接管这些）⇒ 就地释放，避免错误路径泄漏
+                if (pnames) {
+                    for (int pi = 0; pi < pcount; pi++) free(pnames[pi]);
+                    free(pnames);
+                }
+                if (ptypes) {
+                    for (int pi = 0; pi < pcount; pi++) type_free(ptypes[pi]);
+                    free(ptypes);
+                }
+                // 清除 enum 成员引用上下文
+                g_enum_member_names = NULL;
+                g_enum_member_values = NULL;
+                g_enum_member_count = 0;
+                continue;
             }
             member_value = val;
             ast_free(expr);

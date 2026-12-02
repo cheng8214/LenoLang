@@ -1228,6 +1228,25 @@ void semantic_check_format_literal(Semantic* s, AstList* args, int line, int col
     }
 }
 
+// ★ 2026-12-02（parser 造错）：大小比较（< > <= >=）的操作数**两边**都要"可比"。
+//   旧判据是"只要有一边是数值或字符串就放行"⇒ `true < 1`、`[1] < 2`、`new S() < 2`、
+//   `f < 2`（函数值）、`ch < 2`（Channel）全部编译通过，运行期才报「LT 操作数类型不对」。
+//   这里统一列出可比较大小的数值类 kind（含 enum 与 C 布局数值：enum 运行期就是 int）。
+static int order_comparable_kind(TypeKind k) {
+    switch (k) {
+        case TYPE_INT: case TYPE_FLOAT: case TYPE_BIGINT:
+        case TYPE_ENUM:
+        case TYPE_I8: case TYPE_U8: case TYPE_I16: case TYPE_U16:
+        case TYPE_I32: case TYPE_U32: case TYPE_I64: case TYPE_U64:
+        case TYPE_F32: case TYPE_F64:
+        case TYPE_C_INT: case TYPE_C_UINT: case TYPE_C_LONG: case TYPE_C_ULONG:
+        case TYPE_C_LONGLONG: case TYPE_C_ULONGLONG: case TYPE_C_SIZE: case TYPE_C_SSIZE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
     if (!ast) return type_new(TYPE_ANY);
     
@@ -2015,27 +2034,37 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                 case TOK_GT:
                 case TOK_LE:
                 case TOK_GE:
-                    // 大小比较：检查类型兼容性
+                    // 大小比较：**两边都必须可比**（旧判据"只要有一边是数值/字符串就放行"
+                    // 会让 `true < 1` / `[1] < 2` / struct/函数值/Channel < 数字 编过、运行期才炸）
                     if (left && right &&
                         left->kind != TYPE_ANY && right->kind != TYPE_ANY) {
-                        // 允许：int/float 之间比较
-                        int left_is_num = (left->kind == TYPE_INT || left->kind == TYPE_FLOAT || left->kind == TYPE_BIGINT);
-                        int right_is_num = (right->kind == TYPE_INT || right->kind == TYPE_FLOAT || right->kind == TYPE_BIGINT);
-                        // 允许：string 和 string 比较
+                        int left_is_num = order_comparable_kind(left->kind);
+                        int right_is_num = order_comparable_kind(right->kind);
                         int left_is_string = (left->kind == TYPE_STRING);
                         int right_is_string = (right->kind == TYPE_STRING);
-                        // 允许：泛型参数参与比较（运行时确定具体类型）
-                        int left_is_generic = (left->kind == TYPE_GENERIC_PARAM);
-                        int right_is_generic = (right->kind == TYPE_GENERIC_PARAM);
-                        // 检查不兼容的组合
-                        if ((left_is_num && right_is_string) || (left_is_string && right_is_num)) {
+                        // 泛型参数参与比较：具体类型要到实例化后才知道 ⇒ 放行
+                        int any_generic = (left->kind == TYPE_GENERIC_PARAM ||
+                                           right->kind == TYPE_GENERIC_PARAM);
+                        // 多返回值：与 `+` 的既有口径一致（按文档自动取第一个），放行
+                        int any_multi_ret = (left->kind == TYPE_MULTI_RET ||
+                                             right->kind == TYPE_MULTI_RET);
+                        if ((left_is_num && right_is_num) ||
+                            (left_is_string && right_is_string) ||
+                            any_generic || any_multi_ret) {
+                            // 合法：数值↔数值 / string↔string / 含泛型参数 / 多返回值
+                        } else if ((left_is_num && right_is_string) ||
+                                   (left_is_string && right_is_num)) {
                             error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "数值类型不能和 string 类型进行大小比较");
-                        } else if (left_is_string && right_is_string) {
-                            // string 和 string 比较是允许的
-                        } else if (!left_is_num && !right_is_num && !left_is_string && !right_is_string
-                                   && !left_is_generic && !right_is_generic) {
-                            // 其他不兼容类型（排除泛型参数）
-                            error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "不兼容的类型不能进行大小比较");
+                        } else {
+                            char lbuf[128];
+                            char rbuf[128];
+                            snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(left));
+                            snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(right));
+                            error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                "不兼容的类型不能进行大小比较：%s 与 %s —— 只有"
+                                "数值↔数值、string↔string、enum↔数值 才能比较大小"
+                                "（bool 的真假判断请直接用条件，如 `if flag`）",
+                                lbuf, rbuf);
                         }
                     }
                     // any 类型不能参与大小比较（如无类型参数的 Array 元素）：
