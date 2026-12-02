@@ -1,0 +1,140 @@
+// HKDF-SHA256 参考实现（RFC 5869）
+//
+// LenoCrypto 运行时用 crypto_native.dll；本文件保留纯 Leno 版，
+// 也顺便演示"HMAC 之上再套一层 KDF"怎么写。
+//   Extract: PRK = HMAC(salt, IKM)
+//   Expand : T(i) = HMAC(PRK, T(i-1) || info || i)；OKM = T(1) || T(2) || …
+import strings
+
+var K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]
+
+func _ror(int x, int n):int {
+    return _int32(_int32(_uint32(x) >> n) | _int32(_int32(x) << (32 - n)))
+}
+
+func sha256_bytes(Array[int] data):Array[int] {
+    Array[int] msg = []
+    for data to b { msg.add(b & 255) }
+    int bits = msg.len() * 8
+    msg.add(0x80)
+    while msg.len() % 64 != 56 { msg.add(0) }
+    // 长度（64 位大端；这里只填低 32 位，够示例用）
+    for 0:3 to i { msg.add(0) }
+    msg.add((bits >> 24) & 255)
+    msg.add((bits >> 16) & 255)
+    msg.add((bits >> 8) & 255)
+    msg.add(bits & 255)
+
+    int h0 = 0x6a09e667
+    int h1 = 0xbb67ae85
+    int h2 = 0x3c6ef372
+    int h3 = 0xa54ff53a
+    int h4 = 0x510e527f
+    int h5 = 0x9b05688c
+    int h6 = 0x1f83d9ab
+    int h7 = 0x5be0cd19
+
+    int blocks = msg.len() / 64
+    for 0:blocks - 1 to bi {
+        Array[int] w = []
+        for 0:15 to i {
+            int o = bi * 64 + i * 4
+            w.add((msg[o] << 24) | (msg[o+1] << 16) | (msg[o+2] << 8) | msg[o+3])
+        }
+        for 16:63 to i {
+            int s0 = _int32(_ror(w[i-15], 7) ^ _ror(w[i-15], 18) ^ (_uint32(w[i-15]) >> 3))
+            int s1 = _int32(_ror(w[i-2], 17) ^ _ror(w[i-2], 19) ^ (_uint32(w[i-2]) >> 10))
+            w.add(_int32(_int32(w[i-16] + s0) + _int32(w[i-7] + s1)))
+        }
+        int a = h0
+        int b = h1
+        int c = h2
+        int d = h3
+        int e = h4
+        int f = h5
+        int g = h6
+        int hh = h7
+        for 0:63 to i {
+            int S1 = _int32(_ror(e, 6) ^ _ror(e, 11) ^ _ror(e, 25))
+            int ch = _int32((e & f) ^ (_int32(~e) & g))
+            int t1 = _int32(_int32(_int32(hh + S1) + ch) + _int32(K[i] + w[i]))
+            int S0 = _int32(_ror(a, 2) ^ _ror(a, 13) ^ _ror(a, 22))
+            int mj = _int32((a & b) ^ (a & c) ^ (b & c))
+            int t2 = _int32(S0 + mj)
+            hh = g; g = f; f = e
+            e = _int32(d + t1); d = c; c = b; b = a; a = _int32(t1 + t2)
+        }
+        h0 = _int32(h0 + a); h1 = _int32(h1 + b); h2 = _int32(h2 + c); h3 = _int32(h3 + d)
+        h4 = _int32(h4 + e); h5 = _int32(h5 + f); h6 = _int32(h6 + g); h7 = _int32(h7 + hh)
+    }
+
+    Array[int] out = []
+    for [h0, h1, h2, h3, h4, h5, h6, h7] to v {
+        out.add((v >> 24) & 255)
+        out.add((v >> 16) & 255)
+        out.add((v >> 8) & 255)
+        out.add(v & 255)
+    }
+    return out
+}
+
+func hmac_sha256(Array[int] key, Array[int] msg):Array[int] {
+    Array[int] k = []
+    for key to b { k.add(b & 255) }
+    if k.len() > 64 { k = sha256_bytes(k) }
+    while k.len() < 64 { k.add(0) }
+    Array[int] ipad = []
+    Array[int] opad = []
+    for k to b {
+        ipad.add(b ^ 0x36)
+        opad.add(b ^ 0x5c)
+    }
+    for msg to b { ipad.add(b) }
+    Array[int] inner = sha256_bytes(ipad)
+    for inner to b { opad.add(b) }
+    return sha256_bytes(opad)
+}
+
+func hkdf_extract(Array[int] salt, Array[int] ikm):Array[int] {
+    return hmac_sha256(salt, ikm)
+}
+
+func hkdf_expand(Array[int] prk, Array[int] info, int length):Array[int] {
+    Array[int] out = []
+    Array[int] t = []
+    int i = 1
+    while out.len() < length {
+        Array[int] m = []
+        for t to b { m.add(b) }
+        for info to b { m.add(b) }
+        m.add(i)
+        t = hmac_sha256(prk, m)
+        for t to b { out.add(b) }
+        i += 1
+    }
+    return out[0:length-1]
+}
+
+func hkdf(Array[int] salt, Array[int] ikm, Array[int] info, int length):Array[int] {
+    return hkdf_expand(hkdf_extract(salt, ikm), info, length)
+}
+
+main() {
+    print("=== HKDF-SHA256（RFC 5869 用例 1）===")
+    var ikm = strings.to_bytes(strings.from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"))
+    var salt = strings.to_bytes(strings.from_hex("000102030405060708090a0b0c"))
+    var info = strings.to_bytes(strings.from_hex("f0f1f2f3f4f5f6f7f8f9"))
+    var okm = strings.from_bytes(hkdf(salt, ikm, info, 42)).to_hex()
+    print("OKM = " + okm)
+    print("期望 = 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    print("结果 = " + if okm == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865" then "PASS" else "FAIL")
+}

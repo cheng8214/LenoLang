@@ -1,0 +1,120 @@
+// ChaCha20-Poly1305 AEAD 参考实现（RFC 8439 §2.8）
+//
+// 这是 examples 里的"可读版"：LenoCrypto 模块运行时走的是 crypto_native.dll，
+// 本文件保留算法本身，供以后写 Leno 时对照 / 移植。
+//
+// 组成：
+//   · 一次性密钥 = ChaCha20 block(counter = 0) 的前 32 字节
+//   · 密文 = ChaCha20(counter = 1) 异或明文
+//   · 标签 = Poly1305(pad16(aad) || pad16(ct) || le64(|aad|) || le64(|ct|))
+import strings
+import "poly1305.leno" as p1305
+
+func _rotl(int v, int n):int {
+    int k = n & 31
+    if k == 0 { return _int32(v) }
+    return _int32(_int32(_int32(v) << k) | _int32(_uint32(v) >> (32 - k)))
+}
+
+func _qr(Array[int] w, int a, int b, int c, int d) {
+    w[a] = _int32(w[a] + w[b]); w[d] = _int32(w[d] ^ w[a]); w[d] = _rotl(w[d], 16)
+    w[c] = _int32(w[c] + w[d]); w[b] = _int32(w[b] ^ w[c]); w[b] = _rotl(w[b], 12)
+    w[a] = _int32(w[a] + w[b]); w[d] = _int32(w[d] ^ w[a]); w[d] = _rotl(w[d], 8)
+    w[c] = _int32(w[c] + w[d]); w[b] = _int32(w[b] ^ w[c]); w[b] = _rotl(w[b], 7)
+}
+
+func _le32(Array[int] d, int off):int {
+    return _int32(d[off] | (d[off+1] << 8) | (d[off+2] << 16) | (d[off+3] << 24))
+}
+
+func _block(Array[int] key, Array[int] nonce, int counter):Array[int] {
+    Array[int] st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+                     _le32(key, 0), _le32(key, 4), _le32(key, 8), _le32(key, 12),
+                     _le32(key, 16), _le32(key, 20), _le32(key, 24), _le32(key, 28),
+                     counter, _le32(nonce, 0), _le32(nonce, 4), _le32(nonce, 8)]
+    Array[int] w = []
+    for st to v { w.add(v) }
+    for 10 {
+        _qr(w, 0, 4, 8, 12); _qr(w, 1, 5, 9, 13); _qr(w, 2, 6, 10, 14); _qr(w, 3, 7, 11, 15)
+        _qr(w, 0, 5, 10, 15); _qr(w, 1, 6, 11, 12); _qr(w, 2, 7, 8, 13); _qr(w, 3, 4, 9, 14)
+    }
+    Array[int] out = []
+    for 0:15 to i {
+        int x = _int32(w[i] + st[i])
+        out.add(x & 255)
+        out.add((x >> 8) & 255)
+        out.add((x >> 16) & 255)
+        out.add((x >> 24) & 255)
+    }
+    return out
+}
+
+func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data):Array[int] {
+    Array[int] out = []
+    int i = 0
+    while i < data.len() {
+        Array[int] ks = _block(key, nonce, counter)
+        int j = 0
+        while j < 64 and i + j < data.len() {
+            out.add(ks[j] ^ (data[i+j] & 255))
+            j += 1
+        }
+        i += 64
+        counter += 1
+    }
+    return out
+}
+
+func _tag(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct):Array[int] {
+    Array[int] otk = []
+    for _block(key, nonce, 0) to b { otk.add(b) }
+    Array[int] pk = otk[0:31]
+    Array[int] mac = []
+    for aad to b { mac.add(b) }
+    while mac.len() % 16 != 0 { mac.add(0) }
+    for ct to b { mac.add(b) }
+    while mac.len() % 16 != 0 { mac.add(0) }
+    int la = aad.len()
+    int lc = ct.len()
+    for 0:7 to i {
+        mac.add((la >> (8*i)) & 255)
+    }
+    for 0:7 to i {
+        mac.add((lc >> (8*i)) & 255)
+    }
+    return p1305.poly1305(pk, mac)
+}
+
+func seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
+    Array[int] ct = chacha20_xor(key, nonce, 1, pt)
+    Array[int] tag = _tag(key, nonce, aad, ct)
+    Array[int] out = []
+    for ct to b { out.add(b) }
+    for tag to b { out.add(b) }
+    return out
+}
+
+func open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
+    if sealed.len() < 16 { throw "密文太短" }
+    int n = sealed.len() - 16
+    Array[int] ct = sealed[0:n-1]
+    Array[int] tag = sealed[n:sealed.len()-1]
+    Array[int] want = _tag(key, nonce, aad, ct)
+    if not p1305.poly1305_verify(want, tag) { throw "标签校验失败" }
+    return chacha20_xor(key, nonce, 1, ct)
+}
+
+main() {
+    print("=== ChaCha20-Poly1305（RFC 8439 §2.8.2）===")
+    var key = strings.to_bytes(strings.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"))
+    var nonce = strings.to_bytes(strings.from_hex("070000004041424344454647"))
+    var aad = strings.to_bytes(strings.from_hex("50515253c0c1c2c3c4c5c6c7"))
+    var pt = strings.to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    var sealed = seal(key, nonce, aad, pt)
+    var tag_hex = strings.from_bytes(sealed[sealed.len()-16:sealed.len()-1]).to_hex()
+    print("tag = " + tag_hex)
+    print("期望 = 1ae10b594f09e26a7e902ecbd0600691")
+    print("结果 = " + if tag_hex == "1ae10b594f09e26a7e902ecbd0600691" then "PASS" else "FAIL")
+    var back = open(key, nonce, aad, sealed)
+    print("解密 = " + if strings.from_bytes(back) == "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it." then "PASS" else "FAIL")
+}

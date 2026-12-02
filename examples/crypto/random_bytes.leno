@@ -1,0 +1,55 @@
+// 系统安全随机源（CSPRNG）参考实现
+//
+// LenoCrypto 运行时用 crypto_native.dll 里的同一套；这里保留纯 Leno 版，
+// 说明"怎样向操作系统要真随机"：
+//   · Windows：BCryptGenRandom(NULL, buf, n, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+//   · POSIX  ：读 /dev/urandom
+// ⚠ 不要用 rands（PCG32，种子是 time^clock）生成密钥 —— 那不是密码学安全的随机。
+import ffi
+import files
+import strings
+
+clib bcrypt {
+    i32 BCryptGenRandom(Ptr hAlg, Ptr[u8] buf, u32 cbBuffer, u32 dwFlags)
+}
+
+var _lib = null
+
+func _bcrypt(): bcrypt {
+    if _lib == null { _lib = ffi.load("bcrypt.dll") }
+    return _lib
+}
+
+func random_bytes(int n):Array[int] {
+    Array[int] out = []
+    if n <= 0 { return out }
+
+    if _os() == "windows" {
+        Ptr[u8] p = ffi.malloc(n)
+        int rc = _bcrypt().BCryptGenRandom(null, p, n, 2)      // 2 = USE_SYSTEM_PREFERRED_RNG
+        if rc == 0 {
+            for 0:n-1 to i { out.add(ffi.read_byte(p, i)) }
+        }
+        ffi.free(p)
+        if rc != 0 { throw "BCryptGenRandom 失败：" + _str(rc) }
+        return out
+    }
+
+    var f = files.open("/dev/urandom", "rb")
+    if f == null { throw "打不开 /dev/urandom" }
+    var raw = f.read(n)
+    f.close()
+    if raw.byte_len() < n { throw "/dev/urandom 读取不足" }
+    for 0:n-1 to i { out.add(raw.byte(i)) }
+    return out
+}
+
+main() {
+    print("=== 系统 CSPRNG ===")
+    Array[int] a = random_bytes(16)
+    Array[int] b = random_bytes(16)
+    print("第 1 次 = " + strings.from_bytes(a).to_hex())
+    print("第 2 次 = " + strings.from_bytes(b).to_hex())
+    print("长度正确 = " + if a.len() == 16 and b.len() == 16 then "PASS" else "FAIL")
+    print("两次不同 = " + if strings.from_bytes(a).to_hex() != strings.from_bytes(b).to_hex() then "PASS" else "FAIL")
+}
