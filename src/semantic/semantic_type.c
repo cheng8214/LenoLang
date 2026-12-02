@@ -2571,14 +2571,9 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             "（运行期真实值会与之不符）✗。请让两侧类型一致，或显式转换"
                             "（_int / _str / as）", lbuf, rbuf, lbuf);
                     }
-                    // ★ 2026-12-03（压测）：两侧都可空 ⇒ 结果仍可能为 null。
-                    //   结果类型已按可空推断（上面），这里再点出来，避免 `int c = a ?? b` 这种
-                    //   直接把可空结果接进非空变量的写法静默得到 null（该赋值处的可空流警告只看裸变量）。
-                    if (from_left && result && result->nullable) {
-                        warning_add_at_fmt(WARN_NULLABLE_FLOW, ast->line, ast->column,
-                            "`??` 两侧都可能为空 —— 合并结果仍可能是 null（已按可空类型推断）；"
-                            "要非空结果请先判空，或让右侧给一个非空默认值（如 `… ?? 0`）");
-                    }
+                    // ★ 2026-12-03：两侧都可空 ⇒ 结果按可空推断（上面）；`int c = a ?? b`
+                    //   这类"可空结果接进非空变量"的漏 null，由声明/赋值/返回处的
+                    //   warn_nullable_expr_flow 统一覆盖（原 ??-站点临时警告已撤，避免双报）。
                     break;
                 }
                 default:

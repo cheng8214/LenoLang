@@ -169,8 +169,10 @@
                 check_null_literal(ast->u.var_decl.init, ast->u.var_decl.type,
                                   "变量", ast->u.var_decl.name);
                 // ★ 2026-11-18（F2·L2）：`P w = q`（q 是 P?）⇒ 警告（可空静默流入非可空）
-                warn_nullable_flow(s, ast->u.var_decl.init, ast->u.var_decl.type,
-                                   "变量", ast->u.var_decl.name);
+                //   ★ 2026-12-03：改用表达式版 —— 覆盖 `int x = s?.n` / `int c = a ?? b` 这类
+                //     可空**表达式**（原版只认裸变量 ⇒ 这些静默漏 null）
+                warn_nullable_expr_flow(s, ast->u.var_decl.init, ast->u.var_decl.type,
+                                        "变量", ast->u.var_decl.name);
 
                 // 检查 var 是否被用作类型参数（如 Array[var]、Dict[string, var]）
                 // var 只能用于变量声明的顶层类型（var x = ...），不能作为复合类型的类型参数
@@ -720,7 +722,7 @@
                 if (tn1) {
                     Symbol* wsym2 = scope_resolve(s->current, tn1);
                     if (wsym2 && wsym2->type) {
-                        warn_nullable_flow(s, ast->u.assign.value, wsym2->type, "变量", tn1);
+                        warn_nullable_expr_flow(s, ast->u.assign.value, wsym2->type, "变量", tn1);
                     }
                 }
             }

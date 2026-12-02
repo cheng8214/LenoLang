@@ -2239,6 +2239,38 @@ static void warn_nullable_flow(Semantic* s, Ast* value, TypeInfo* target,
         subj, tn, vn, vn, vn, tn);
 }
 
+// ★ 2026-12-03（压测）：**可空表达式**流入非空 变量/赋值/返回值 ⇒ 警告。
+//   原 warn_nullable_flow 只认裸变量（`value->kind != AST_VAR` 直接 return）⇒ 这些写法
+//   静默漏 null（实测）：`int x = s?.n`（s: S?）得到 x=null、静态却 int；
+//   `int c = a ?? b`（两侧 int?）同理。这里对**非裸变量**用推断（缓存）类型判可空，
+//   与 check_nullable_call_args 的实参口径一致（任何"可能是 null 的表达式"都算）。
+//   目标可空 / 句柄类 / 未标注 ⇒ 放行（type_null_literal_ok，宁漏不误报）。
+static void warn_nullable_expr_flow(Semantic* s, Ast* value, TypeInfo* target,
+                                    const char* what, const char* name) {
+    if (!value) return;
+    if (value->kind == AST_VAR) {          // 裸变量：沿用原实现（文案带变量名）
+        warn_nullable_flow(s, value, target, what, name);
+        return;
+    }
+    if (type_null_literal_ok(target)) return;   // 目标可空 / 句柄类 / 未标注 ⇒ 放行
+    TypeInfo* got = value->cached_type ? type_copy(value->cached_type) : infer_expr_type(s, value);
+    if (!got) return;
+    if (got->nullable &&
+        got->kind != TYPE_ANY && got->kind != TYPE_UNKNOWN && got->kind != TYPE_INFER &&
+        got->kind != TYPE_NULL && got->kind != TYPE_POISON && got->kind != TYPE_GENERIC_PARAM) {
+        char tbuf[128], gbuf[128], subj[192];
+        snprintf(tbuf, sizeof(tbuf), "%s", type_to_string(target));
+        snprintf(gbuf, sizeof(gbuf), "%s", type_to_string(got));
+        if (name && name[0]) snprintf(subj, sizeof(subj), "%s '%s'", what, name);
+        else snprintf(subj, sizeof(subj), "%s", what);
+        warning_add_at_fmt(WARN_NULLABLE_FLOW, value->line, value->column,
+            "%s 是非空 '%s'，这里接的是**可能为 null 的表达式**（'%s'）—— 它会静默流进去；"
+            "请先判空、用 `?? 默认值`，或把目标改成可空类型",
+            subj, tbuf, gbuf);
+    }
+    type_free(got);
+}
+
 // ★ 2026-11-22（压测）：**可空表达式流入非可空形参** ⇒ 警告。
 //   此前 `warn_nullable_flow()` 只挂了变量声明 / 赋值 / `return` 三处，**实参位置一处都没有**；
 //   而且它内部 `if (value->kind != AST_VAR) return;` 只认裸变量 ⇒ `need(p?.v)`（安全访问）

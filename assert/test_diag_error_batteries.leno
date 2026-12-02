@@ -940,13 +940,20 @@ main() {
         + "    string? s = null\n    string t = s ?? \"d\"\n"
         + "    print(_str(z) + \":\" + _str(f) + \":\" + t)\n}\n")
     ce.expect_ok(m15coalok, "?? 两侧类型一致（int/float/string）不得误报", "7:0:d")
-    // 两侧都可空：结果仍可能为 null ⇒ 按可空推断并给出警告（此前静默得到 null、静态却是非空）
+    // 两侧都可空：结果按可空推断；接进非空变量时由通用「可空表达式流入非空」警告拦下
     var m15coalcb = dirs.join(m15dir, "m15_coalesce_bothnull.leno")
     files.write(m15coalcb,
         "main() {\n    int? a = null\n    int? b = null\n"
-        + "    var c = a ?? b\n    print(_str(c))\n}\n")
-    ce.expect_warning(m15coalcb, "?? 两侧都可空：结果仍可能为 null 要警告",
-        "`??` 两侧都可能为空", 4)
+        + "    int c = a ?? b\n    print(_str(c))\n}\n")
+    ce.expect_warning(m15coalcb, "?? 两侧都可空：结果接进非空变量要警告",
+        "可能为 null 的表达式", 4)
+    // 安全访问取字段也返回可空 ⇒ 接进非空变量同样要警告（原版只认裸变量 ⇒ 静默漏 null）
+    var m15safefld = dirs.join(m15dir, "m15_safe_field_null.leno")
+    files.write(m15safefld,
+        "struct S { int n = 0 }\nmain() {\n    S? s = null\n"
+        + "    int x = s?.n\n    print(_str(x))\n}\n")
+    ce.expect_warning(m15safefld, "s?.n 返回可空，接进非空变量要警告",
+        "可能为 null 的表达式", 4)
 
     // ---- `as` 收窄自可空值：源为 null 时给 null，但结果按非空用（2026-12-03 压测）----
     //   `int? a = null; int y = a as int` 得到 y=null、type(y)="null"（静默空值流入非空）。
@@ -991,5 +998,5 @@ main() {
         + "    print(_str(b) + \":\" + _str(c))\n}\n")
     ce.expect_ok(m15inok, "类型匹配的 in（数组元素 / 字典键）不得误报", "true:true")
 
-    print("test_diag_error_batteries passed（107 例）")
+    print("test_diag_error_batteries passed（108 例）")
 }
