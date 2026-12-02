@@ -1431,5 +1431,19 @@ main() { print(""m"") }
 ")
     ce.expect_ok(catchOk, "catch e 照常", "c:boom")
 
+    // ---- ㊿i `case { … }`（case 后面没有值）----
+    //   此前报「字典键后面必须跟 ':'」+「case 语句体必须用大括号」，指不到真因。
+    var caseNoValue = dirs.join(work, "case_no_value.leno")
+    files.write(caseNoValue, @"main() {
+    var x = 1
+    switch x {
+        case { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    ce.expect_error(caseNoValue, "case 缺值 => 点名写值或 default",
+        "case 后面必须跟要匹配的值", 4)
+
     print("test_diag_parse_hints passed")
 }

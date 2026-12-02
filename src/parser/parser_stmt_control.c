@@ -1228,6 +1228,16 @@ Ast* parse_switch_stmt(Parser* p) {
                     }
                 }
             } else {
+                // ★ 2026-12-02（parser 造错）：`case { … }`（case 后面**没有值**）。
+                //   此前 `{` 落到表达式解析 ⇒ 报「字典键后面必须跟 ':'」+「case 语句体必须用大括号」。
+                if (p->lex.current.type == TOK_LBRACE) {
+                    error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                        "case 后面必须跟要匹配的值（`case 1 { … }`）或闭区间（`case 1:5`）—— "
+                        "无条件分支请写 `default { … }`");
+                    Ast* skipped_case_body = parse_block_internal(p);
+                    if (skipped_case_body) ast_free(skipped_case_body);
+                    continue;   // 这个 case 没有值 ⇒ 不加入 cases（cases 槽位未计数，不会泄漏）
+                }
                 // 普通值匹配：解析 case 值（支持多个值，用逗号分隔）
                 do {
                     // ★ 2026-12-02（parser 造错）：`case >= 3` / `case < 3` 这类**比较分支**
