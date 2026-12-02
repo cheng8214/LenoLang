@@ -745,18 +745,45 @@
                                     //   只好整类跳过 ⇒ `Array[Array[string]]` 传 `Array[SongRow]`
                                     //   形参编译全绿、运行期才炸「字段访问需要结构体对象」✗
                                     //   （LenoDocsSrc《语言摩擦与陷阱清单》M15，LenoMusic 线上实况）
-                                    //   泛型形参（`Array[T]` 等）在调用点没做类型实参代入 ⇒ 跳过该位，
+                                    //   泛型形参（`Array[T]` 等）：**先把调用点的显式类型实参按名代入**
+                                    //   再判；代入后仍有未解析占位符（只靠推断、没写 `[T]`）才跳过该位，
                                     //   退回下面的保守判据（宁漏不误报）。
+                                    //   ★ 2026-12-02（压测发现）：此前**完全没代入** ⇒ 跨模块
+                                    //   `m.idf[SongRow]("hello")`（形参 `T`，实参 string）静默通过，
+                                    //   而同文件同写法会报 —— 又一处"跨模块漏检"。返回类型那段
+                                    //   （下面 v31）早就代入了，参数这段漏了，口径对齐。
                                     TypeInfo* full = (func_sym->param_type_infos &&
                                                       pi < func_sym->param_count)
                                                          ? func_sym->param_type_infos[pi] : NULL;
-                                    if (full && !semantic_type_has_placeholder_param(full)) {
+                                    TypeInfo* full_sub = NULL;
+                                    if (full && func_sym->type_param_count > 0 &&
+                                        func_sym->type_param_names &&
+                                        ast->u.module_call.generic_type_args) {
+                                        int gp_n = func_sym->type_param_count <
+                                                   ast->u.module_call.generic_type_count
+                                                       ? func_sym->type_param_count
+                                                       : ast->u.module_call.generic_type_count;
+                                        if (gp_n > 0) {
+                                            full_sub = type_copy(full);
+                                            for (int gi = 0; gi < gp_n; gi++) {
+                                                if (!func_sym->type_param_names[gi] ||
+                                                    !ast->u.module_call.generic_type_args[gi]) continue;
+                                                TypeInfo* sub = semantic_substitute_generic_param(
+                                                    full_sub, func_sym->type_param_names[gi],
+                                                    ast->u.module_call.generic_type_args[gi]);
+                                                type_free(full_sub);
+                                                full_sub = sub;
+                                            }
+                                        }
+                                    }
+                                    TypeInfo* eff = full_sub ? full_sub : full;
+                                    if (eff && !semantic_type_has_placeholder_param(eff)) {
                                         TypeInfo* at = infer_expr_type(s, ast->u.module_call.args.items[pi]);
                                         // 用**宽松**判据：跨模块的实参类型来自 AST 推断，
                                         //   闭包返回常退化成 any（`func(...):any` vs `func(...):void`）；
                                         //   原跨模块路径完全不查 ⇒ 放宽不更差（见其注释）
                                         if (at && at->kind != TYPE_ANY &&
-                                            !semantic_type_compatible_loose(full, at)) {
+                                            !semantic_type_compatible_loose(eff, at)) {
                                             char idx_full[16];
                                             char callee_full[192];
                                             snprintf(idx_full, sizeof(idx_full), "%d", pi + 1);
@@ -765,11 +792,13 @@
                                                      ast->u.module_call.method_name);
                                             error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column, "%s",
                                                 format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
-                                                    full, at, callee_full, idx_full, NULL));
+                                                    eff, at, callee_full, idx_full, NULL));
                                         }
                                         if (at) type_free(at);
+                                        if (full_sub) type_free(full_sub);
                                         continue;
                                     }
+                                    if (full_sub) type_free(full_sub);
                                     TypeKind ek = func_sym->param_types ? func_sym->param_types[pi] : TYPE_ANY;
                                     int is_basic = (ek == TYPE_INT || ek == TYPE_FLOAT ||
                                                     ek == TYPE_STRING || ek == TYPE_BOOL);
@@ -1470,6 +1499,18 @@
                         for (int i = 0; i < ast->u.module_call.args.count; i++) {
                             ast_list_add(&new_args, ast->u.module_call.args.items[i]);
                         }
+                        // ★ 2026-12-02（压测发现，段错误）：union 从 module_call 改成 call 时，
+                        //   **两个成员的字段偏移是重叠的**，只把泛型指针"再赋一遍"到 call 槽位还不够：
+                        //     module_call: generic_type_args@56 / generic_type_count@64 / generic_type_names@72
+                        //     call:        arg_eval@56        / arg_eval_slots@64      / arg_eval_count@72
+                        //   旧槽位会残留同一批指针 ⇒ ast_free 把泛型实参数组当 arg_eval 先 free 一次、
+                        //   再按 call.generic_type_args free 一次 ⇒ 二次 free。
+                        //   实测 `u.idf[SongRow](...)`（跨模块泛型方法显式实参）编译期 SIGSEGV 0xC0000005。
+                        //   做法：先把要保留的东西取到局部，free 完旧名，再 **memset 整个 union** 归零，
+                        //   最后按 call 的布局落值 —— 旧槽位不再有任何悬空指针。
+                        TypeInfo** old_gt_args = ast->u.module_call.generic_type_args;
+                        int old_gt_count = ast->u.module_call.generic_type_count;
+                        char** old_gt_names = ast->u.module_call.generic_type_names;
                         free(ast->u.module_call.args.items);
                         // 旧 union 的 module/method/lib 名字都已复制到新节点 ⇒ 释放后再改 kind
                         free(ast->u.module_call.module_name);
@@ -1479,11 +1520,18 @@
                         // ref 只是临时载体：内容已 strdup 进 self_var / self_arg ⇒ 必须释放
                         symref_dispose(&ref);
 
+                        // 清空整个 union（消除 module_call 旧槽位与 call 新槽位的别名）
+                        memset(&ast->u, 0, sizeof(ast->u));
+
                         // 转换 AST 类型
                         ast->kind = AST_CALL;
                         ast->u.call.callee = index_ast;
                         ast->u.call.args = new_args;
                         ast->u.call.is_tail_call = 0;
+                        // 泛型实参随转换一起落到 call 的槽位（见上面的说明）
+                        ast->u.call.generic_type_args = old_gt_args;
+                        ast->u.call.generic_type_count = old_gt_count;
+                        ast->u.call.generic_type_names = old_gt_names;
                     }
 
                     // 释放临时对象
@@ -1924,15 +1972,24 @@
                     char* old_method_name = ast->u.module_call.method_name;
                     char* old_lib_name = ast->u.module_call.lib_ref.name;
                     char* old_lib_struct = ast->u.module_call.lib_ref.struct_name;
+                    // 同 1512 处：union 改型前先把泛型实参取出来；改型时清空整个 union，
+                    //   否则 module_call 旧槽位（56/64/72）会与 call 的 arg_eval* 重叠 → 二次 free。
+                    TypeInfo** old_gt_args = ast->u.module_call.generic_type_args;
+                    int old_gt_count = ast->u.module_call.generic_type_count;
+                    char** old_gt_names = ast->u.module_call.generic_type_names;
                     free(old_mod_name);
                     free(old_method_name);
                     free(old_lib_name);
                     free(old_lib_struct);
 
+                    memset(&ast->u, 0, sizeof(ast->u));
                     ast->kind = AST_CALL;
                     ast->u.call.callee = prop_access;
                     // 参数列表已经解析好了，直接使用
                     ast->u.call.args = args;
+                    ast->u.call.generic_type_args = old_gt_args;
+                    ast->u.call.generic_type_count = old_gt_count;
+                    ast->u.call.generic_type_names = old_gt_names;
                 }
             } else {
                 // 模块和变量都未定义

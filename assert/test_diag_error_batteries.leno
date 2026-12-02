@@ -484,5 +484,35 @@ main() {
         + "    print(\"P=\" + _str(b == null))\n}\n")
     ce.expect_ok(m15ptr_ok, "Ptr[T] 同元素类型赋值不得误报", "P=true")
 
-    print("test_diag_error_batteries passed（50 例）")
+    // ---- 跨模块泛型函数的**显式类型实参**要代入形参再判（2026-12-02 压测发现）----
+    //   修前：模块函数参数检查里，形参含未代入的 T（`func idf[T](T x)`）就整位跳过，
+    //   调用点写的 `[SongRow]` **没代入**（返回类型那段 v31 早做了，参数这段漏了）⇒
+    //   `m.idf[SongRow]("hello")` 静默通过，而同文件同写法会报。
+    //   ⚠ 顺带修了一个**编译期 SIGSEGV**：跨模块泛型方法 `u.idf[SongRow](...)` 在
+    //   AST_MODULE_CALL→AST_CALL 的 union 改型时没搬泛型字段 ⇒ ast_free 二次 free。
+    files.write(dirs.join(m15dir, "m15_gfun_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func idf[T](T x): T { return x }\n\n"
+        + "export struct Util {\n    int n = 0\n"
+        + "    func idf[U](U x): U { return x }\n}\n")
+    var m15gf_bad = dirs.join(m15dir, "m15_gfun_bad.leno")
+    files.write(m15gf_bad,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\n\n"
+        + "main() {\n"
+        + "    SongRow s = m.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s))\n}\n")
+    ce.expect_error(m15gf_bad, "跨模块泛型函数：显式类型实参要代入形参再判（idf[SongRow](\"hello\")）",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 5)
+    // 正例：实参一致 + 跨模块泛型方法显式实参（同时是 SIGSEGV 回归守卫）
+    var m15gf_ok = dirs.join(m15dir, "m15_gfun_ok.leno")
+    files.write(m15gf_ok,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    SongRow s = m.idf[SongRow](new SongRow())\n"
+        + "    Util u = new Util()\n"
+        + "    SongRow t = u.idf[SongRow](new SongRow())\n"
+        + "    print(\"G=\" + _str(s.id + t.id))\n}\n")
+    ce.expect_ok(m15gf_ok, "跨模块泛型函数/方法显式实参一致时通过（且不得崩溃）", "G=0")
+
+    print("test_diag_error_batteries passed（52 例）")
 }
