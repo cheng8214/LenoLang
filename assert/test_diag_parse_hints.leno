@@ -1476,5 +1476,30 @@ main() { print(""m"") }
 ")
     ce.expect_ok(funVarOk, "名为 fun / public 的变量（防误报）", "3")
 
+    // ---- ㊿k Java/C# 类型别名：boolean / Integer / Double ----
+    var typeAlias = dirs.join(work, "type_alias_java.leno")
+    files.write(typeAlias, @"main() {
+    boolean b = true
+    print(_str(b))
+}
+")
+    ce.expect_error(typeAlias, "boolean => 提示 bool", "您是否想使用 'bool'", 2)
+
+    var typeAlias2 = dirs.join(work, "type_alias_java2.leno")
+    files.write(typeAlias2, @"main() {
+    Double x = 1.5
+    print(_str(x))
+}
+")
+    ce.expect_error(typeAlias2, "Double => 提示 float", "您是否想使用 'float'", 2)
+
+    var typeAlias3 = dirs.join(work, "type_alias_java3.leno")
+    files.write(typeAlias3, @"main() {
+    Integer n = 1
+    print(_str(n))
+}
+")
+    ce.expect_error(typeAlias3, "Integer => 提示 int", "您是否想使用 'int'", 2)
+
     print("test_diag_parse_hints passed")
 }

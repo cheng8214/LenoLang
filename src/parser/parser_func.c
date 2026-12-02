@@ -323,15 +323,25 @@ static TypeInfo* parse_base_type(Parser* p) {
         int is_null = (strcmp(type_name, "null") == 0 || strcmp(type_name, "Null") == 0 || strcmp(type_name, "NULL") == 0);
         int is_file = (strcmp(type_name, "file") == 0 || strcmp(type_name, "File") == 0 || strcmp(type_name, "FILE") == 0);
         int is_ptr = (strcmp(type_name, "ptr") == 0 || strcmp(type_name, "Ptr") == 0 || strcmp(type_name, "PTR") == 0);
+        // ★ 2026-12-02（parser 造错）：Java / C# / Kotlin 的**类型名别名**。
+        //   `boolean` 与 `bool` 编辑距离 3、`integer` 与 `int` 也差 4 ⇒ 相似名机制给不出建议，
+        //   此前只报「未定义的类型: boolean（请检查是否已通过 use 语句导入…）」—— 指错方向。
+        int is_boolean = (strcmp(type_name, "boolean") == 0 || strcmp(type_name, "Boolean") == 0 ||
+                          strcmp(type_name, "BOOLEAN") == 0);
+        int is_integer = (strcmp(type_name, "integer") == 0 || strcmp(type_name, "Integer") == 0 ||
+                          strcmp(type_name, "INTEGER") == 0);
+        int is_double = (strcmp(type_name, "double") == 0 || strcmp(type_name, "Double") == 0 ||
+                         strcmp(type_name, "DOUBLE") == 0);
         
-        if (is_dict || is_array || is_int || is_float || is_string || is_bool || is_any || is_var || is_null || is_file || is_ptr) {
+        if (is_dict || is_array || is_int || is_float || is_string || is_bool || is_any || is_var || is_null || is_file || is_ptr ||
+            is_boolean || is_integer || is_double) {
             const char* correct_name = type_name;
             if (is_dict) correct_name = "Dict";
             else if (is_array) correct_name = "Array";
-            else if (is_int) correct_name = "int";
-            else if (is_float) correct_name = "float";
+            else if (is_int || is_integer) correct_name = "int";
+            else if (is_float || is_double) correct_name = "float";
             else if (is_string) correct_name = "string";
-            else if (is_bool) correct_name = "bool";
+            else if (is_bool || is_boolean) correct_name = "bool";
             else if (is_any) correct_name = "any";
             else if (is_var) correct_name = "var";
             else if (is_null) correct_name = "null";
