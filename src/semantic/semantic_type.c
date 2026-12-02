@@ -532,7 +532,8 @@ static TypeInfo* infer_dict_get_return(Semantic* s, TypeInfo* receiver_type, con
 // 包含完整的 6 步查找 + 泛型替换 + return_type_info 回退
 // 返回推断出的类型（需调用者 type_free），未找到返回 NULL
 // 注意：不设置 ast->cached_type，不 type_free(obj_type)，均由调用方管理
-TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* method_name) {
+TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* method_name,
+                                   TypeInfo** call_type_args, int call_type_arg_count) {
     if (!obj_type || !method_name) return NULL;
 
     if (obj_type->kind != TYPE_STRUCT && obj_type->kind != TYPE_CSTRUCT && obj_type->kind != TYPE_FACE) {
@@ -636,6 +637,39 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
             }
         }
 
+        // ★ 2026-12-02（v55）：调用点的**显式类型实参**也要代入方法自己的类型形参 ——
+        //   `func idf[U](U x): U` 调 `u.idf[SongRow](new SongRow())` 的静态返回类型应成
+        //   SongRow；修前停在未约束的 `U`（type_is_compatible 对泛型参数放行）⇒
+        //   `string s = ...` 静默通过、运行期把 SongRow 塞进 string。
+        if (call_type_args && call_type_arg_count > 0) {
+            char** mtp_names = NULL;
+            int mtp_count = 0;
+            // 优先：导入模块里的方法符号（跨模块；v55 存了方法自己的类型形参名）
+            if (obj_type->struct_name) {
+                for (int mi = 0; mi < s->imported_module_count && !mtp_names; mi++) {
+                    ImportedModuleInfo* info = &s->imported_modules[mi];
+                    if (!info->sym_table) continue;
+                    ModuleStructMethod* mm = module_symbol_table_find_struct_method(
+                        info->sym_table, obj_type->struct_name, method_name);
+                    if (mm && mm->type_param_count > 0 && mm->type_param_names) {
+                        mtp_names = mm->type_param_names;
+                        mtp_count = mm->type_param_count;
+                    }
+                }
+            }
+            // 回退：本地方法 AST（func_def->u.func.type_params 就是**方法自己的**类型形参）
+            if (!mtp_names && func_def->u.func.type_param_count > 0 && func_def->u.func.type_params) {
+                mtp_names = func_def->u.func.type_params;
+                mtp_count = func_def->u.func.type_param_count;
+            }
+            int n = mtp_count < call_type_arg_count ? mtp_count : call_type_arg_count;
+            for (int gi = 0; gi < n; gi++) {
+                if (!mtp_names[gi] || !call_type_args[gi]) continue;
+                TypeInfo* nr = type_substitute(ret, mtp_names[gi], call_type_args[gi]);
+                type_free(ret);
+                ret = nr;
+            }
+        }
         // 如果返回类型缺少泛型信息，从模块符号表的 return_type_info 补充
         if (obj_type->struct_name &&
             ((ret->kind == TYPE_DICT && !ret->value_type) ||
@@ -711,6 +745,20 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
                         }
                         if (method->return_type == TYPE_STRUCT && method->return_struct_name) {
                             result->struct_name = strdup(method->return_struct_name);
+                        }
+                    }
+                    // ★ v55：调用点显式类型实参 ⇒ 方法自己的类型形参代入返回类型
+                    //   （本地方法已在函数表那支处理；这里兜"只从导入符号表查"的路径）
+                    if (result && call_type_args && call_type_arg_count > 0 &&
+                        method->type_param_count > 0 && method->type_param_names) {
+                        int n = method->type_param_count < call_type_arg_count
+                                    ? method->type_param_count : call_type_arg_count;
+                        for (int gi = 0; gi < n; gi++) {
+                            if (!method->type_param_names[gi] || !call_type_args[gi]) continue;
+                            TypeInfo* nr = type_substitute(result, method->type_param_names[gi],
+                                                           call_type_args[gi]);
+                            type_free(result);
+                            result = nr;
                         }
                     }
                     return result;
@@ -2572,7 +2620,9 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
 
                         // 处理 struct/cstruct/face 类型的方法调用
                         if (obj_type->kind == TYPE_STRUCT || obj_type->kind == TYPE_CSTRUCT || obj_type->kind == TYPE_FACE) {
-                            TypeInfo* ret = infer_method_return_type(s, obj_type, method_name);
+                            TypeInfo* ret = infer_method_return_type(s, obj_type, method_name,
+                                                                    ast->u.call.generic_type_args,
+                                                                    ast->u.call.generic_type_count);
                             if (ret) {
                                 ast->cached_type = type_copy(ret);
                                 type_free(obj_type);
@@ -4067,7 +4117,9 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
             if (ast->u.safe_access.is_call && obj_type &&
                 (obj_type->kind == TYPE_STRUCT || obj_type->kind == TYPE_CSTRUCT || obj_type->kind == TYPE_FACE)) {
                 // 方法调用：复用统一的方法返回类型推断
-                result = infer_method_return_type(s, obj_type, safe_name);
+                result = infer_method_return_type(s, obj_type, safe_name,
+                                                  ast->u.safe_access.generic_type_args,
+                                                  ast->u.safe_access.generic_type_count);
             } else if (obj_type) {
                 // 字段访问：复用统一的字段类型推断
                 result = infer_field_type(s, obj_type, safe_name, NULL);

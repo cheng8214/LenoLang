@@ -544,5 +544,19 @@ main() {
     ce.expect_error(m15gext2_bad, "跨模块 extend 泛型方法：显式类型实参要代入再判",
         "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
 
-    print("test_diag_error_batteries passed（54 例）")
+    // ---- 泛型方法的**返回类型**也要按显式类型实参代入（2026-12-02，同日压测）----
+    //   修前 `func idf[U](U x): U` 的调用结果静态类型停在未约束的 `U`
+    //   （type_is_compatible 对泛型参数放行）⇒ `string s = u.idf[SongRow](new SongRow())`
+    //   静默通过、运行期把 SongRow 塞进 string。**本地与跨模块都中招**。
+    var m15gret = dirs.join(m15dir, "m15_gret_bad.leno")
+    files.write(m15gret,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    Util u = new Util()\n"
+        + "    string s = u.idf[SongRow](new SongRow())\n"
+        + "    print(s)\n}\n")
+    ce.expect_error(m15gret, "泛型方法返回类型：显式类型实参要代入（返回 SongRow 不能赋给 string）",
+        "变量 's' 声明类型与初始化值类型不匹配", 7)
+
+    print("test_diag_error_batteries passed（55 例）")
 }
