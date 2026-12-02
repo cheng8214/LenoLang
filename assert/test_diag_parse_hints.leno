@@ -1405,5 +1405,31 @@ main() { print(""m"") }
         "switch 只接受**一个**表达式", 4)
     ce.expect_no_warning(outSwComma, "switch x, y 不再级联", "case` 只能写在 switch")
 
+    // ---- ㊿h 无括号的类型标注 catch：`catch string e` / `catch Error e` ----
+    //   此前只报「catch 语句体必须用大括号 {} 包裹」，落点在类型名上。
+    var catchTyped = dirs.join(work, "catch_typed_noparen.leno")
+    files.write(catchTyped, @"main() {
+    try { throw ""x"" } catch string e { print(e) }
+}
+")
+    ce.expect_error(catchTyped, "catch string e => 点名只写变量名",
+        "catch 只写**变量名**", 2)
+
+    var catchTyped2 = dirs.join(work, "catch_typed_noparen2.leno")
+    files.write(catchTyped2, @"main() {
+    try { throw ""x"" } catch Error e { print(e) }
+}
+")
+    ce.expect_error(catchTyped2, "catch Error e => 同一条提示",
+        "catch 只写**变量名**", 2)
+
+    // 正向对照：catch e / catch (e) 照常
+    var catchOk = dirs.join(work, "catch_plain_ok.leno")
+    files.write(catchOk, @"main() {
+    try { throw ""boom"" } catch e { print(""c:"" + e.msg) }
+}
+")
+    ce.expect_ok(catchOk, "catch e 照常", "c:boom")
+
     print("test_diag_parse_hints passed")
 }

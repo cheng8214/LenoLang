@@ -236,6 +236,35 @@ Ast* parse_try_stmt(Parser* p) {
                 lexer_next(&p->lex); // )
             }
         }
+
+        // ★ 2026-12-02（parser 造错）：**无括号的类型标注** `catch string e` / `catch Error e`。
+        //   此前只报「catch 语句体必须用大括号 {} 包裹」，落点在类型名上，看不出真因。
+        if (!has_paren) {
+            int anno_line = p->lex.current.line;
+            int anno_col = p->lex.current.column;
+            int type_anno = 0;
+            if (catch_var && p->lex.current.type == TOK_IDENT) {
+                // `catch Error e`：先吃到的 "Error" 其实是类型名，后一个才是变量名
+                type_anno = 1;
+                free(catch_var);
+                catch_var = copy_string(p->lex.current.text, p->lex.current.len);
+                lexer_next(&p->lex);
+            } else if (!catch_var && is_type_keyword(p->lex.current.type)) {
+                // `catch string e` / `catch int e`
+                type_anno = 1;
+                lexer_next(&p->lex);   // 跳过类型关键字
+                if (p->lex.current.type == TOK_IDENT) {
+                    catch_var = copy_string(p->lex.current.text, p->lex.current.len);
+                    lexer_next(&p->lex);
+                }
+            }
+            if (type_anno) {
+                error_add_at_fmt(ERR_SYNTAX, anno_line, anno_col,
+                    "catch 只写**变量名**（`catch e` / `catch (e)`）—— 不支持类型标注"
+                    "（如 `catch string e` / `catch Error e`）；"
+                    "异常对象统一带 .msg / .file / .line / .stack 属性");
+            }
+        }
         
         // catch 体必须用大括号包裹
         if (p->lex.current.type != TOK_LBRACE) {
