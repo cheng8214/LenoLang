@@ -301,5 +301,40 @@ main() {
         + "    print(\"W=\" + _str(h.wrap(5)))\n}\n")
     ce.expect_ok(m15g_ok, "泛型目标 struct 的 extend：T 形参不得误报", "W=1")
 
-    print("test_diag_error_batteries passed（34 例）")
+    // ---- 泛型**实参**不匹配（2026-12-02 压测发现；`type_is_compatible` 的 struct 分支）----
+    //   修前 `type_is_compatible(Box[SongRow], Box[Array[string]])` 只比 struct 名 ⇒ 兼容；
+    //   而 `type_equals` **是**比 generic_args 的 ⇒ 同一个问题"严格判等说不等、兼容判据说兼容"。
+    files.write(dirs.join(m15dir, "m15_gen_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Box[T] {\n    func put(T x): int { return 1 }\n}\n\n"
+        + "export func takeBox(Box[SongRow] b): int { return 1 }\n")
+    var m15gen_bad = dirs.join(m15dir, "m15_gen_bad.leno")
+    files.write(m15gen_bad,
+        "import \"m15_gen_mod.leno\" as m\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[Array[string]] b = new Box[Array[string]]()\n"
+        + "    print(_str(m.takeBox(b)))\n}\n")
+    ce.expect_error(m15gen_bad, "泛型实参不匹配要在跨模块实参处报错（Box[Array[string]] → Box[SongRow]）",
+        "第 1 个参数类型不匹配: 期望 Box[struct SongRow], 实际 Box[Array[string]]", 6)
+    // 同文件的赋值也要报（两条判据口径必须一致）
+    var m15gen_assign = dirs.join(m15dir, "m15_gen_assign.leno")
+    files.write(m15gen_assign,
+        "struct SongRow { int id = 0 }\n"
+        + "struct Box[T] {\n    func put(T x): int { return 1 }\n}\n\n"
+        + "main() {\n"
+        + "    Box[Array[string]] b = new Box[Array[string]]()\n"
+        + "    Box[SongRow] c = b\n"
+        + "    print(_str(c))\n}\n")
+    ce.expect_error(m15gen_assign, "泛型实参不匹配的赋值要报（同文件；与 type_equals 口径一致）",
+        "变量 'c' 声明类型与初始化值类型不匹配", 8)
+    // 正向对照：实参一致时必须通过（防止把整类泛型判死）
+    var m15gen_ok = dirs.join(m15dir, "m15_gen_ok.leno")
+    files.write(m15gen_ok,
+        "import \"m15_gen_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    print(\"R=\" + _str(m.takeBox(b)))\n}\n")
+    ce.expect_ok(m15gen_ok, "泛型实参一致时不得误报", "R=1")
+
+    print("test_diag_error_batteries passed（37 例）")
 }

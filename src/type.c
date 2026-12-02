@@ -1372,9 +1372,30 @@ int type_is_compatible(TypeInfo* target, TypeInfo* source) {
     // struct 类型兼容性检查
     if (target->kind == TYPE_STRUCT && source->kind == TYPE_STRUCT) {
         if (target->struct_name && source->struct_name) {
-            return strcmp(target->struct_name, source->struct_name) == 0;
+            if (strcmp(target->struct_name, source->struct_name) != 0) return 0;
+        } else if (target->struct_name != source->struct_name) {
+            return 0;
         }
-        return 0;
+        // ★ 2026-12-02（压测发现）：**泛型实参也要比**。
+        //   此前这里只按 `struct_name` 比 ⇒ 下面这种静默通过：
+        //     struct Box[T] { ... }
+        //     Box[Array[string]] b = ...;  Box[SongRow] c = b   // 不报
+        //   而同一份类型的 `type_equals`（上面那条分支）**是**比 generic_args 的
+        //   ⇒ 同一个问题"严格判等说不等、兼容判据说兼容"，自相矛盾。
+        //   保守口径（宁漏不误报）：
+        //     · **任一侧没带实参**（裸 `Box` = 类型未知）⇒ 放行；
+        //     · 两侧都带 ⇒ 个数必须相同、逐位 `type_is_compatible` 递归
+        //       （未约束的类型形参 `TYPE_GENERIC_PARAM` 在函数开头已双向放行 ✓）
+        if (target->generic_count > 0 && source->generic_count > 0) {
+            if (target->generic_count != source->generic_count) return 0;
+            for (int gi = 0; gi < target->generic_count; gi++) {
+                TypeInfo* tg = target->generic_args ? target->generic_args[gi] : NULL;
+                TypeInfo* sg = source->generic_args ? source->generic_args[gi] : NULL;
+                if (!tg || !sg) continue;
+                if (!type_is_compatible(tg, sg)) return 0;
+            }
+        }
+        return 1;
     }
 
     // cstruct 类型兼容性检查
