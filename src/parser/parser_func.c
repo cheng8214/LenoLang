@@ -695,6 +695,16 @@ static TypeInfo* parse_function_type(Parser* p) {
                 }
                 
                 param_types[param_count++] = param_type;
+
+                // ★ 2026-12-02（parser 造错）：函数**类型**里写了参数名（`func(int a)`）。
+                //   类型注解只能写类型；这种写法多半是"想定义函数但漏了函数名"。
+                //   此前会一路报「期望 ')'」+ 一串级联，看不出真因。
+                if (p->lex.current.type == TOK_IDENT) {
+                    error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                        "函数类型只写参数**类型**（如 `func(int, string): int`），不能写参数名 —— "
+                        "如果你是想定义函数，请在 `func` 后面写函数名（`func 名字(int a): int { … }`）");
+                    lexer_next(&p->lex);   // 吃掉参数名，继续按类型表解析（错误恢复）
+                }
             } while (match(p, TOK_COMMA));
         }
         
@@ -1469,6 +1479,18 @@ Ast* parse_var_decl_internal(Parser* p) {
         }
     }
 
+    // ★ 2026-12-02（parser 造错）：`func (...) { … }` / `func (...): T { … }` —— 漏写函数名。
+    //   这句会被语句层当成**函数类型的变量声明**（`func(int):int f = …`），于是紧接着
+    //   `{` 被当**解构声明的形状** ⇒ 报「字典解构期望键名 / 期望变量名」一串，完全指不到真因。
+    //   这里在类型解析完、看到 `{` 时直接点名：函数定义要写名字，匿名函数要先赋给变量。
+    if (shared_type && shared_type->kind == TYPE_FUNCTION && p->lex.current.type == TOK_LBRACE) {
+        error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+            "看起来是想定义函数，但 `func` 后面漏了函数名 —— 写成 `func 名字(参数): 返回类型 { … }`；"
+            "匿名函数要先赋给变量（如 `var f = func(参数) { … }`），不能直接跟 `{`");
+        type_free(shared_type);
+        return NULL;
+    }
+
     // 检测解构声明语法: var[T1, T2, ...](a, b, ...) = expr 或 var{"k": T, ...}(a, ...) = expr
     if (p->lex.current.type == TOK_LBRACKET || p->lex.current.type == TOK_LBRACE) {
         Ast* destruct = parse_destruct_decl(p, shared_type, is_const, line, decl_column);
@@ -1945,6 +1967,11 @@ Ast* parse_func_stmt(Parser* p) {
         if (p->lex.current.type == TOK_UNION) {
             error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
                 "`union` 现在是**保留字**（C 布局联合体）⇒ 函数名请换一个（如 setUnion）");
+        } else if (p->lex.current.type == TOK_LPAREN) {
+            // ★ 2026-12-02：`async func (...) { … }` 漏了函数名（与普通 func 同一提示）
+            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                "看起来是想定义函数，但 `func` 后面漏了函数名 —— 写成 `func 名字(参数): 返回类型 { … }`；"
+                "匿名函数要先赋给变量（如 `var f = func(参数) { … }`），不能直接跟 `{`");
         } else {
             error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column, "期望函数名");
         }
