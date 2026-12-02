@@ -1363,5 +1363,31 @@ main() {
 ")
     ce.expect_ok(funcTypeDeclOk, "函数类型变量 / 匿名函数（防误报）", "2|3")
 
+    // ---- ㊿f 跨语言「继承」写法：struct B extends A / struct B : A ----
+    //   此前只报「期望 '{' 开始 struct 定义」，落点在 extends / ':' 上，看不出该怎么改。
+    var extStmt = dirs.join(work, "struct_extends.leno")
+    files.write(extStmt, @"struct A { int a = 0 }
+struct B extends A { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extStmt, "struct extends A => 点名没有继承",
+        "struct **没有继承**", 2)
+
+    var extColon = dirs.join(work, "struct_colon_base.leno")
+    files.write(extColon, @"struct A { int a = 0 }
+struct B : A { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extColon, "struct B : A => 点名没有继承",
+        "struct **没有继承**", 2)
+
+    var extImpl = dirs.join(work, "struct_implements.leno")
+    files.write(extImpl, @"face F { func f(): int }
+struct B implements F { int b = 0 }
+main() { print(""m"") }
+")
+    ce.expect_error(extImpl, "struct implements => 点名改用 impl",
+        "implements", 2)
+
     print("test_diag_parse_hints passed")
 }

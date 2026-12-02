@@ -2577,6 +2577,45 @@ Ast* parse_struct_stmt(Parser* p) {
         }
     }
 
+    // ★ 2026-12-02（parser 造错）：跨语言「继承」写法 —— Leno 的 struct 没有继承。
+    //   此前 `struct B extends A { … }` / `struct B : A { … }` 只报
+    //   「期望 '{' 开始 struct 定义」（落点在 `extends` / `:` 上），看不出该怎么改。
+    //   这里点名"没有继承"，并跳过基类列表（标识符 / 逗号 / 点），保持能继续解析 `{`。
+    {
+        int is_inherit = 0;
+        if (p->lex.current.type == TOK_COLON) {
+            is_inherit = 1;
+        } else if (p->lex.current.type == TOK_IDENT && p->lex.current.text) {
+            int len = p->lex.current.len;
+            if ((len == 7 && memcmp(p->lex.current.text, "extends", 7) == 0) ||
+                (len == 8 && memcmp(p->lex.current.text, "inherits", 8) == 0) ||
+                (len == 10 && memcmp(p->lex.current.text, "implements", 10) == 0)) {
+                is_inherit = 1;
+            }
+        }
+        if (is_inherit) {
+            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                "Leno 的 struct **没有继承**，也没有 `implements` 关键字 —— 不支持 "
+                "`struct B extends A` / `struct B : A` / `struct B implements F`："
+                "把公共字段/方法放进被组合的 struct（如 `A a`），"
+                "或抽成 face 再写 `struct B impl F { … }`");
+            lexer_next(&p->lex);   // 吃掉 ':' / extends / inherits / implements
+            // 错误恢复：吃掉基类列表（A / A, B / m.A / Base[int]），直到 '{'
+            int depth = 0;
+            while (p->lex.current.type != TOK_EOF) {
+                if (p->lex.current.type == TOK_LBRACKET) depth++;
+                else if (p->lex.current.type == TOK_RBRACKET && depth > 0) depth--;
+                else if (p->lex.current.type == TOK_LBRACE && depth == 0) break;
+                else if (p->lex.current.type == TOK_SEMI && depth == 0) break;
+                else if (depth == 0 && p->lex.current.type != TOK_IDENT &&
+                         p->lex.current.type != TOK_COMMA && p->lex.current.type != TOK_DOT) {
+                    break;
+                }
+                lexer_next(&p->lex);
+            }
+        }
+    }
+
     // 期望 '{'
     if (!consume(p, TOK_LBRACE, "期望 '{' 开始 struct 定义")) {
         free(struct_name);
