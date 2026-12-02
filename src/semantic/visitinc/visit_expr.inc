@@ -945,6 +945,23 @@
                     }
                     
                     if (receiver_type) {
+                        // ★ 2026-12-02（压测发现）：**链式方法调用**（接收者是表达式，
+                        //   如 `makeUtil().take(x)`）此前实参完全不检查 —— 接收者是裸变量时
+                        //   走的是 AST_MODULE_CALL 那条（已查）；而表达式接收者会落到这里，
+                        //   下面那条 `else if (TYPE_STRUCT)` 实测没被走到 ⇒ 编译全绿、运行期才炸。
+                        //   ⚠ 只对**非裸变量**接收者补：用户手写的 `obj["方法名"](...)` 是**有意的
+                        //     运行期按名分发**（既有口径 v1 不拦），obj 是 AST_VAR ⇒ 跳过，不改其语义。
+                        {
+                            Ast* chobj = index_ast->u.index.obj;
+                            if (receiver_type->kind == TYPE_STRUCT && receiver_type->struct_name &&
+                                chobj && chobj->kind != AST_VAR) {
+                                semantic_check_method_args_from_placeholder(
+                                    s, receiver_type->struct_name, method_name,
+                                    &ast->u.call.args, ast->line, ast->column, receiver_type,
+                                    ast->u.call.generic_type_args,
+                                    ast->u.call.generic_type_count);
+                            }
+                        }
                         // 检查是否是 clib 类型的方法调用
                         int is_clib_call = 0;
                         if (receiver_type->kind == TYPE_CLIB && receiver_type->struct_name) {
@@ -1995,6 +2012,16 @@
                                  LENO_FMT_FACE_NO_METHOD,
                                  obj_type->struct_name, method_name);
                     }
+                }
+                // ★ 2026-12-02（压测发现）：**链式方法调用**（接收者是表达式，如
+                //   `makeUtil().take(x)`）此前**实参完全不检查** —— 这条分支只处理 clib / face
+                //   存在性，script struct 的实参一个都不比 ⇒ 编译全绿、运行期才炸。
+                //   （接收者是变量时走的是 AST_MODULE_CALL 那条，已查；同文件/跨模块都靠这里补。）
+                if (obj_type && obj_type->kind == TYPE_STRUCT && obj_type->struct_name) {
+                    semantic_check_method_args_from_placeholder(
+                        s, obj_type->struct_name, field_access->u.field_access.field_name,
+                        &ast->u.call.args, ast->line, ast->column, obj_type,
+                        ast->u.call.generic_type_args, ast->u.call.generic_type_count);
                 }
                 if (obj_type) type_free(obj_type);
                 break;

@@ -585,5 +585,24 @@ main() {
     ce.expect_error(m15facegen, "face 方法级泛型要定向报错（提示把泛型放到 face 上）",
         "face 方法不支持自己的类型形参", 2)
 
-    print("test_diag_error_batteries passed（58 例）")
+    // ---- 链式方法调用 `makeUtil().take(x)` 的实参也要检查（2026-12-02 压测发现）----
+    //   接收者是表达式（非裸变量）时，普通 `u.take(...)` 走的那条 AST_MODULE_CALL 检查不到，
+    //   另一条 struct 分支实测也没走到 ⇒ 实参一个都不比、编译全绿运行期才炸。
+    var m15chain = dirs.join(m15dir, "m15_chain_bad.leno")
+    files.write(m15chain,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "func makeUtil(): Util { return new Util() }\n"
+        + "main() {\n    print(_str(makeUtil().take(\"hello\")))\n}\n")
+    ce.expect_error(m15chain, "链式方法调用 makeUtil().take(...) 的实参要检查",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
+    var m15chain_ok = dirs.join(m15dir, "m15_chain_ok.leno")
+    files.write(m15chain_ok,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "func makeUtil(): Util { return new Util() }\n"
+        + "main() {\n    print(\"C=\" + _str(makeUtil().take(new SongRow())))\n}\n")
+    ce.expect_ok(m15chain_ok, "链式方法调用实参一致时不得误报", "C=1")
+
+    print("test_diag_error_batteries passed（60 例）")
 }
