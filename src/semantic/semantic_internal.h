@@ -129,6 +129,11 @@ void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const ch
 void semantic_check_thread_start_args(Semantic* s, AstList* call_args, int line, int column);
 void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, int column);
 
+// 泛型 struct 的 `is`/`as` **静默陷阱**判定（唯一实现，2026-12-03 压测）。
+//   运行期 struct 只按名字比对、不区分泛型实参 ⇒ `Box[int] 的值 is Box[string]` 恒真、
+//   `as Box[string]` 恒成功。返回 1 仅当静态可判定"同 base 名、具体实参不同"（宁漏不误报）。
+int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b);
+
 // 跨模块 struct 方法的实参检查（**唯一实现**）：方法调用的实参检查在本仓有两份拷贝，
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
 // 本函数改用 semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）

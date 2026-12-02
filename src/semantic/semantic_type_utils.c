@@ -918,6 +918,43 @@ void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, i
 }
 
 // ============================================================================
+// 泛型 struct 的 `is` / `as` **静默陷阱**判定（唯一实现；2026-12-03 压测）
+// ----------------------------------------------------------------------------
+// 症状：运行期 struct 只按**名字**比对，**不区分泛型实参** ——
+//   `emit_type_spec` 对 TYPE_STRUCT 只写 base 名，`type_needs_spec` 也不给 struct 走规格版；
+//   对象本身（ObjInstance）也不带类型实参 ⇒
+//     `Box[int] 的值 is Box[string]` 恒为 true、`as Box[string]` 恒成功（原值原样带过）✗。
+//   实测：`if b is Box[string]`（b 声明 Box[int]）进分支、`b as Box[string]` 非 null ✗。
+// 判据（**宁漏不误报**）：仅当
+//   · 源/目标都是 TYPE_STRUCT、base 名相同；
+//   · 两者 generic_count 相等且 > 0；
+//   · 每一对实参在两边都是**具体**类型（非泛型参数 / any / infer / unknown / poison）；
+//   · 且至少一位不等（type_equals）。
+//   返回 1 = 静态可判定的"类型实参冲突"（is 恒真 / as 恒成功）。
+//   Array / Dict 不走这里 —— 它们的元素类型运行期**确实**会比对（已验证），不是陷阱。
+int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b) {
+    if (!a || !b) return 0;
+    if (a->kind != TYPE_STRUCT || b->kind != TYPE_STRUCT) return 0;
+    if (!a->struct_name || !b->struct_name) return 0;
+    if (strcmp(a->struct_name, b->struct_name) != 0) return 0;
+    if (a->generic_count <= 0 || a->generic_count != b->generic_count) return 0;
+    if (!a->generic_args || !b->generic_args) return 0;
+    int differ = 0;
+    for (int i = 0; i < a->generic_count; i++) {
+        TypeInfo* ga = a->generic_args[i];
+        TypeInfo* gb = b->generic_args[i];
+        if (!ga || !gb) return 0;
+        TypeKind ka = ga->kind, kb = gb->kind;
+        if (ka == TYPE_GENERIC_PARAM || ka == TYPE_ANY || ka == TYPE_INFER ||
+            ka == TYPE_UNKNOWN || ka == TYPE_POISON) return 0;
+        if (kb == TYPE_GENERIC_PARAM || kb == TYPE_ANY || kb == TYPE_INFER ||
+            kb == TYPE_UNKNOWN || kb == TYPE_POISON) return 0;
+        if (!type_equals(ga, gb)) differ = 1;
+    }
+    return differ;
+}
+
+// ============================================================================
 // Array 风格回调（map / filter / sort / reduce）的**回调签名**校验（唯一实现）
 // ----------------------------------------------------------------------------
 // 为什么需要：这些内建方法的回调形参在原生表里只登记成裸 `TYPE_FUNCTION`（没有签名）

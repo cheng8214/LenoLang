@@ -896,5 +896,32 @@ main() {
         + "    print(\"P=\" + _str(n))\n}\n")
     ce.expect_ok(m15pfor_ok, "threads.parallel_for 合法回调不得误报", "P=3")
 
-    print("test_diag_error_batteries passed（94 例）")
+    // ---- 泛型 struct 的 `is`/`as` 不区分类型实参（2026-12-03 压测）----
+    //   运行期 struct 只按**名字**比对（emit_type_spec 对 TYPE_STRUCT 只写 base 名、对象不带
+    //   泛型实参）⇒ `Box[int] 的值 is Box[string]` 恒为 true、`as Box[string]` 恒成功。
+    //   两侧实参不同时静态已可判定 ⇒ 编译期直接报错（否则静默进错分支 / 拿到"假"新类型）。
+    var m15boxis = dirs.join(m15dir, "m15_box_is_bad.leno")
+    files.write(m15boxis,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    if b is Box[string] { print(\"x\") }\n    print(\"done\")\n}\n")
+    ce.expect_error(m15boxis, "泛型 struct 的 is 不区分类型实参：Box[int] is Box[string] 要报错",
+        "`is` 对泛型 struct **不区分类型实参**", 5)
+    var m15boxas = dirs.join(m15dir, "m15_box_as_bad.leno")
+    files.write(m15boxas,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    var c = b as Box[string]\n    print(\"done\")\n}\n")
+    ce.expect_error(m15boxas, "泛型 struct 的 as 不区分类型实参：Box[int] as Box[string] 要报错",
+        "`as` 对泛型 struct **不区分类型实参**", 5)
+    var m15boxok = dirs.join(m15dir, "m15_box_same_ok.leno")
+    files.write(m15boxok,
+        "struct Box[T] { int n = 0 }\n\n"
+        + "main() {\n    Box[int] b = new Box[int]()\n"
+        + "    bool m = b is Box[int]\n    bool bare = b is Box\n"
+        + "    var c = b as Box[int]\n"
+        + "    print(\"B=\" + _str(m) + \":\" + _str(bare) + \":\" + _str(c.n))\n}\n")
+    ce.expect_ok(m15boxok, "泛型 struct 同实参 is/as 与裸 is Box 不得误报", "B=true:true:0")
+
+    print("test_diag_error_batteries passed（97 例）")
 }

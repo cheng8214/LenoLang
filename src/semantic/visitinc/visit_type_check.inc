@@ -19,6 +19,21 @@
             // 递归纠正类型名（face/enum 被 parser 记成 struct）+ 修 Array/Dict/Ptr 的实参：
             //   v3.2.2 起嵌套实参的名字会被带进运行期做名字校验 ⇒ 漏修就会误判不匹配
             resolve_type_names(s, &ast->u.type_check.type);
+            // ★ 2026-12-03（压测）：`x is Box[string]` 对 `Box[int]` 恒为 true ——
+            //   运行期 struct 只按名字比对、**不区分泛型实参**（对象也不带实参）；
+            //   两侧实参不同时静态已可判定 ⇒ 直接报错（否则静默进错分支）。
+            if (ast->u.type_check.expr) {
+                TypeInfo* src_is = infer_expr_type(s, ast->u.type_check.expr);
+                if (src_is && semantic_generic_struct_args_conflict(src_is, ast->u.type_check.type)) {
+                    const char* nm = src_is->struct_name ? src_is->struct_name : "?";
+                    error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                        "`is` 对泛型 struct **不区分类型实参** —— 运行期只按 struct 名 '%s' 比对，"
+                        "所以「%s[...] 的值 is %s[...]」在两侧实参不同时恒为 true ✗（这里静态已可判定）。"
+                        "要判『是不是这个 struct』请写 `is %s`；要真正区分实参，只能在构造时保证类型一致",
+                        nm, nm, nm, nm);
+                }
+                if (src_is) type_free(src_is);
+            }
             break;
 
         case AST_AS_CAST:
@@ -39,6 +54,20 @@
                 s->expected_type = saved_expected;
             }
             resolve_type_names(s, &ast->u.type_check.type);
+            // ★ 2026-12-03（压测）：`b as Box[string]`（b: Box[int]）恒成功、原值原样带过 ——
+            //   运行期 struct 不区分泛型实参；两侧实参不同、静态已可判定 ⇒ 直接报错。
+            if (ast->u.type_check.expr) {
+                TypeInfo* src_as = infer_expr_type(s, ast->u.type_check.expr);
+                if (src_as && semantic_generic_struct_args_conflict(src_as, ast->u.type_check.type)) {
+                    const char* nm = src_as->struct_name ? src_as->struct_name : "?";
+                    error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                        "`as` 对泛型 struct **不区分类型实参** —— 运行期只按 struct 名 '%s' 比对，"
+                        "所以「%s[...] 的值 as %s[...]」在两侧实参不同时恒成功、原值原样带过 ✗"
+                        "（静态类型会说成新实参，实际仍是旧实参）。若确实需要另一个实例化，请重新 `new %s[...](...)`",
+                        nm, nm, nm, nm);
+                }
+                if (src_as) type_free(src_as);
+            }
             // ★ 「不可能成功的 as 收窄」提示（WARN_IMPOSSIBLE_CAST）——
             //   数值标量（int/float）**永远不可能**是一个容器/struct/face ⇒ 运行期必定抛异常；
             //   若外面套了 `catch { }` 就成了"功能静默失效" ✗。真实案例：
