@@ -1445,5 +1445,36 @@ main() { print(""m"") }
     ce.expect_error(caseNoValue, "case 缺值 => 点名写值或 default",
         "case 后面必须跟要匹配的值", 4)
 
+    // ---- ㊿j Kotlin `fun` / Java `public` `private` ----
+    var funKw = dirs.join(work, "kw_fun.leno")
+    files.write(funKw, @"fun f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(funKw, "fun => 与 fn 合并点名", "没有 `fn` / `fun`", 1)
+
+    var publicKw = dirs.join(work, "kw_public.leno")
+    files.write(publicKw, @"public func f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(publicKw, "public => 指向 export / pri",
+        "没有 `public` / `private`", 1)
+
+    var privateKw = dirs.join(work, "kw_private.leno")
+    files.write(privateKw, @"private func f(): int { return 1 }
+main() { print(""m"") }
+")
+    ce.expect_error(privateKw, "private => 指向 export / pri",
+        "没有 `public` / `private`", 1)
+
+    // 防误报：真有个叫 fun / public 的变量时（不在语句开头）不得拦
+    var funVarOk = dirs.join(work, "kw_fun_var_ok.leno")
+    files.write(funVarOk, @"main() {
+    var fun = 1
+    var public = 2
+    print(_str(fun + public))
+}
+")
+    ce.expect_ok(funVarOk, "名为 fun / public 的变量（防误报）", "3")
+
     print("test_diag_parse_hints passed")
 }

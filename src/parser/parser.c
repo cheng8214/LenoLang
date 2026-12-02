@@ -368,9 +368,17 @@ static Ast* parse_statement_impl(Parser* p) {
                 sub = "Leno **没有 `interface`** ✗ —— 接口用 `face 名字 { func 方法() }` 声明，"
                       "struct 用 `impl` 实现（`struct S impl F { … }`）✓";
             }
-        } else if (cur_ident_is(p, "fn")) {
+        } else if (cur_ident_is(p, "fn") || cur_ident_is(p, "fun")) {
+            // ★ 2026-12-02：`fun`（Kotlin / Scala）此前落到表达式解析，报的是
+            //   「箭头函数不支持写返回类型」这种**完全错位**的提示 ⇒ 与 `fn` 合并点名。
             if (ident_looks_like_keyword(p)) {
-                sub = "Leno **没有 `fn`** ✗ —— 函数定义写 `func 名字(参数): 返回类型 { … }` ✓";
+                sub = "Leno **没有 `fn` / `fun`** ✗ —— 函数定义写 `func 名字(参数): 返回类型 { … }` ✓";
+            }
+        } else if (cur_ident_is(p, "public") || cur_ident_is(p, "private")) {
+            // ★ 2026-12-02：Java / C# 的访问修饰符；Leno 用 `export` / `pri`
+            if (ident_looks_like_keyword(p)) {
+                sub = "Leno **没有 `public` / `private`** ✗ —— 模块级公开用 `export`，"
+                      "struct 内仅本类型可见用 `pri` ✓";
             }
         } else if (cur_ident_is(p, "pub")) {
             if (ident_looks_like_keyword(p)) {
