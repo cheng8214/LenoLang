@@ -6,7 +6,11 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000035  // v53 (2026-12-02): face 方法段在 `param_struct_names` 后追加
+#define LENOSYMC_VERSION 0x00000036  // v54 (2026-12-02): type_info 追加 Thread[T] / Channel[T] /
+                                     //   Future[T] 的 element_type（此前只序列化 Array / Ptr[T]）
+                                     //   ⇒ 缓存命中后元素类型丢失、跨模块实参检查整类放行，
+                                     //   冷编译能拦、热编译静默 —— 必须整体失效重扫。
+#define LENOSYMC_VERSION_V53_NOTE 0x00000035  // v53 (2026-12-02): face 方法段在 `param_struct_names` 后追加
                                      //   「是否有完整参数类型 + 逐参 type_info」（M15 第三段：
                                      //   跨模块 face 方法的 `Array[SongRow]` 形参同样只剩裸
                                      //   `Array` ⇒ 实参元素类型判不了）。旧缓存读 face 方法段
@@ -159,6 +163,9 @@ static void sym_cache_write_type_info(FILE* f, TypeInfo* ti) {
     switch (ti->kind) {
         case TYPE_ARRAY:
         case TYPE_PTR_GENERIC:
+        case TYPE_THREAD:      // ★ 2026-12-02（v54）：Thread[T] / Channel[T] / Future[T]
+        case TYPE_CHANNEL:     //   的 element_type 此前**没序列化** ⇒ 缓存命中后变成裸类型，
+        case TYPE_FUTURE:      //   跨模块实参检查整类放行（冷/热编译结果不一致）
             sym_cache_write_type_info(f, ti->element_type);
             break;
         case TYPE_DICT:
@@ -221,7 +228,10 @@ static TypeInfo* sym_cache_read_type_info(FILE* f) {
     ti->frozen = frozen ? 1 : 0;
     switch ((TypeKind)kind) {
         case TYPE_ARRAY:
-        case TYPE_PTR_GENERIC: {
+        case TYPE_PTR_GENERIC:
+        case TYPE_THREAD:      // v54：与写端同序（Thread[T] / Channel[T] / Future[T]）
+        case TYPE_CHANNEL:
+        case TYPE_FUTURE: {
             ti->element_type = sym_cache_read_type_info(f);
             break;
         }

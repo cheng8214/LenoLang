@@ -408,5 +408,32 @@ main() {
         + "    print(\"Q=\" + _str(p.put(\"k\", s)))\n}\n")
     ce.expect_ok(m15gm2_ok, "双类型参数的裸形参：实参一致时不得误报", "Q=1")
 
-    print("test_diag_error_batteries passed（39 例）")
+    // ---- 缓存往返：Thread / Channel / Future 的元素类型（2026-12-02，`.lenosymc` v54）----
+    //   修前 `sym_cache_write_type_info` / `sym_cache_read_type_info` 只序列化 Array / Ptr[T]，
+    //   Thread[T] / Channel[T] / Future[T] 的 element_type 丢失 ⇒ **冷编译**（首次扫模块）能拦，
+    //   一旦 `.lenosymc` 落盘，第二次编译（命中缓存）整类放行 —— 表现为"清缓存报错、不清静默"。
+    //   这里先 warmup 编译一次（写盘），再编译坏文件（命中缓存）断言仍要报 ✓
+    files.write(dirs.join(m15dir, "m15_chan_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func takeChan(Channel[SongRow] c): int { return 1 }\n\n"
+        + "export struct Worker {\n    int n = 0\n"
+        + "    func takeChan(Channel[SongRow] c): int { return 1 }\n}\n")
+    var m15ch_warm = dirs.join(m15dir, "m15_chan_warm.leno")
+    files.write(m15ch_warm,
+        "import \"m15_chan_mod.leno\" as m\nimport threads\nuse m.SongRow\n\n"
+        + "main() {\n"
+        + "    Channel[SongRow] c = threads.channel(1)\n"
+        + "    print(\"W=\" + _str(m.takeChan(c)))\n}\n")
+    ce.expect_ok(m15ch_warm, "缓存往返 warmup：元素类型一致的 Channel 实参应通过", "W=1")
+    var m15ch_bad = dirs.join(m15dir, "m15_chan_bad.leno")
+    files.write(m15ch_bad,
+        "import \"m15_chan_mod.leno\" as m\nimport threads\nuse m.Worker\n\n"
+        + "main() {\n"
+        + "    m.Worker w = new m.Worker()\n"
+        + "    Channel[string] c = threads.channel(1)\n"
+        + "    print(_str(w.takeChan(c)))\n}\n")
+    ce.expect_error(m15ch_bad, "缓存命中后 Channel 元素类型仍要检查（.lenosymc v54 往返）",
+        "第 1 个参数类型不匹配: 期望 Channel[struct SongRow], 实际 Channel[string]", 8)
+
+    print("test_diag_error_batteries passed（46 例）")
 }

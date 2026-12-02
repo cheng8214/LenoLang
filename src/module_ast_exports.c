@@ -384,7 +384,9 @@ static TypeInfo* ast_resolved_copy_deep(ModuleSymbolTable* table, TypeInfo* ti, 
     switch (ti->kind) {
         case TYPE_ARRAY:
         case TYPE_PTR_GENERIC:
-        case TYPE_THREAD: {
+        case TYPE_THREAD:
+        case TYPE_CHANNEL:
+        case TYPE_FUTURE: {
             TypeInfo* cp = type_copy(ti);
             if (!cp) return NULL;
             TypeInfo* e = ast_resolved_copy_deep(table, ti->element_type, depth + 1);
