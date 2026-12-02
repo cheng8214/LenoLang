@@ -239,6 +239,13 @@ int type_equals(TypeInfo* a, TypeInfo* b) {
             //   ⚠ 裸 `Channel`（element_type = NULL）与 `Channel[int]` **不相等** ⇒ 赋值兼容
             //     由 type_is_compatible 里的专门规则放行（见那里的 TYPE_CHANNEL 段 ✓）
             return type_equals(a->element_type, b->element_type);
+        case TYPE_THREAD:
+            // ★ 2026-12-02（压测发现）：Thread[T] 的元素槽也必须参与相等判断。
+            //   此前这里**没有** TYPE_THREAD 分支 ⇒ 掉进 `default: return 1` ⇒
+            //   `Thread[SongRow]` 与 `Thread[string]` 被判"相等"，而 type_is_compatible
+            //   开头又有 `if (type_equals(...)) return 1;` 的短路 ⇒ 整类元素类型不匹配
+            //   静默放行（赋值 / 传参 / 返回全中）。口径与 Channel/Future 一致 ✓
+            return type_equals(a->element_type, b->element_type);
         case TYPE_FUTURE:
             // Future[T]（T3，2026-10-12）：同 Channel/Thread 口径 —— 元素槽参与相等判断 ✓
             //   ⚠ 裸 `Future` 与 `Future[int]` **不相等** ⇒ 赋值兼容由 type_is_compatible 放行 ✓
@@ -1468,6 +1475,21 @@ int type_is_compatible(TypeInfo* target, TypeInfo* source) {
             return 1;
         }
         return 0;
+    }
+
+    // Thread[T] 类型兼容性检查（2026-12-02 压测补）—— 与 Channel[T] / Future[T] **同口径**：
+    //   **元素类型未知的一侧一律放行** ✓（运行期本来就不携带元素类型，写窄了只会误报 ✗）
+    //   ① 目标裸 `Thread` ⇒ 任何 `Thread[…]` 都能赋给它
+    //   ② 源裸 `Thread` ⇒ 能赋给 `Thread[T]`（`Thread[int] t = threads.start(...)` 靠这条 ✓；
+    //      native 规格 `NATIVE_T_THREAD_CB_RET0` 给的是 `Thread[回调返回]`，回调无返回时接近裸 Thread）
+    //   ③ 两侧都有元素 ⇒ 逐元素走 type_is_compatible
+    //   ⚠ 缺这条时 `Thread[SongRow]` 与 `Thread[string]` 会被 `type_equals` 的短路放行
+    //     （已同步修 type_equals 的 TYPE_THREAD 分支）；两条必须成对存在。
+    if (target->kind == TYPE_THREAD) {
+        if (source->kind != TYPE_THREAD) return 0;
+        if (!target->element_type) return 1;   // ①
+        if (!source->element_type) return 1;   // ②
+        return type_is_compatible(target->element_type, source->element_type);   // ③
     }
 
     // Channel[T] 类型兼容性检查（TH4，2026-10-12）—— 口径照抄下面的 Ptr[T]：

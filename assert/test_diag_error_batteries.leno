@@ -435,5 +435,30 @@ main() {
     ce.expect_error(m15ch_bad, "缓存命中后 Channel 元素类型仍要检查（.lenosymc v54 往返）",
         "第 1 个参数类型不匹配: 期望 Channel[struct SongRow], 实际 Channel[string]", 8)
 
-    print("test_diag_error_batteries passed（46 例）")
+    // ---- Thread[T] 的元素类型也要校验（2026-12-02 压测发现）----
+    //   根因：type_equals 缺 TYPE_THREAD 分支 ⇒ 掉进 `default: return 1` ⇒
+    //   `Thread[A]` 与 `Thread[B]` 被判"相等"；而 type_is_compatible 开头有
+    //   `if (type_equals(...)) return 1;` 的短路 ⇒ 元素类型不匹配整类静默放行
+    //   （赋值 / 传参 / 返回全中）。Channel / Future 本来就有对应分支，唯独 Thread 漏了。
+    var m15thr = dirs.join(m15dir, "m15_thread_elem.leno")
+    files.write(m15thr,
+        "struct SongRow {\n    int id = 0\n}\n\n"
+        + "func takeT(Thread[SongRow] t): int { return 1 }\n\n"
+        + "main() {\n"
+        + "    Thread[string] t = null\n"
+        + "    print(_str(takeT(t)))\n}\n")
+    ce.expect_error(m15thr, "Thread[T] 元素类型不匹配要报（与 Channel/Future 同口径）",
+        "第 1 个参数类型不匹配: 期望 Thread[struct SongRow], 实际 Thread[string]", 9)
+    // 正向对照：`threads.start(...)` 返回的 Thread 实参仍要能赋给带元素类型的变量/形参
+    //   （不得因为补上 Thread 判等而收紧成误报）
+    var m15thr_ok = dirs.join(m15dir, "m15_thread_ok.leno")
+    files.write(m15thr_ok,
+        "import threads\n\n"
+        + "func worker(): int { return 1 }\n\n"
+        + "main() {\n"
+        + "    Thread[int] t = threads.start(worker)\n"
+        + "    print(\"T=\" + _str(t != null))\n}\n")
+    ce.expect_ok(m15thr_ok, "Thread[int] = threads.start(...) 不得误报", "T=true")
+
+    print("test_diag_error_batteries passed（48 例）")
 }

@@ -3084,6 +3084,8 @@ int semantic_type_has_placeholder_param(TypeInfo* t) {
         case TYPE_ARRAY:
         case TYPE_PTR_GENERIC:
         case TYPE_THREAD:
+        case TYPE_CHANNEL:   // ★ 2026-12-02：与 Thread 同槽，元素里可能藏未代入的 T
+        case TYPE_FUTURE:
             return semantic_type_has_placeholder_param(t->element_type);
         case TYPE_DICT:
             return semantic_type_has_placeholder_param(t->key_type) ||
