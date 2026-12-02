@@ -457,6 +457,18 @@
                         strcmp(ast->u.module_call.method_name, "start") == 0) {
                         semantic_check_cross_thread_args(s, &ast->u.module_call.args,
                                                          ast->line, ast->column);
+                        // ★ 2026-12-03（压测）：入口函数的**实参类型**也要按签名比 ——
+                        //   修前 `threads.start(worker, "hello")`（worker(int)）编译全绿、
+                        //   运行期把 string 当 int 用（静默错值）。
+                        semantic_check_thread_start_args(s, &ast->u.module_call.args,
+                                                         ast->line, ast->column);
+                    }
+                    // ★ 2026-12-03（压测）：`threads.parallel_for(n, f)` 的回调 `f(index)`
+                    //   收到 int 下标；写成 `func(string s)` 会静默把下标当字符串。
+                    if (strcmp(actual_module, "threads") == 0 &&
+                        strcmp(ast->u.module_call.method_name, "parallel_for") == 0) {
+                        semantic_check_parallel_for_cb(s, &ast->u.module_call.args,
+                                                       ast->line, ast->column);
                     }
 
                     // arity >= 0: 固定参数数量

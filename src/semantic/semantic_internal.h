@@ -120,6 +120,15 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
 void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const char* label,
                                         AstList* args, int line, int column);
 
+// `threads.start(f, a1, …)` / `threads.parallel_for(n, f)` 的**回调实参类型**校验
+//   （唯一实现，2026-12-03 压测）。
+//   threads.start：第 1 实参是函数值，其余按它的形参类型逐位比（只比两边都有的位置；
+//     arity 不符由运行期 threads_check_entry 大声报，无需编译期重复）。
+//   threads.parallel_for：回调第 1 个形参必须能接收 int（循环下标）。
+//   签名推不出（非 TYPE_FUNCTION / 无 param_types）/ 形参是 any/泛型 ⇒ 跳过（宁漏不误报）。
+void semantic_check_thread_start_args(Semantic* s, AstList* call_args, int line, int column);
+void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, int column);
+
 // 跨模块 struct 方法的实参检查（**唯一实现**）：方法调用的实参检查在本仓有两份拷贝，
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
 // 本函数改用 semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）

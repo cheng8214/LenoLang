@@ -847,6 +847,77 @@ void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const ch
 }
 
 // ============================================================================
+// `threads.start(f, a1, …)` / `threads.parallel_for(n, f)` 的**回调实参类型**校验
+//   （唯一实现；2026-12-03 压测）
+// ----------------------------------------------------------------------------
+// 症状：`threads.start(worker, "hello")`（worker 声明 `func worker(int x)`）编译全绿，
+//   运行期把 string 原样塞进 int 形参（实测 `type(x)` 是 "string"）⇒ 函数体里的算术
+//   全在错的类型上跑，**一声不吭** ✗。此前这条通道只查了「跨线程 cstruct」与运行期
+//   arity，唯独漏了「实参类型对不对」。
+// 判据（宁漏不误报）：
+//   · 函数签名推不出（不是 TYPE_FUNCTION / 没有 param_types）⇒ 不查；
+//   · 逐位按签名比，形参是 any / 泛型 / infer ⇒ 该位跳过；
+//   · **只比两边都有的位置** —— arity 不符由运行期 threads_check_entry 大声报，编译期不重复。
+void semantic_check_thread_start_args(Semantic* s, AstList* call_args, int line, int column) {
+    if (!s || !call_args || call_args->count < 2) return;
+    Ast* fn_ast = call_args->items[0];
+    if (!fn_ast) return;
+    TypeInfo* fn = infer_expr_type(s, fn_ast);
+    if (!fn || fn->kind != TYPE_FUNCTION || !fn->param_types || fn->param_count <= 0) {
+        if (fn) type_free(fn);
+        return;
+    }
+    int n = call_args->count - 1;
+    int lim = n < fn->param_count ? n : fn->param_count;
+    for (int i = 0; i < lim; i++) {
+        Ast* a = call_args->items[i + 1];
+        if (!a || a->kind == AST_ASSIGN) break;
+        TypeInfo* want = fn->param_types[i];
+        if (!want || want->kind == TYPE_ANY || want->kind == TYPE_INFER ||
+            want->kind == TYPE_GENERIC_PARAM) continue;
+        TypeInfo* got = infer_expr_type(s, a);
+        if (got && got->kind != TYPE_ANY && !type_is_compatible(want, got)) {
+            char wb[128], gb[128];
+            snprintf(wb, sizeof(wb), "%s", type_to_string(want));
+            snprintf(gb, sizeof(gb), "%s", type_to_string(got));
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                "threads.start() 入口函数的第 %d 个参数类型不匹配：期望 '%s'，实际 '%s'"
+                "（线程入口按你声明的参数类型使用它；实参会先深拷贝再跨线程传入）",
+                i + 1, wb, gb);
+        }
+        if (got) type_free(got);
+    }
+    type_free(fn);
+}
+
+// `threads.parallel_for(n, f)`：回调 `f(index)` 收到的是 **int** 循环下标 ⇒
+//   第 1 个形参必须能接收 int（写成 string 会把下标当字符串用，静默错值）。
+void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, int column) {
+    if (!s || !call_args || call_args->count < 2) return;
+    Ast* fn_ast = call_args->items[1];
+    if (!fn_ast) return;
+    TypeInfo* fn = infer_expr_type(s, fn_ast);
+    if (!fn || fn->kind != TYPE_FUNCTION || !fn->param_types || fn->param_count <= 0) {
+        if (fn) type_free(fn);
+        return;
+    }
+    TypeInfo* want = fn->param_types[0];
+    if (want && want->kind != TYPE_ANY && want->kind != TYPE_INFER &&
+        want->kind != TYPE_GENERIC_PARAM) {
+        TypeInfo* want_int = type_new(TYPE_INT);
+        if (!type_is_compatible(want, want_int)) {
+            char wb[128];
+            snprintf(wb, sizeof(wb), "%s", type_to_string(want));
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                "threads.parallel_for() 回调的第 1 个参数类型不匹配：期望能接收 int（循环下标），"
+                "实际声明为 '%s'", wb);
+        }
+        type_free(want_int);
+    }
+    type_free(fn);
+}
+
+// ============================================================================
 // Array 风格回调（map / filter / sort / reduce）的**回调签名**校验（唯一实现）
 // ----------------------------------------------------------------------------
 // 为什么需要：这些内建方法的回调形参在原生表里只登记成裸 `TYPE_FUNCTION`（没有签名）

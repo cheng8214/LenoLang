@@ -862,5 +862,39 @@ main() {
     ce.expect_error(m15sorta, "sort 比较器只声明 1 个参数要报错",
         "方法 'sort' 的比较器需要 2 个参数（a, b），实际只声明了 1 个", 3)
 
-    print("test_diag_error_batteries passed（90 例）")
+    // ---- threads.start / threads.parallel_for 回调的**实参类型**（2026-12-03 压测）----
+    //   `threads.start(worker, "hello")`（worker(int)）此前编译全绿，运行期把 string
+    //   原样塞进 int 形参（实测 `type(x)` = "string"）⇒ 函数体全在错的类型上跑、静默错值。
+    //   同款：`threads.parallel_for(n, func(string s))` 把 int 下标当字符串用。
+    var m15thread_bad = dirs.join(m15dir, "m15_thread_bad.leno")
+    files.write(m15thread_bad,
+        "import threads\n\n"
+        + "func worker(int x): int { return x * 2 }\n\n"
+        + "main() {\n    var t = threads.start(worker, \"hello\")\n"
+        + "    t.join()\n    print(\"done\")\n}\n")
+    ce.expect_error(m15thread_bad, "threads.start 入口函数的实参要按签名校验",
+        "threads.start() 入口函数的第 1 个参数类型不匹配：期望 'int'，实际 'string'", 6)
+    var m15thread_ok = dirs.join(m15dir, "m15_thread_ok.leno")
+    files.write(m15thread_ok,
+        "import threads\n\n"
+        + "func worker(int x): int { return x * 2 }\n\n"
+        + "main() {\n    var t = threads.start(worker, 21)\n"
+        + "    var r = t.join()\n    print(\"T=\" + _str(r))\n}\n")
+    ce.expect_ok(m15thread_ok, "threads.start 实参一致时不得误报", "T=42")
+
+    var m15pfor_bad = dirs.join(m15dir, "m15_pfor_bad.leno")
+    files.write(m15pfor_bad,
+        "import threads\n\n"
+        + "main() {\n    int n = threads.parallel_for(4, func(string s) { print(s) })\n"
+        + "    print(_str(n))\n}\n")
+    ce.expect_error(m15pfor_bad, "threads.parallel_for 回调第 1 个参数要能接收 int 下标",
+        "threads.parallel_for() 回调的第 1 个参数类型不匹配：期望能接收 int", 4)
+    var m15pfor_ok = dirs.join(m15dir, "m15_pfor_ok.leno")
+    files.write(m15pfor_ok,
+        "import threads\n\n"
+        + "main() {\n    int n = threads.parallel_for(3, func(int i) { print(\"i=\" + _str(i)) })\n"
+        + "    print(\"P=\" + _str(n))\n}\n")
+    ce.expect_ok(m15pfor_ok, "threads.parallel_for 合法回调不得误报", "P=3")
+
+    print("test_diag_error_batteries passed（94 例）")
 }
