@@ -2782,6 +2782,25 @@
                     ast->u.index.index->u.string.value);
             }
 
+            // ★ 2026-12-02（parser 造错）：**字符串接收者的「方法忘写括号」**
+            //   `s.len`（s 是变量）此前编译通过、运行期才抛「字符串索引必须是数字」
+            //   （数组那条早在 2026-10-10 就给了定向提示，字符串这条一直漏着）。
+            //   判据：index 是字符串字面量，且恰好是**字符串的实例方法名** ⇒ 必是忘写括号
+            //   （字符串没有字符串键，不存在"按名字取元素"的合法写法）。
+            if (obj_type && obj_type->kind == TYPE_STRING &&
+                ast->u.index.obj->kind != AST_STRING &&
+                ast->u.index.index->kind == AST_STRING) {
+                const char* mname = ast->u.index.index->u.string.value;
+                const char* str_type_name = native_get_type_name(TYPE_STRING);
+                if (mname && str_type_name && native_find_instance_method(str_type_name, mname)) {
+                    error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                        "字符串的方法要加括号：`s.%s` 不是方法引用 —— 写成 `s.%s()`"
+                        "（取长度就是 `s.len()`）；不加括号会被当成\"按名字取下标\"，"
+                        "运行期才报「字符串索引必须是数字」",
+                        mname, mname);
+                }
+            }
+
             // 检查嵌套字段访问中的 null 默认值（如 self["head"]["next"] 或 self["items"][0]）
             // 当 obj 是 INDEX 类型，且最内层是 self 变量时，检查中间字段的 null 默认值
             if (ast->u.index.obj->kind == AST_INDEX) {

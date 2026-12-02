@@ -2093,6 +2093,37 @@ main() { print(_str(E.B)) }
 ")
     ce.expect_ok(sortOk, "sort 数字比较器不得误报", "1")
 
+    // ---- ②f 字符串的「方法忘写括号」（s.len / s.trim）----
+    //   此前编译通过、运行期才抛「字符串索引必须是数字」（数组那条早有定向提示）。
+    var strlenNoParens = dirs.join(work, "str_len_no_parens.leno")
+    files.write(strlenNoParens, @"main() {
+    var s = ""abcd""
+    var n = s.len
+    print(_str(n))
+}
+")
+    ce.expect_error(strlenNoParens, "字符串 s.len 忘括号 => 编译期报错",
+        "字符串的方法要加括号", 3)
+
+    var strtrimNoParens = dirs.join(work, "str_trim_no_parens.leno")
+    files.write(strtrimNoParens, @"main() {
+    var s = "" x ""
+    var t = s.trim
+    print(t)
+}
+")
+    ce.expect_error(strtrimNoParens, "字符串 s.trim 忘括号 => 编译期报错",
+        "字符串的方法要加括号", 3)
+
+    // 正向对照：s.len() / s.trim() 照常
+    var strlenOk = dirs.join(work, "str_len_ok.leno")
+    files.write(strlenOk, @"main() {
+    var s = "" abcd ""
+    print(_str(s.len()) + ""|"" + s.trim())
+}
+")
+    ce.expect_ok(strlenOk, "字符串方法带括号照常", "6|abcd")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 
