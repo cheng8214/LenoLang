@@ -64,45 +64,7 @@ main() {
     }
     assert_eq(rejected, true)
 
-    // ==================== RSA（自动提升整数 + 原生 pow_mod）====================
-    assert_eq(crypto.rsa_pow_mod(2, 10, 1000), 24)
-    assert_eq(crypto.rsa_pow_mod(3, 7, 50), 37)
-    assert_eq(crypto.rsa_mod_inverse(17, 3120), 2753)
-    Array[int] eg = crypto.rsa_extended_gcd(35, 15)
-    assert_eq(eg[0], 5)
-    assert_eq(35 * eg[1] + 15 * eg[2], 5)
-    assert_eq(crypto.rsa_is_prime(97), true)
-    assert_eq(crypto.rsa_is_prime(91), false)
-    assert_eq(crypto.rsa_is_prime(2), true)
-    assert_eq(crypto.rsa_is_prime(2305843009213693951), true)     // 2^61-1（梅森素数）
-
-    Dict key = {n: 3233, e: 17, d: 2753}
-    assert_eq(crypto.rsa_encrypt(65, key), 2790)
-    assert_eq(crypto.rsa_decrypt(2790, key), 65)
-    int sig = crypto.rsa_sign(42, key)
-    assert_eq(crypto.rsa_verify(sig, 42, key), true)
-    assert_eq(crypto.rsa_verify(sig, 43, key), false)
-
-    // ★ 2026-12-02 压测修：`rsa_generate(bits)` 必须给出**恰好 bits 位**的模数。
-    //   修前素数候选没截位 ⇒ 128 位请求实际得到 ~180 位（54 位十进制）。
-    Dict g64 = crypto.rsa_generate(64)
-    int n64 = g64.get("n", 0)
-    int p64 = g64.get("p", 0)
-    int q64 = g64.get("q", 0)
-    assert_eq(n64 < 18446744073709551616, true)        // < 2^64
-    assert_eq(n64 >= 4611686018427387904, true)        // >= 2^62（两个 32 位素数的乘积）
-    assert_eq(p64 < 4294967296 and p64 >= 2147483648, true)   // p 恰 32 位
-    assert_eq(q64 < 4294967296 and q64 >= 2147483648, true)   // q 恰 32 位
-
-    // 真·大整数：256 位密钥自洽（加解密、签名验签）
-    Dict gen = crypto.rsa_generate(256)
-    int n = gen.get("n", 0)
-    assert_eq(n > 10000000000000000000000000000000000000000000000000000000000000000000000000000, true)  // > 1e76
-    int m = 123456789012345678901234567890
-    assert_eq(crypto.rsa_decrypt(crypto.rsa_encrypt(m, gen), gen), m)
-    int sig2 = crypto.rsa_sign(m, gen)
-    assert_eq(crypto.rsa_verify(sig2, m, gen), true)
-    assert_eq(crypto.rsa_verify(sig2, m + 1, gen), false)
+    // RSA 已移出模块（见 examples/crypto/rsa.leno），这里不再校验
 
     print("test_crypto_extra3 passed")
 }

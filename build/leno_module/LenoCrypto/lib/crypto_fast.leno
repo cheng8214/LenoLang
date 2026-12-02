@@ -1,0 +1,437 @@
+// crypto_fast.leno —— 原生加速层（crypto_native.dll / .so）的可选封装
+//
+// 为什么是"可选"：LenoCrypto 的纯 Leno 实现已经过官方向量 + 对拍（只是慢），
+//   原生库缺失/加载失败时必须**照常可用** ⇒ 本文件只负责"能加载就用"，失败返回 false，
+//   由门面 Crypto.leno 决定走哪条路。
+//
+// 库的查找顺序（与 LenoMusic 同一套思路）：
+//   1. 平台相对路径 win/crypto_native.dll（ffi.load 会按模块目录解析）
+//   2. lib/<rel>（从仓库根跑）
+//   3. build/leno_module/LenoCrypto/lib/<rel>（本仓直接跑测试）
+//   4. 裸文件名（打包后库被复制到 exe 同目录）
+//   5. 入口脚本目录 + rel
+//
+// ⚠ 所有函数都是一次 ffi.malloc → 调用 → ffi.read_bytes（memcpy）→ free，
+//   不要把逐字节 ffi.read_byte 写进热路径（那等于又回到纯 Leno 的速度）。
+import ffi
+import strings
+import dirs
+
+clib crypto_native {
+    i32 cn_version()
+    i32 cn_sha1(str8 buf, i32 n, Ptr[u8] out)
+    i32 cn_sha256(str8 buf, i32 n, Ptr[u8] out)
+    i32 cn_sha512(str8 buf, i32 n, Ptr[u8] out)
+    i32 cn_hmac(i32 alg, str8 key, i32 klen, str8 msg, i32 mlen, Ptr[u8] out)
+    i32 cn_chacha20(str8 key, str8 nonce, i32 counter, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_poly1305(str8 key, str8 msg, i32 n, Ptr[u8] out)
+    i32 cn_aead_seal(str8 key, str8 nonce, str8 aad, i32 alen, str8 pt, i32 n, Ptr[u8] out)
+    i32 cn_aead_open(str8 key, str8 nonce, str8 aad, i32 alen, str8 sealed, i32 n, Ptr[u8] out)
+    i32 cn_random(Ptr[u8] out, i32 n)
+
+    i32 cn_md5(str8 buf, i32 n, Ptr[u8] out)
+    i32 cn_aes_encrypt_block(str8 key, i32 klen, str8 buf, Ptr[u8] out)
+    i32 cn_aes_decrypt_block(str8 key, i32 klen, str8 buf, Ptr[u8] out)
+    i32 cn_aes_cbc_encrypt(str8 key, i32 klen, str8 iv, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_aes_cbc_decrypt(str8 key, i32 klen, str8 iv, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_aes_gcm_seal(str8 key, i32 klen, str8 nonce, i32 nlen, str8 aad, i32 alen, str8 pt, i32 n, Ptr[u8] out)
+    i32 cn_aes_gcm_open(str8 key, i32 klen, str8 nonce, i32 nlen, str8 aad, i32 alen, str8 sealed, i32 n, Ptr[u8] out)
+    i32 cn_tea_encrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_tea_decrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_xtea_encrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_xtea_decrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_xxtea_encrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_xxtea_decrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_rc4(str8 key, i32 klen, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_rc5_encrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_rc5_decrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_speck_encrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_speck_decrypt(str8 key, str8 data, i32 n, Ptr[u8] out)
+    i32 cn_vigenere(str8 key, i32 klen, str8 text, i32 n, Ptr[u8] out, i32 dir)
+    i32 cn_pbkdf2(i32 alg, str8 pw, i32 plen, str8 salt, i32 slen, i32 iters, i32 dklen, Ptr[u8] out)
+    i32 cn_hkdf(str8 salt, i32 slen, str8 ikm, i32 ilen, str8 info, i32 inflen, i32 outlen, Ptr[u8] out)
+    i32 cn_chacha20_block(str8 key, str8 nonce, i32 counter, Ptr[u8] out)
+    i32 cn_aes_gcm_tag(str8 key, i32 klen, str8 nonce, i32 nlen, str8 aad, i32 alen, str8 ct, i32 n, Ptr[u8] out)
+    i32 cn_tea_block(i32 enc, str8 key, str8 in8, Ptr[u8] out)
+    i32 cn_xtea_block(i32 enc, str8 key, str8 in8, Ptr[u8] out)
+    i32 cn_rc5_block(i32 enc, str8 key, str8 in8, Ptr[u8] out)
+    i32 cn_rc5_schedule(str8 key, Ptr[u8] out)
+    i32 cn_speck_schedule(str8 key, Ptr[u8] out)
+    i32 cn_speck_block(i32 enc, str8 rk, str8 in8, Ptr[u8] out)
+}
+
+crypto_native g_lib = null
+var g_tried = false
+var g_ok = -1
+var g_why = ""
+
+func _rel(): string {
+    if _os() == "windows" { return "win/crypto_native.dll" }
+    return "linux/crypto_native.so"
+}
+
+func _bare(): string {
+    if _os() == "windows" { return "crypto_native.dll" }
+    return "crypto_native.so"
+}
+
+func _try(string p): crypto_native {
+    try {
+        return ffi.load(p)
+    } catch e {
+        g_why = _str(e)
+        return null
+    }
+}
+
+func _load(): crypto_native {
+    if g_tried { return g_lib }
+    g_tried = true
+
+    Array[string] cands = []
+    cands.add(_rel())
+    cands.add(dirs.join("lib", _rel()))
+    cands.add(dirs.join(dirs.join("build", "leno_module"), dirs.join("LenoCrypto", dirs.join("lib", _rel()))))
+    cands.add(_bare())
+    var scr = dirs.script_dir()
+    if scr != null { cands.add(dirs.join(_str(scr), _rel())) }
+
+    for cands to p {
+        var lib = _try(p)
+        if lib != null {
+            g_lib = lib
+            return g_lib
+        }
+    }
+    return null
+}
+
+// 诊断用：为什么没加载上（可用时为空串）
+export func load_error(): string { return g_why }
+
+export func available(): bool {
+    if g_ok >= 0 { return g_ok == 1 }
+    var lib = _load()
+    if lib == null { g_ok = 0; return false }
+    try {
+        g_ok = 0
+        if lib.cn_version() >= 1 { g_ok = 1 }
+    } catch e {
+        g_why = _str(e)
+        g_lib = null
+        g_ok = 0
+    }
+    return g_ok == 1
+}
+
+// 把 Array[int] 当二进制串传进去（Leno 的 string 本身是字节串）
+func _s(Array[int] data): string { return strings.from_bytes(data) }
+
+func _take(Ptr[u8] p, int n): Array[int] {
+    var raw = ffi.read_bytes(p, 0, n)
+    ffi.free(p)
+    return strings.to_bytes(_str(raw))
+}
+
+export func sha1_bytes(Array[int] data): Array[int] {
+    string d = _s(data)
+    Ptr[u8] p = ffi.malloc(20)
+    _load().cn_sha1(d, d.byte_len(), p)
+    return _take(p, 20)
+}
+
+export func sha256_bytes(Array[int] data): Array[int] {
+    string d = _s(data)
+    Ptr[u8] p = ffi.malloc(32)
+    _load().cn_sha256(d, d.byte_len(), p)
+    return _take(p, 32)
+}
+
+export func sha512_bytes(Array[int] data): Array[int] {
+    string d = _s(data)
+    Ptr[u8] p = ffi.malloc(64)
+    _load().cn_sha512(d, d.byte_len(), p)
+    return _take(p, 64)
+}
+
+func _hmac(int alg, Array[int] key, Array[int] msg, int outlen): Array[int] {
+    string k = _s(key)
+    string m = _s(msg)
+    Ptr[u8] p = ffi.malloc(outlen)
+    int n = _load().cn_hmac(alg, k, k.byte_len(), m, m.byte_len(), p)
+    if n <= 0 { ffi.free(p); throw "crypto_native.hmac 失败（alg=" + _str(alg) + "）" }
+    return _take(p, n)
+}
+
+export func hmac_sha1_bytes(Array[int] key, Array[int] msg): Array[int] { return _hmac(1, key, msg, 20) }
+export func hmac_sha256_bytes(Array[int] key, Array[int] msg): Array[int] { return _hmac(2, key, msg, 32) }
+export func hmac_sha512_bytes(Array[int] key, Array[int] msg): Array[int] { return _hmac(3, key, msg, 64) }
+
+export func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string d = _s(data)
+    Ptr[u8] p = ffi.malloc(d.byte_len())
+    _load().cn_chacha20(k, n, counter, d, d.byte_len(), p)
+    return _take(p, d.byte_len())
+}
+
+export func poly1305(Array[int] key, Array[int] msg): Array[int] {
+    string k = _s(key)
+    string m = _s(msg)
+    Ptr[u8] p = ffi.malloc(16)
+    _load().cn_poly1305(k, m, m.byte_len(), p)
+    return _take(p, 16)
+}
+
+export func aead_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string a = _s(aad)
+    string d = _s(pt)
+    int cap = d.byte_len() + 16
+    Ptr[u8] p = ffi.malloc(cap)
+    int m = _load().cn_aead_seal(k, n, a, a.byte_len(), d, d.byte_len(), p)
+    if m <= 0 { ffi.free(p); throw "crypto_native.aead_seal 失败" }
+    return _take(p, m)
+}
+
+export func aead_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string a = _s(aad)
+    string s = _s(sealed)
+    int cap = s.byte_len() - 16
+    if cap < 0 { throw "crypto_native.aead_open：密文太短" }
+    var alloc = cap
+    if alloc < 1 { alloc = 1 }
+    Ptr[u8] p = ffi.malloc(alloc)
+    int m = _load().cn_aead_open(k, n, a, a.byte_len(), s, s.byte_len(), p)
+    if m < 0 { ffi.free(p); throw "ChaCha20-Poly1305：标签校验失败（数据被改或密钥/nonce 不对）" }
+    return _take(p, m)
+}
+
+export func random_bytes(int n): Array[int] {
+    if n <= 0 { return [] }
+    Ptr[u8] p = ffi.malloc(n)
+    int m = _load().cn_random(p, n)
+    if m != n { ffi.free(p); throw "crypto_native.random_bytes：系统随机源不可用" }
+    return _take(p, n)
+}
+
+// ==================== 第二批：MD5 / AES / TEA 家族 / RC4 / RC5 / Speck / Vigenère / KDF ====
+//   这些函数在 C 侧的签名是 (in, len, out)，out 由调用方 ffi.malloc；
+//   加密类返回写入长度（含填充），解密类返回明文长度，失败返回负数。
+
+
+export func md5_bytes(Array[int] data): Array[int] {
+    string d = _s(data)
+    Ptr[u8] p = ffi.malloc(16)
+    _load().cn_md5(d, d.byte_len(), p)
+    return _take(p, 16)
+}
+
+export func aes_encrypt_block(Array[int] in16, Array[int] key): Array[int] {
+    string k = _s(key)
+    string d = _s(in16)
+    Ptr[u8] p = ffi.malloc(16)
+    int m = _load().cn_aes_encrypt_block(k, k.byte_len(), d, p)
+    if m < 0 { ffi.free(p); throw "AES 块加密失败（密钥长度必须是 16 或 32）" }
+    return _take(p, 16)
+}
+
+export func aes_decrypt_block(Array[int] in16, Array[int] key): Array[int] {
+    string k = _s(key)
+    string d = _s(in16)
+    Ptr[u8] p = ffi.malloc(16)
+    int m = _load().cn_aes_decrypt_block(k, k.byte_len(), d, p)
+    if m < 0 { ffi.free(p); throw "AES 块解密失败（密钥长度必须是 16 或 32）" }
+    return _take(p, 16)
+}
+
+export func aes_cbc_encrypt(Array[int] key, Array[int] iv, Array[int] pt): Array[int] {
+    string k = _s(key)
+    string i = _s(iv)
+    string d = _s(pt)
+    int cap = d.byte_len() + 16
+    Ptr[u8] p = ffi.malloc(cap)
+    int m = _load().cn_aes_cbc_encrypt(k, k.byte_len(), i, d, d.byte_len(), p)
+    if m < 0 { ffi.free(p); throw "AES-CBC 加密失败" }
+    return _take(p, m)
+}
+
+export func aes_cbc_decrypt(Array[int] key, Array[int] iv, Array[int] ct): Array[int] {
+    string k = _s(key)
+    string i = _s(iv)
+    string d = _s(ct)
+    if d.byte_len() == 0 { throw "AES-CBC 解密：密文为空" }
+    Ptr[u8] p = ffi.malloc(d.byte_len())
+    int m = _load().cn_aes_cbc_decrypt(k, k.byte_len(), i, d, d.byte_len(), p)
+    if m < 0 { ffi.free(p); throw "AES-CBC 解密失败（长度或 PKCS7 填充非法）" }
+    return _take(p, m)
+}
+
+export func aes_gcm_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string a = _s(aad)
+    string d = _s(pt)
+    int cap = d.byte_len() + 16
+    Ptr[u8] p = ffi.malloc(cap)
+    int m = _load().cn_aes_gcm_seal(k, k.byte_len(), n, n.byte_len(), a, a.byte_len(), d, d.byte_len(), p)
+    if m < 0 { ffi.free(p); throw "AES-GCM 加密失败" }
+    return _take(p, m)
+}
+
+export func aes_gcm_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string a = _s(aad)
+    string d = _s(sealed)
+    if d.byte_len() < 16 { throw "AES-GCM：密文太短" }
+    Ptr[u8] p = ffi.malloc(d.byte_len() - 16)
+    int m = _load().cn_aes_gcm_open(k, k.byte_len(), n, n.byte_len(), a, a.byte_len(), d, d.byte_len(), p)
+    if m < 0 { ffi.free(p); throw "AES-GCM：标签校验失败（数据被改或密钥/nonce 不对）" }
+    return _take(p, m)
+}
+
+func _ecb(int which, int mode, Array[int] key, Array[int] data): Array[int] {
+    string k = _s(key)
+    string d = _s(data)
+    int cap = d.byte_len() + 16
+    Ptr[u8] p = ffi.malloc(cap)
+    int m = 0
+    if which == 1 {
+        if mode == 0 { m = _load().cn_tea_encrypt(k, d, d.byte_len(), p) }
+        else { m = _load().cn_tea_decrypt(k, d, d.byte_len(), p) }
+    } else if which == 2 {
+        if mode == 0 { m = _load().cn_xtea_encrypt(k, d, d.byte_len(), p) }
+        else { m = _load().cn_xtea_decrypt(k, d, d.byte_len(), p) }
+    } else if which == 3 {
+        if mode == 0 { m = _load().cn_xxtea_encrypt(k, d, d.byte_len(), p) }
+        else { m = _load().cn_xxtea_decrypt(k, d, d.byte_len(), p) }
+    } else if which == 4 {
+        if mode == 0 { m = _load().cn_rc5_encrypt(k, d, d.byte_len(), p) }
+        else { m = _load().cn_rc5_decrypt(k, d, d.byte_len(), p) }
+    } else {
+        if mode == 0 { m = _load().cn_speck_encrypt(k, d, d.byte_len(), p) }
+        else { m = _load().cn_speck_decrypt(k, d, d.byte_len(), p) }
+    }
+    if m < 0 { ffi.free(p); throw "原生分组密码调用失败（参数或填充非法）" }
+    return _take(p, m)
+}
+
+export func tea_ecb_encrypt(Array[int] key, Array[int] data): Array[int] { return _ecb(1, 0, key, data) }
+export func tea_ecb_decrypt(Array[int] key, Array[int] ct): Array[int] { return _ecb(1, 1, key, ct) }
+export func xtea_ecb_encrypt(Array[int] key, Array[int] data): Array[int] { return _ecb(2, 0, key, data) }
+export func xtea_ecb_decrypt(Array[int] key, Array[int] ct): Array[int] { return _ecb(2, 1, key, ct) }
+export func xxtea_encrypt(Array[int] key, Array[int] data): Array[int] { return _ecb(3, 0, key, data) }
+export func xxtea_decrypt(Array[int] key, Array[int] ct): Array[int] { return _ecb(3, 1, key, ct) }
+export func rc5_ecb_encrypt(Array[int] key, Array[int] data): Array[int] { return _ecb(4, 0, key, data) }
+export func rc5_ecb_decrypt(Array[int] key, Array[int] ct): Array[int] { return _ecb(4, 1, key, ct) }
+export func speck_encrypt(Array[int] key, Array[int] data): Array[int] { return _ecb(5, 0, key, data) }
+export func speck_decrypt(Array[int] key, Array[int] ct): Array[int] { return _ecb(5, 1, key, ct) }
+
+export func rc4(Array[int] key, Array[int] data): Array[int] {
+    string k = _s(key)
+    string d = _s(data)
+    if k.byte_len() == 0 { throw "RC4 密钥不能为空" }
+    Ptr[u8] p = ffi.malloc(d.byte_len())
+    _load().cn_rc4(k, k.byte_len(), d, d.byte_len(), p)
+    return _take(p, d.byte_len())
+}
+
+export func vigenere(string key, string text, int dir): string {
+    if key.byte_len() == 0 { throw "Vigenère 密钥不能为空" }
+    Ptr[u8] p = ffi.malloc(text.byte_len())
+    int m = _load().cn_vigenere(key, key.byte_len(), text, text.byte_len(), p, dir)
+    if m < 0 { ffi.free(p); throw "Vigenère：密钥里没有字母" }
+    return ffi.read_bytes(p, 0, m)
+}
+
+export func pbkdf2(int alg, Array[int] pw, Array[int] salt, int iters, int dklen): Array[int] {
+    string p = _s(pw)
+    string s = _s(salt)
+    Ptr[u8] cap = ffi.malloc(dklen)
+    int m = _load().cn_pbkdf2(alg, p, p.byte_len(), s, s.byte_len(), iters, dklen, cap)
+    if m != dklen { ffi.free(cap); throw "PBKDF2 失败" }
+    return _take(cap, m)
+}
+
+export func hkdf(Array[int] salt, Array[int] ikm, Array[int] info, int outlen): Array[int] {
+    string s = _s(salt)
+    string i = _s(ikm)
+    string f = _s(info)
+    Ptr[u8] p = ffi.malloc(outlen)
+    int m = _load().cn_hkdf(s, s.byte_len(), i, i.byte_len(), f, f.byte_len(), outlen, p)
+    if m != outlen { ffi.free(p); throw "HKDF 失败" }
+    return _take(p, m)
+}
+
+// ==================== 块级 / 辅助（供门面的 *_block / *_schedule 使用）====================
+//   clib 里缺这些名字，单独补一份声明（同一个 DLL 句柄类型 crypto_native 已定义，直接复用）
+export func chacha20_block(Array[int] key, Array[int] nonce, int counter): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    Ptr[u8] p = ffi.malloc(64)
+    _load().cn_chacha20_block(k, n, counter, p)
+    return _take(p, 64)
+}
+
+export func gcm_tag(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct): Array[int] {
+    string k = _s(key)
+    string n = _s(nonce)
+    string a = _s(aad)
+    string c = _s(ct)
+    Ptr[u8] p = ffi.malloc(16)
+    int m = _load().cn_aes_gcm_tag(k, k.byte_len(), n, n.byte_len(), a, a.byte_len(), c, c.byte_len(), p)
+    if m != 16 { ffi.free(p); throw "AES-GCM tag 计算失败" }
+    return _take(p, 16)
+}
+
+func _blk(int which, int enc, string keybytes, string in8): Array[int] {
+    Ptr[u8] p = ffi.malloc(8)
+    int m = 0
+    if which == 1 { m = _load().cn_tea_block(enc, keybytes, in8, p) }
+    else if which == 2 { m = _load().cn_xtea_block(enc, keybytes, in8, p) }
+    else if which == 3 { m = _load().cn_rc5_block(enc, keybytes, in8, p) }
+    else {
+        // speck 的 rk 是 27 个 LE 字（108 字节），keybytes 已经是打包好的 rk
+        m = _load().cn_speck_block(enc, keybytes, in8, p)
+    }
+    if m != 8 { ffi.free(p); throw "原生块密码调用失败" }
+    return _take(p, 8)
+}
+
+export func tea_block(int enc, string key16, string in8): Array[int] { return _blk(1, enc, key16, in8) }
+export func xtea_block(int enc, string key16, string in8): Array[int] { return _blk(2, enc, key16, in8) }
+export func rc5_block(int enc, string key16, string in8): Array[int] { return _blk(3, enc, key16, in8) }
+export func speck_block(int enc, string rk108, string in8): Array[int] { return _blk(4, enc, rk108, in8) }
+
+export func rc5_schedule(string key16): Array[int] {
+    Ptr[u8] p = ffi.malloc(104)
+    int m = _load().cn_rc5_schedule(key16, p)
+    if m != 104 { ffi.free(p); throw "RC5 密钥扩展失败" }
+    var raw = _str(ffi.read_bytes(p, 0, 104))
+    ffi.free(p)
+    Array[int] out = []
+    for 0:25 to i {
+        int w = raw.byte(i*4) | (raw.byte(i*4+1) << 8) | (raw.byte(i*4+2) << 16) | (raw.byte(i*4+3) << 24)
+        out.add(w)
+    }
+    return out
+}
+
+export func speck_schedule(string key16): Array[int] {
+    Ptr[u8] p = ffi.malloc(108)
+    int m = _load().cn_speck_schedule(key16, p)
+    if m != 108 { ffi.free(p); throw "Speck 密钥扩展失败" }
+    var raw = _str(ffi.read_bytes(p, 0, 108))
+    ffi.free(p)
+    Array[int] out = []
+    for 0:26 to i {
+        int w = raw.byte(i*4) | (raw.byte(i*4+1) << 8) | (raw.byte(i*4+2) << 16) | (raw.byte(i*4+3) << 24)
+        out.add(w)
+    }
+    return out
+}

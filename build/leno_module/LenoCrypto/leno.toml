@@ -7,3 +7,9 @@ license = "Apache-2.0"
 
 [modules]
 root = "lib"
+
+# 可选的原生加速库（缺失时纯 Leno 实现照常工作；crypto_fast.leno 里做 feature-detect）
+#   · 源码：D:\CLeno\LenoMoudleSrc\LenoCrypto\src\crypto_native.c（build_dll.bat 产出）
+#   · 只声明**随包实际分发**的平台；Linux 的 .so 还没产出，不列键（列了而文件不存在 ⇒ 打包报错）
+[native-libs.crypto_native]
+win   = "lib/win/crypto_native.dll"

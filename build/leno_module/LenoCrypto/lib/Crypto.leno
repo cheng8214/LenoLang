@@ -1,228 +1,333 @@
-// LenoCrypto —— 通用加密库统一入口
-// 与 LenoWeb / LenoSDL3 同一组织方式：import 子模块 → 重新导出 → export func 转发
+// LenoCrypto —— 门面（2026-12-02 起：**算法全部在 crypto_native.dll**）
 //
-// 设计取舍：
-//   · 加解密一律走 **byte 数组（Array[int]）** ✓（字符串只是"顺手的糖"，因为 Leno 的
-//     string 是字节串、二进制经 string 往返容易失真 ✗）；
-//   · 子模块之间**互不依赖**（门面负责组合），改名/替换实现不影响别人 ✓；
-//   · 全部来自 examples/crypto/*.leno 的**机械搬运**（截断各自 main()、逻辑逐字保留 ✓），
-//     所以库里没有"新写但没验证"的算法 —— 校验见 test/test_crypto_vectors.leno
-//     （向量由 node:crypto 生成，作为绝对期望值 ✓）。
-//   · 2026-12-01 起：sha1 / chacha20 / pbkdf2 收编后，**对应的 examples 文件已删除**
-//     （示例不再各留一份，避免两边实现分叉）；其余未收编的算法仍在 examples/crypto/ 里。
+// 纯 Leno 实现已经搬回 examples/crypto/（sha1 / pbkdf2 / chacha20 / tea / xtea / xxtea /
+// rc4 / rc5 / speck / vigenere / rsa）作为"以后写 Leno 的参考"；
+// 本模块只做三件事：
+//   1. 把 Array[int] / string 转成 DLL 要的字节口径；
+//   2. 补齐 DLL 没提供的"组合/胶水"（PKCS7、xxtea 的字↔字节、块级 API 的参数打包）；
+//   3. 统一抛错（原生库缺失、参数不对）。
+// 全部算法（含 RSA 以外的所有原语）都在 DLL 里；RSA 的实现见 examples/crypto/rsa.leno。
+import strings
+import "crypto_fast.leno" as fast
 
-import strings  // base64 / 文本⇄字节 一律直连标准库（2026-10-07 见下方说明）
-import "crypto_sha256.leno" as s256
-import "crypto_sha512.leno" as s512
-import "crypto_hmac_sha256.leno" as hmac
-import "crypto_aes.leno" as aes
-import "crypto_md5.leno" as m5
-import "crypto_sha1.leno" as s1
-import "crypto_chacha20.leno" as cc
-import "crypto_pbkdf2.leno" as kdf
-import "crypto_tea.leno" as tea
-import "crypto_xtea.leno" as xtea
-import "crypto_xxtea.leno" as xxtea
-import "crypto_rc4.leno" as r4
-import "crypto_rc5.leno" as r5
-import "crypto_speck.leno" as spk
-import "crypto_vigenere.leno" as vig
-import "crypto_poly1305.leno" as p1305
-import "crypto_aead.leno" as aead
-import "crypto_rsa.leno" as rsam
-import "crypto_random.leno" as rnd
-import "crypto_hkdf.leno" as hkdf
+// ==================== 小工具 ====================
+func _need() {
+    if not fast.available() {
+        throw "LenoCrypto：原生库 crypto_native 未加载（" + fast.load_error() + "）"
+    }
+}
 
-// ==================== Base64 / 文本⇄字节（2026-10-07 迁至核心标准库）====================
-// 原先这里转发 6 个函数（`base64_encode` / `base64_decode` / `b64_to_bytes` / `bytes_to_b64` /
-// `str_to_bytes` / `bytes_to_str`），实现放在子模块 `crypto_base64.leno`。现在全部**删除**，
-// 调用方一律直连 `strings.*`：
-//   · 文本 ⇒ base64   ：`strings.to_base64(s)`（URL-safe 传第二个参数 true）
-//   · base64 ⇒ 文本   ：`strings.from_base64(s)`
-//   · 字节 ⇒ base64   ：`strings.to_base64(strings.from_bytes(bs))`
-//   · base64 ⇒ 字节   ：`strings.to_bytes(strings.from_base64(s))`
-//   · 文本 ⇄ 字节     ：`strings.to_bytes(s)` / `strings.from_bytes(bs)`
-// 为什么删：base64 是**标量编解码**、不是密码学原语（无密钥、无安全性质），归核心标准库
-//   （与 to_hex/from_hex 同族）⇒ 做分帧的 `web_ws` 这类模块不必为编解码去依赖一个加密库；
-//   且加解密本身走 `Array[int]`，`strings.to_bytes/from_bytes` 语义完全一致 ✓
-// 顺带换来一处**行为增强**：`strings.from_base64` 两种字母表都认（`+/` 与 `-_`）、缺 `=`
-//   padding 也收、空白字符忽略，非法字符则**报错并指出第几位**（旧的 `b64_to_bytes` 是
-//   "遇 '=' 或非法字符即静默截断" ⇒ 结果少一截却看不出原因 ✗）。
+func _bh(Array[int] b): string { return strings.from_bytes(b).to_hex() }
+func _hb(string h): Array[int] { return strings.to_bytes(strings.from_hex(h)) }
+
+// 4 个 32 位字 → 16 字节（大端），给 TEA/RC5 的块函数用
+func _words_be(Array[int] w): string {
+    Array[int] out = []
+    for w to v {
+        int x = v
+        out.add((x >> 24) & 255)
+        out.add((x >> 16) & 255)
+        out.add((x >> 8) & 255)
+        out.add(x & 255)
+    }
+    return strings.from_bytes(out)
+}
+
+func _words_le(Array[int] w): string {
+    Array[int] out = []
+    for w to v {
+        int x = v
+        out.add(x & 255)
+        out.add((x >> 8) & 255)
+        out.add((x >> 16) & 255)
+        out.add((x >> 24) & 255)
+    }
+    return strings.from_bytes(out)
+}
+
+func _unpack_be(Array[int] b): Array[int] {
+    Array[int] out = []
+    int i = 0
+    while i + 3 < b.len() {
+        out.add(_int32((b[i] << 24) | (b[i+1] << 16) | (b[i+2] << 8) | b[i+3]))
+        i += 4
+    }
+    return out
+}
+
+func _unpack_le(Array[int] b): Array[int] {
+    Array[int] out = []
+    int i = 0
+    while i + 3 < b.len() {
+        out.add(_int32(b[i] | (b[i+1] << 8) | (b[i+2] << 16) | (b[i+3] << 24)))
+        i += 4
+    }
+    return out
+}
 
 // ==================== 哈希 ====================
-// sha256 / sha512 / md5 返回**十六进制小写字符串**；*_bytes 返回原始 32/64/16 字节
-export func sha256(string input):string { return s256.sha256(input) }
-// 注：sha256 的 bytes 版在 hmac 子模块里（那里也实现了一份 SHA-256），这里转发以免重复实现
-export func sha256_bytes(Array[int] msg):Array[int] { return hmac.sha256_bytes(msg) }
-export func sha512(string input):string { return s512.sha512(input) }
-export func sha512_bytes(Array[int] msg):Array[int] { return s512.sha512_bytes(msg) }
-// MD5（2026-10-08 收录：部分服务端协议仍拿它做签名，如酷狗 API 的 signature / key）
-//   ⚠ 它作为**摘要算法**早已不适用安全场景（碰撞廉价）——收录理由与边界见 crypto_md5.leno 头部 ✓
-export func md5(string input):string { return m5.md5(input) }
-export func md5_bytes(Array[int] msg):Array[int] { return m5.md5_bytes(msg) }
-
-// ==================== SHA-1 / PBKDF2 / ChaCha20（2026-12-01 收录）====================
-// SHA-1：只为对接既有协议（旧 OAuth / 部分 API 签名）；新设计别用（有已知碰撞）
-export func sha1(string input):string { return s1.sha1(input) }
-export func sha1_bytes(Array[int] msg):Array[int] { return s1.sha1_bytes(msg) }
-// PBKDF2：口令派生（dk_len 字节；string 版给 hex）
-export func pbkdf2_sha256(string password, string salt, int iterations, int dk_len):string {
-    return kdf.pbkdf2_sha256(password, salt, iterations, dk_len)
-}
-export func pbkdf2_sha256_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
-    return kdf.pbkdf2_sha256_bytes(password, salt, iterations, dk_len)
-}
-export func pbkdf2_sha1(string password, string salt, int iterations, int dk_len):string {
-    return kdf.pbkdf2_sha1(password, salt, iterations, dk_len)
-}
-export func pbkdf2_sha1_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
-    return kdf.pbkdf2_sha1_bytes(password, salt, iterations, dk_len)
-}
-// ChaCha20：key 32 字节、nonce 12 字节；加密=解密（异或密钥流）
-export func chacha20_block(Array[int] key, Array[int] nonce, int counter):Array[int] {
-    return cc.chacha20_block(key, nonce, counter)
-}
-export func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data):Array[int] {
-    return cc.chacha20_xor(key, nonce, counter, data)
-}
-
-// ==================== TEA / XTEA / XXTEA / RC4 / RC5（2026-12-01 收录）====================
-// ⚠ 这五个都属"过时算法"：只用于对接老格式，新设计请用 AES-GCM / ChaCha20-Poly1305
-export func tea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
-    return tea.tea_encrypt_block(v0, v1, k0, k1, k2, k3)
-}
-export func tea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
-    return tea.tea_decrypt_block(v0, v1, k0, k1, k2, k3)
-}
-export func tea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return tea.tea_ecb_encrypt(key, data) }
-export func tea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return tea.tea_ecb_decrypt(key, ct) }
-
-export func xtea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
-    return xtea.xtea_encrypt_block(v0, v1, k0, k1, k2, k3)
-}
-export func xtea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
-    return xtea.xtea_decrypt_block(v0, v1, k0, k1, k2, k3)
-}
-export func xtea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return xtea.xtea_ecb_encrypt(key, data) }
-export func xtea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return xtea.xtea_ecb_decrypt(key, ct) }
-
-export func xxtea_encrypt_words(Array[int] v, Array[int] key):Array[int] { return xxtea.xxtea_encrypt_words(v, key) }
-export func xxtea_decrypt_words(Array[int] v, Array[int] key):Array[int] { return xxtea.xxtea_decrypt_words(v, key) }
-export func xxtea_encrypt(Array[int] key, Array[int] data):Array[int] { return xxtea.xxtea_encrypt(key, data) }
-export func xxtea_decrypt(Array[int] key, Array[int] data):Array[int] { return xxtea.xxtea_decrypt(key, data) }
-
-export func rc4(Array[int] key, Array[int] data):Array[int] { return r4.rc4(key, data) }
-
-export func rc5_key_schedule(int k0, int k1, int k2, int k3):Array[int] {
-    return r5.rc5_key_schedule(k0, k1, k2, k3)
-}
-export func rc5_encrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
-    return r5.rc5_encrypt_block(a, b, k0, k1, k2, k3)
-}
-export func rc5_decrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
-    return r5.rc5_decrypt_block(a, b, k0, k1, k2, k3)
-}
-export func rc5_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { return r5.rc5_ecb_encrypt(key, data) }
-export func rc5_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { return r5.rc5_ecb_decrypt(key, ct) }
-
-// ==================== Speck / Vigenère / Poly1305 / AEAD / RSA（2026-12-01 第三批）====================
-export func speck_key_schedule(Array[int] key):Array[int] { return spk.speck_key_schedule(key) }
-export func speck_encrypt_block(int x, int y, Array[int] rk):Array[int] { return spk.speck_encrypt_block(x, y, rk) }
-export func speck_decrypt_block(int x, int y, Array[int] rk):Array[int] { return spk.speck_decrypt_block(x, y, rk) }
-export func speck_encrypt(Array[int] key, Array[int] data):Array[int] { return spk.speck_encrypt(key, data) }
-export func speck_decrypt(Array[int] key, Array[int] data):Array[int] { return spk.speck_decrypt(key, data) }
-
-export func vigenere_encrypt(string key, string text):string { return vig.vigenere_encrypt(key, text) }
-export func vigenere_decrypt(string key, string ciphertext):string { return vig.vigenere_decrypt(key, ciphertext) }
-
-export func poly1305(Array[int] key, Array[int] msg):Array[int] { return p1305.poly1305(key, msg) }
-export func poly1305_verify(Array[int] tag1, Array[int] tag2):bool { return p1305.poly1305_verify(tag1, tag2) }
-
-export func chacha20_poly1305_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
-    return aead.chacha20_poly1305_seal(key, nonce, aad, pt)
-}
-export func chacha20_poly1305_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
-    return aead.chacha20_poly1305_open(key, nonce, aad, sealed)
-}
-
-// RSA 为**教学版**：模数 < 2^22（Leno 无 bigint，模幂直接乘 int48）⇒ 不能保护真实数据
-export func rsa_pow_mod(int base, int exp, int m):int { return rsam.rsa_pow_mod(base, exp, m) }
-export func rsa_extended_gcd(int a, int b):Array[int] { return rsam.rsa_extended_gcd(a, b) }
-export func rsa_mod_inverse(int a, int m):int { return rsam.rsa_mod_inverse(a, m) }
-export func rsa_is_prime(int n):bool { return rsam.rsa_is_prime(n) }
-export func rsa_generate_prime(int bits):int { return rsam.rsa_generate_prime(bits) }
-export func rsa_generate(int bits):Dict { return rsam.rsa_generate(bits) }
-export func rsa_encrypt(int message, Dict key):int { return rsam.rsa_encrypt(message, key) }
-export func rsa_decrypt(int ciphertext, Dict key):int { return rsam.rsa_decrypt(ciphertext, key) }
-export func rsa_sign(int message, Dict key):int { return rsam.rsa_sign(message, key) }
-export func rsa_verify(int signature, int message, Dict key):bool { return rsam.rsa_verify(signature, message, key) }
-
-// ==================== 安全随机 / HKDF（2026-12-01 P0/P1）====================
-// random_bytes：OS 级 CSPRNG（Windows BCryptGenRandom / POSIX /dev/urandom）；
-//   取不到就抛错，**不回退 rands**（PCG32，非密码学安全）
-export func random_bytes(int n):Array[int] { return rnd.random_bytes(n) }
-export func random_hex(int n):string { return rnd.random_hex(n) }
-
-// HMAC 的 SHA-1 / SHA-512 版（SHA-256 版见上面的 hmac_sha256*）
-export func hmac_sha1_bytes(Array[int] key, Array[int] msg):Array[int] { return hkdf.hmac_sha1_bytes(key, msg) }
-export func hmac_sha512_bytes(Array[int] key, Array[int] msg):Array[int] { return hkdf.hmac_sha512_bytes(key, msg) }
-
-// HKDF-SHA256（RFC 5869）：共享密钥 → 多把子密钥
-export func hkdf_sha256_extract(Array[int] salt, Array[int] ikm):Array[int] { return hkdf.hkdf_sha256_extract(salt, ikm) }
-export func hkdf_sha256_expand(Array[int] prk, Array[int] info, int length):Array[int] {
-    return hkdf.hkdf_sha256_expand(prk, info, length)
-}
-export func hkdf_sha256(Array[int] salt, Array[int] ikm, Array[int] info, int length):Array[int] {
-    return hkdf.hkdf_sha256(salt, ikm, info, length)
-}
+export func sha256(string input):string { _need(); return _bh(fast.sha256_bytes(strings.to_bytes(input))) }
+export func sha256_bytes(Array[int] msg):Array[int] { _need(); return fast.sha256_bytes(msg) }
+export func sha512(string input):string { _need(); return _bh(fast.sha512_bytes(strings.to_bytes(input))) }
+export func sha512_bytes(Array[int] msg):Array[int] { _need(); return fast.sha512_bytes(msg) }
+export func sha1(string input):string { _need(); return _bh(fast.sha1_bytes(strings.to_bytes(input))) }
+export func sha1_bytes(Array[int] msg):Array[int] { _need(); return fast.sha1_bytes(msg) }
+export func md5(string input):string { _need(); return _bh(fast.md5_bytes(strings.to_bytes(input))) }
+export func md5_bytes(Array[int] msg):Array[int] { _need(); return fast.md5_bytes(msg) }
 
 // ==================== HMAC ====================
-export func hmac_sha256(string key, string message):string { return hmac.hmac_sha256(key, message) }
-export func hmac_sha256_bytes(Array[int] key_bytes, string message):string { return hmac.hmac_sha256_bytes(key_bytes, message) }
+export func hmac_sha256(string key, string message):string {
+    _need()
+    return _bh(fast.hmac_sha256_bytes(strings.to_bytes(key), strings.to_bytes(message)))
+}
+export func hmac_sha256_bytes(Array[int] key_bytes, string message):string {
+    _need()
+    return _bh(fast.hmac_sha256_bytes(key_bytes, strings.to_bytes(message)))
+}
+export func hmac_sha1_bytes(Array[int] key, Array[int] msg):Array[int] { _need(); return fast.hmac_sha1_bytes(key, msg) }
+export func hmac_sha512_bytes(Array[int] key, Array[int] msg):Array[int] { _need(); return fast.hmac_sha512_bytes(key, msg) }
 
-// ==================== AES（ECB 单块 + CBC 常用模式）====================
-export func aes_encrypt_block(Array[int] plaintext, Array[int] key):Array[int] { return aes.aes_encrypt_block(plaintext, key) }
-export func aes_decrypt_block(Array[int] ciphertext, Array[int] key):Array[int] { return aes.aes_decrypt_block(ciphertext, key) }
-export func pkcs7_pad_bytes(Array[int] data, int block_size):Array[int] { return aes.pkcs7_pad_bytes(data, block_size) }
-export func pkcs7_unpad_bytes(Array[int] data):Array[int] { return aes.pkcs7_unpad_bytes(data) }
-// CBC：**内置 PKCS7**（加密自动补、解密自动去）⇒ 调用方不用管填充 ✓
-export func aes128_cbc_encrypt_bytes(Array[int] key16, Array[int] iv16, Array[int] pt):Array[int] { return aes.aes128_cbc_encrypt_bytes(key16, iv16, pt) }
-export func aes128_cbc_decrypt_bytes(Array[int] key16, Array[int] iv16, Array[int] ct):Array[int] { return aes.aes128_cbc_decrypt_bytes(key16, iv16, ct) }
-// 字符串糖（内部按 UTF-8 字节处理）
+// ==================== 派生 ====================
+export func pbkdf2_sha256(string password, string salt, int iterations, int dk_len):string {
+    _need()
+    return _bh(fast.pbkdf2(2, strings.to_bytes(password), strings.to_bytes(salt), iterations, dk_len))
+}
+export func pbkdf2_sha256_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
+    _need()
+    return fast.pbkdf2(2, password, salt, iterations, dk_len)
+}
+export func pbkdf2_sha1(string password, string salt, int iterations, int dk_len):string {
+    _need()
+    return _bh(fast.pbkdf2(1, strings.to_bytes(password), strings.to_bytes(salt), iterations, dk_len))
+}
+export func pbkdf2_sha1_bytes(Array[int] password, Array[int] salt, int iterations, int dk_len):Array[int] {
+    _need()
+    return fast.pbkdf2(1, password, salt, iterations, dk_len)
+}
+
+// HKDF-SHA256：extract = HMAC(salt, ikm)；expand 按 RFC 5869 在门面组合（不是新算法）
+export func hkdf_sha256_extract(Array[int] salt, Array[int] ikm):Array[int] {
+    _need()
+    return fast.hmac_sha256_bytes(salt, ikm)
+}
+export func hkdf_sha256_expand(Array[int] prk, Array[int] info, int length):Array[int] {
+    _need()
+    if length <= 0 { throw "HKDF：length 必须 > 0" }
+    Array[int] out = []
+    Array[int] t = []
+    int i = 1
+    while out.len() < length {
+        Array[int] m = []
+        for t to b { m.add(b) }
+        for info to b { m.add(b) }
+        m.add(i & 255)
+        t = fast.hmac_sha256_bytes(prk, m)
+        for t to b { out.add(b) }
+        i += 1
+        if i > 255 { throw "HKDF：length 过大" }
+    }
+    return out[0 : length - 1]
+}
+export func hkdf_sha256(Array[int] salt, Array[int] ikm, Array[int] info, int length):Array[int] {
+    _need()
+    return fast.hkdf(salt, ikm, info, length)
+}
+
+// ==================== ChaCha20 / Poly1305 / AEAD ====================
+export func chacha20_block(Array[int] key, Array[int] nonce, int counter):Array[int] {
+    _need()
+    return fast.chacha20_block(key, nonce, counter)
+}
+export func chacha20_xor(Array[int] key, Array[int] nonce, int counter, Array[int] data):Array[int] {
+    _need()
+    return fast.chacha20_xor(key, nonce, counter, data)
+}
+export func poly1305(Array[int] key, Array[int] msg):Array[int] { _need(); return fast.poly1305(key, msg) }
+export func poly1305_verify(Array[int] tag1, Array[int] tag2):bool {
+    if tag1.len() != tag2.len() { return false }
+    int diff = 0
+    for 0:tag1.len() - 1 to i { diff = diff | ((tag1[i] ^ tag2[i]) & 255) }
+    return diff == 0
+}
+export func chacha20_poly1305_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
+    _need()
+    return fast.aead_seal(key, nonce, aad, pt)
+}
+export func chacha20_poly1305_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
+    _need()
+    return fast.aead_open(key, nonce, aad, sealed)
+}
+
+// ==================== TEA / XTEA / XXTEA ====================
+export func tea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.tea_block(1, _words_be([k0, k1, k2, k3]), _words_be([v0, v1]))
+    return _unpack_be(mb)
+}
+export func tea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.tea_block(0, _words_be([k0, k1, k2, k3]), _words_be([v0, v1]))
+    return _unpack_be(mb)
+}
+export func tea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { _need(); return fast.tea_ecb_encrypt(key, data) }
+export func tea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { _need(); return fast.tea_ecb_decrypt(key, ct) }
+
+export func xtea_encrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.xtea_block(1, _words_be([k0, k1, k2, k3]), _words_be([v0, v1]))
+    return _unpack_be(mb)
+}
+export func xtea_decrypt_block(int v0, int v1, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.xtea_block(0, _words_be([k0, k1, k2, k3]), _words_be([v0, v1]))
+    return _unpack_be(mb)
+}
+export func xtea_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { _need(); return fast.xtea_ecb_encrypt(key, data) }
+export func xtea_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { _need(); return fast.xtea_ecb_decrypt(key, ct) }
+
+export func xxtea_encrypt_words(Array[int] v, Array[int] key):Array[int] {
+    _need()
+    Array[int] out = fast.xxtea_encrypt(key, strings.to_bytes(_words_be(v)))
+    return _unpack_be(out)
+}
+export func xxtea_decrypt_words(Array[int] v, Array[int] key):Array[int] {
+    _need()
+    Array[int] out = fast.xxtea_decrypt(key, strings.to_bytes(_words_be(v)))
+    return _unpack_be(out)
+}
+export func xxtea_encrypt(Array[int] key, Array[int] data):Array[int] {
+    _need()
+    if data.len() % 4 == 0 and data.len() >= 8 {
+        return fast.xxtea_encrypt(key, data)
+    }
+    // 纯 Leno 版会自动补 0；C 版要求 4 的倍数且 ≥ 8 ⇒ 在门面补
+    Array[int] tmp = []
+    for data to b { tmp.add(b) }
+    while tmp.len() % 4 != 0 or tmp.len() < 8 { tmp.add(0) }
+    return fast.xxtea_encrypt(key, tmp)
+}
+export func xxtea_decrypt(Array[int] key, Array[int] data):Array[int] {
+    _need()
+    return fast.xxtea_decrypt(key, data)
+}
+
+// ==================== RC4 / RC5 / Speck / Vigenère ====================
+export func rc4(Array[int] key, Array[int] data):Array[int] { _need(); return fast.rc4(key, data) }
+
+export func rc5_key_schedule(int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    return fast.rc5_schedule(_words_be([k0, k1, k2, k3]))
+}
+export func rc5_encrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.rc5_block(1, _words_be([k0, k1, k2, k3]), _words_be([a, b]))
+    return _unpack_be(mb)
+}
+export func rc5_decrypt_block(int a, int b, int k0, int k1, int k2, int k3):Array[int] {
+    _need()
+    Array[int] mb = fast.rc5_block(0, _words_be([k0, k1, k2, k3]), _words_be([a, b]))
+    return _unpack_be(mb)
+}
+export func rc5_ecb_encrypt(Array[int] key, Array[int] data):Array[int] { _need(); return fast.rc5_ecb_encrypt(key, data) }
+export func rc5_ecb_decrypt(Array[int] key, Array[int] ct):Array[int] { _need(); return fast.rc5_ecb_decrypt(key, ct) }
+
+export func speck_key_schedule(Array[int] key):Array[int] {
+    _need()
+    return fast.speck_schedule(strings.from_bytes(key))
+}
+export func speck_encrypt_block(int x, int y, Array[int] rk):Array[int] {
+    _need()
+    Array[int] mb = fast.speck_block(1, _words_le(rk), _words_le([x, y]))
+    return _unpack_le(mb)
+}
+export func speck_decrypt_block(int x, int y, Array[int] rk):Array[int] {
+    _need()
+    Array[int] mb = fast.speck_block(0, _words_le(rk), _words_le([x, y]))
+    return _unpack_le(mb)
+}
+export func speck_encrypt(Array[int] key, Array[int] data):Array[int] { _need(); return fast.speck_encrypt(key, data) }
+export func speck_decrypt(Array[int] key, Array[int] data):Array[int] { _need(); return fast.speck_decrypt(key, data) }
+
+export func vigenere_encrypt(string key, string text):string { _need(); return fast.vigenere(key, text, 1) }
+export func vigenere_decrypt(string key, string ciphertext):string { _need(); return fast.vigenere(key, ciphertext, -1) }
+
+// ==================== AES / CBC / GCM ====================
+export func hex_to_bytes(string hex):Array[int] { return _hb(hex) }
+export func bytes_to_hex(Array[int] data):string { return _bh(data) }
+
+export func pkcs7_pad_bytes(Array[int] data, int block):Array[int] {
+    Array[int] out = []
+    for data to b { out.add(b & 255) }
+    int pad = block - out.len() % block
+    for 1:pad to i { out.add(pad) }
+    return out
+}
+export func pkcs7_unpad_bytes(Array[int] data, int block):Array[int] {
+    if data.len() == 0 or data.len() % block != 0 { throw "PKCS7：长度不是块大小的整数倍" }
+    int pad = data[data.len() - 1]
+    if pad < 1 or pad > block { throw "PKCS7：填充非法" }
+    return data[0 : data.len() - pad - 1]
+}
+
+export func aes_encrypt_block(Array[int] plaintext, Array[int] key):Array[int] {
+    _need()
+    return fast.aes_encrypt_block(plaintext, key)
+}
+export func aes_decrypt_block(Array[int] ciphertext, Array[int] key):Array[int] {
+    _need()
+    return fast.aes_decrypt_block(ciphertext, key)
+}
+export func aes128_cbc_encrypt_bytes(Array[int] key16, Array[int] iv16, Array[int] pt):Array[int] {
+    _need()
+    return fast.aes_cbc_encrypt(key16, iv16, pt)
+}
+export func aes128_cbc_decrypt_bytes(Array[int] key16, Array[int] iv16, Array[int] ct):Array[int] {
+    _need()
+    return fast.aes_cbc_decrypt(key16, iv16, ct)
+}
 export func aes128_cbc_encrypt_str(Array[int] key16, Array[int] iv16, string plaintext):Array[int] {
-    return aes.aes128_cbc_encrypt_bytes(key16, iv16, strings.to_bytes(plaintext))
+    return aes128_cbc_encrypt_bytes(key16, iv16, strings.to_bytes(plaintext))
 }
 export func aes128_cbc_decrypt_str(Array[int] key16, Array[int] iv16, Array[int] ct):string {
-    return strings.from_bytes(aes.aes128_cbc_decrypt_bytes(key16, iv16, ct))
+    return strings.from_bytes(aes128_cbc_decrypt_bytes(key16, iv16, ct))
+}
+export func aes256_encrypt_block(Array[int] plaintext, Array[int] key32):Array[int] {
+    _need()
+    return fast.aes_encrypt_block(plaintext, key32)
+}
+export func aes256_decrypt_block(Array[int] ciphertext, Array[int] key32):Array[int] {
+    _need()
+    return fast.aes_decrypt_block(ciphertext, key32)
 }
 
-// ==================== hex ====================
-export func hex_to_bytes(string hex):Array[int] { return aes.hex_to_bytes(hex) }
-// ⚠ 形参不能叫 `bytes`（内置模块名，会遮蔽）；语义不变，只是改名
-export func bytes_to_hex(Array[int] data):string { return aes.bytes_to_hex(data) }
-
-// ==================== AES-256（2026-10-14 追加）====================
-// 与 AES-128 同一套核，只是 Nk=8 / Nr=14（老函数逐字未动，避免影响既有调用方）
-export func aes256_encrypt_block(Array[int] plaintext, Array[int] key32):Array[int] { return aes.aes256_encrypt_block(plaintext, key32) }
-export func aes256_decrypt_block(Array[int] ciphertext, Array[int] key32):Array[int] { return aes.aes256_decrypt_block(ciphertext, key32) }
-export func key_expansion_n(Array[int] key, int nk):Array[int] { return aes.key_expansion_n(key, nk) }
-
-// ==================== GCM / AEAD（2026-10-14 追加）====================
-// 密钥长度 16 ⇒ AES-128-GCM；32 ⇒ AES-256-GCM（按 key.len() 自动选择）。
-// `seal` 返回 **密文 || 标签(16 字节)**；`open` 先校验标签，不符**抛错**（AEAD 不交付未认证的明文）。
-// 信封把密文与标签拆成两个字段时用 `gcm_open_parts` / `gcm_tag_bytes`。
 export func aes_gcm_seal(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] pt):Array[int] {
-    return aes.aes_gcm_seal(key, nonce, aad, pt)
+    _need()
+    return fast.aes_gcm_seal(key, nonce, aad, pt)
 }
 export func aes_gcm_open(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] sealed):Array[int] {
-    return aes.aes_gcm_open(key, nonce, aad, sealed)
-}
-export func gcm_open_parts(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct, Array[int] tag):Array[int] {
-    return aes.gcm_open_parts(key, nonce, aad, ct, tag)
+    _need()
+    return fast.aes_gcm_open(key, nonce, aad, sealed)
 }
 export func gcm_tag_bytes(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct):Array[int] {
-    return aes.gcm_tag_bytes(key, nonce, aad, ct)
+    _need()
+    return fast.gcm_tag(key, nonce, aad, ct)
 }
-// GF(2^128) 乘法（GCM 口径）—— 供自测与"只需要 GHASH"的场景
-export func gcm_mul(Array[int] x, Array[int] y):Array[int] { return aes.gcm_mul(x, y) }
-export func ghash(Array[int] h, Array[int] data):Array[int] { return aes.ghash(h, data) }
+export func gcm_open_parts(Array[int] key, Array[int] nonce, Array[int] aad, Array[int] ct, Array[int] tag):Array[int] {
+    _need()
+    Array[int] sealed = []
+    for ct to b { sealed.add(b) }
+    for tag to b { sealed.add(b) }
+    return fast.aes_gcm_open(key, nonce, aad, sealed)
+}
+
+// ==================== 随机 ====================
+export func random_bytes(int n):Array[int] { _need(); return fast.random_bytes(n) }
+export func random_hex(int n):string { return _bh(random_bytes(n)) }
+export func isFastAvailable():bool { return fast.available() }
+export func fastLoadError():string { return fast.load_error() }
+
+// ==================== RSA：已移到 examples/crypto/rsa.leno ====================
+// 为什么不在模块里：RSA 的价值在"和外部互通"（OAEP/PKCS#1 + PEM/DER），
+// 而不是模幂本身的性能；而 C 侧要新写大数库，收益低、出错面大。
+// 纯 Leno 的完整实现（素数生成 / 模幂 / 签名验签 + 教科书向量）保留在
+// examples/crypto/rsa.leno，需要时直接抄过去用。
