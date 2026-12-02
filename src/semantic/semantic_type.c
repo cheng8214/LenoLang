@@ -188,6 +188,31 @@ static int binop_operand_maybe_numeric(TypeKind k) {
            k == TYPE_CLIB || k == TYPE_ANY || k == TYPE_UNKNOWN || k == TYPE_INFER;
 }
 
+// `==` / `in` 的「跨类型恒不相等」判据（2026-12-03，抽自 visit_expr.inc 的 == 诊断）。
+//   两侧静态类型都**具体**、且不属于同一可互比组 ⇒ 运行期按类型标记比较恒不相等。
+//   与 == 那条同口径：数值/bool 互比、enum 视作 int 都算可互比；any/face/Ptr/泛型 等一律放行。
+//   返回 1 = 确定恒不相等（== 恒 false / in 恒 false）；0 = 不敢断言（宁漏不误报）。
+int sem_kinds_definitely_unequal(TypeInfo* a, TypeInfo* b) {
+    if (!a || !b) return 0;
+    TypeKind lk = a->kind, rk = b->kind;
+    if (lk == TYPE_ENUM) lk = TYPE_INT;
+    if (rk == TYPE_ENUM) rk = TYPE_INT;
+    int lc = (lk != TYPE_ANY && lk != TYPE_UNKNOWN && lk != TYPE_INFER && lk != TYPE_POISON &&
+              lk != TYPE_NULL && lk != TYPE_FACE && lk != TYPE_CLIB && lk != TYPE_CFUNC &&
+              lk != TYPE_PTR && lk != TYPE_PTR_GENERIC && lk != TYPE_STR8 && lk != TYPE_STR16 &&
+              lk != TYPE_GENERIC_PARAM && lk != TYPE_MULTI_RET);
+    int rc = (rk != TYPE_ANY && rk != TYPE_UNKNOWN && rk != TYPE_INFER && rk != TYPE_POISON &&
+              rk != TYPE_NULL && rk != TYPE_FACE && rk != TYPE_CLIB && rk != TYPE_CFUNC &&
+              rk != TYPE_PTR && rk != TYPE_PTR_GENERIC && rk != TYPE_STR8 && rk != TYPE_STR16 &&
+              rk != TYPE_GENERIC_PARAM && rk != TYPE_MULTI_RET);
+    if (!lc || !rc) return 0;
+    if (lk == rk) return 0;
+    int lnum = plus_operand_is_numeric(lk) || lk == TYPE_BOOL || lk == TYPE_BIGINT;
+    int rnum = plus_operand_is_numeric(rk) || rk == TYPE_BOOL || rk == TYPE_BIGINT;
+    if (lnum && rnum) return 0;
+    return 1;
+}
+
 // 语义错误占位（见 semantic_internal.h）：错误已报过，别让下游再报一串派生类型错误 ✓
 void semantic_poison_expr(Ast* ast) {
     if (!ast) return;

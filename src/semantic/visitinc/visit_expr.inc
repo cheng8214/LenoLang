@@ -404,6 +404,38 @@
                     }
                 }
             }
+            // ★ 2026-12-03（压测）：`x in arr` / `x not in d` 的左侧类型与元素/键类型**确定不兼容**
+            //   ⇒ 运行期按类型标记比较恒 false（实测 `"x" in [1,2,3]`、`1 in Dict[string,int]`、
+            //   struct in Array[int] 都静默 false）。判据复用 == 的跨类型规则（宁漏不误报）。
+            {
+                int opi = ast->u.binop.op;
+                if ((opi == TOK_IN || opi == TOK_NOT_IN) &&
+                    ast->u.binop.l && ast->u.binop.r) {
+                    TypeInfo* lt = infer_expr_type(s, ast->u.binop.l);
+                    TypeInfo* rt = infer_expr_type(s, ast->u.binop.r);
+                    if (lt && rt) {
+                        TypeInfo* want = NULL;
+                        const char* what = NULL;
+                        if (rt->kind == TYPE_ARRAY && rt->element_type) {
+                            want = rt->element_type; what = "数组元素";
+                        } else if (rt->kind == TYPE_DICT && rt->key_type) {
+                            want = rt->key_type; what = "字典键";
+                        }
+                        if (want && sem_kinds_definitely_unequal(lt, want)) {
+                            char lbuf[128], wbuf[128];
+                            snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(lt));
+                            snprintf(wbuf, sizeof(wbuf), "%s", type_to_string(want));
+                            warning_add_at_fmt(WARN_CROSS_TYPE_EQ, ast->line, ast->column,
+                                "`%s` 左侧类型 '%s' 与%s类型 '%s' 不同 ⇒ 运行期按类型标记比较，"
+                                "结果恒为 %s —— 是类型写错了，还是想先转换？",
+                                (opi == TOK_IN) ? "in" : "not in", lbuf, what, wbuf,
+                                (opi == TOK_IN) ? "false" : "true");
+                        }
+                    }
+                    if (lt) type_free(lt);
+                    if (rt) type_free(rt);
+                }
+            }
             break;
         }
 

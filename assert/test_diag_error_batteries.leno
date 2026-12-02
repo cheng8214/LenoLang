@@ -973,5 +973,23 @@ main() {
         + "    print(_str(x) + \":\" + _str(y) + \":\" + _str(z) + \":\" + _str(m) + \":\" + _str(b))\n}\n")
     ce.expect_ok(m15arok, "合法数值运算（- * / % &）不得误报", "7:20:3:1:2")
 
-    print("test_diag_error_batteries passed（104 例）")
+    // ---- `in` / `not in` 左侧类型与元素/键类型不兼容 ⇒ 恒 false（2026-12-03 压测）----
+    //   实测 `"x" in [1,2,3]`、`1 in Dict[string,int]`、struct in Array[int] 都静默 false。
+    var m15in = dirs.join(m15dir, "m15_in_mismatch.leno")
+    files.write(m15in,
+        "main() {\n    Array[int] a = [1, 2]\n    bool b = \"x\" in a\n"
+        + "    Dict[string, int] d = {\"k\": 1}\n    bool c = 1 in d\n"
+        + "    print(_str(b) + _str(c))\n}\n")
+    ce.expect_warning(m15in, "in 左侧 string 与数组元素 int 不兼容要警告",
+        "`in` 左侧类型 'string' 与数组元素类型 'int' 不同", 3)
+    ce.expect_warning(m15in, "in 左侧 int 与字典键 string 不兼容要警告",
+        "`in` 左侧类型 'int' 与字典键类型 'string' 不同", 5)
+    var m15inok = dirs.join(m15dir, "m15_in_ok.leno")
+    files.write(m15inok,
+        "main() {\n    Array[int] a = [1, 2]\n    bool b = 2 in a\n"
+        + "    Dict[string, int] d = {\"k\": 1}\n    bool c = \"k\" in d\n"
+        + "    print(_str(b) + \":\" + _str(c))\n}\n")
+    ce.expect_ok(m15inok, "类型匹配的 in（数组元素 / 字典键）不得误报", "true:true")
+
+    print("test_diag_error_batteries passed（107 例）")
 }

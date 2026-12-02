@@ -134,6 +134,11 @@ void semantic_check_parallel_for_cb(Semantic* s, AstList* call_args, int line, i
 //   `as Box[string]` 恒成功。返回 1 仅当静态可判定"同 base 名、具体实参不同"（宁漏不误报）。
 int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b);
 
+// `==` / `in` 的「跨类型恒不相等」判据（唯一实现，2026-12-03 压测）。
+//   两侧静态类型都具体且不属于同一可互比组 ⇒ 返回 1（== 恒 false / in 恒 false）；
+//   数值/bool 互比、enum 视作 int 都算可互比；any/face/Ptr/泛型等一律放行（宁漏不误报）。
+int sem_kinds_definitely_unequal(TypeInfo* a, TypeInfo* b);
+
 // 目标类型是否"天然接受 null"（可空 / any / 泛型 / 句柄类 ⇒ 1；非空值类型 ⇒ 0）。
 //   可空流诊断的共用判据（原 static 于 semantic_visit_ast.c，2026-12-03 压测暴露给
 //   semantic_type.c 的 as 收窄诊断复用，避免复制句柄清单导致两处口径漂移）。
