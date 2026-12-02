@@ -318,10 +318,46 @@ static TypeInfo* infer_method_value_type(Semantic* s, const char* struct_name, c
     return fn;
 }
 
+// ★ 2026-12-02（parser 造错）：`sort` 比较器的**返回类型**必须是数字。
+//   此前只判"实参是函数"（形参 TYPE_FUNCTION），不判返回类型 ⇒
+//       a.sort(func(int x, int y) { return x < y })
+//   编译通过，运行到 sort 才抛「比较器必须返回数字」。这里在返回类型静态可见时提前拦住。
+//   推断复用既有助手：内联闭包 ⇒ 推函数体；命名函数 / 函数值 ⇒ 取其 TYPE_FUNCTION 的返回类型。
+//   推不出来（any / 泛型 / infer）⇒ 不判（宁漏勿误报）。
+void semantic_check_sort_comparator(Semantic* s, Ast* cb_ast, int line, int column) {
+    if (!cb_ast) return;
+    TypeInfo* ret = NULL;
+    if (cb_ast->kind == AST_FUNC_DEF) {
+        ret = infer_return_type_from_body(s, cb_ast->u.func.body);
+    } else {
+        TypeInfo* ft = infer_expr_type(s, cb_ast);
+        if (ft) {
+            if (ft->kind == TYPE_FUNCTION && ft->return_type) {
+                ret = type_copy(ft->return_type);
+            }
+            type_free(ft);
+        }
+    }
+    if (!ret) return;
+    TypeKind rk = ret->kind;
+    int numeric = (rk == TYPE_INT || rk == TYPE_FLOAT || rk == TYPE_BIGINT ||
+                   rk == TYPE_I8 || rk == TYPE_U8 || rk == TYPE_I16 || rk == TYPE_U16 ||
+                   rk == TYPE_I32 || rk == TYPE_U32 || rk == TYPE_I64 || rk == TYPE_U64 ||
+                   rk == TYPE_F32 || rk == TYPE_F64);
+    if (rk != TYPE_ANY && rk != TYPE_GENERIC_PARAM && rk != TYPE_INFER && !numeric) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "%s", type_to_string(ret));
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
+            "sort 的比较器必须返回**数字**（负数 ⇒ 排前、0 ⇒ 相等、正数 ⇒ 排后），"
+            "当前返回 %s —— 返回 bool/string 会让排序运行期才报错；"
+            "请写 `return if a < b then -1 else (if a > b then 1 else 0)`", buf);
+    }
+    type_free(ret);
+}
+
 // ============================================================================
 // 回调返回类型推断（**唯一实现**：map / reduce 的实例形态与模块形态共用）
-// ============================================================================
-// 为什么需要这个助手（v3.2.8）：`map` / `reduce` 的返回类型都取决于**回调的返回类型**，
+// ============================================================================// 为什么需要这个助手（v3.2.8）：`map` / `reduce` 的返回类型都取决于**回调的返回类型**，
 //   而这件事有**四种写法**：`arr.map(fn)` / `arr.reduce(fn, init)`（实例形态）与
 //   `arrays.map(arr, fn)` / `arrays.reduce(arr, fn, init)`（模块形态）。
 //   此前实例形态有一条"类型守卫"实现、模块形态**没有** ⇒ 同一操作两种写法精度不一致

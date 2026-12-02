@@ -2058,6 +2058,41 @@ main() { print(_str(E.B)) }
         "enum 成员显式值必须是编译期整数常量表达式", 1)
     ce.expect_no_warning(enumBadOut, "enum 非整数常量不再级联", "期望 '}' 结束 enum 定义")
 
+    // ---- ②e sort 比较器的返回类型必须是数字 ----
+    //   此前只判"实参是函数"⇒ 返回 bool/string 的写法编译通过、运行到 sort 才抛
+    //   「比较器必须返回数字」；现在能静态看见返回类型时提前报错。
+    var sortBool = dirs.join(work, "sort_cmp_bool.leno")
+    files.write(sortBool, @"main() {
+    var a = [3, 1, 2]
+    a.sort(func(int x, int y) { return x < y })
+    print(_str(a[0]))
+}
+")
+    ce.expect_error(sortBool, "sort 比较器返回 bool => 编译期报错",
+        "sort 的比较器必须返回", 3)
+
+    var sortStr = dirs.join(work, "sort_cmp_string.leno")
+    files.write(sortStr, @"main() {
+    var a = [3, 1, 2]
+    a.sort(func(int x, int y) { return ""x"" })
+    print(_str(a[0]))
+}
+")
+    ce.expect_error(sortStr, "sort 比较器返回 string => 编译期报错",
+        "sort 的比较器必须返回", 3)
+
+    // 正向对照：返回 int / float / 推荐三元写法的比较器照常放行
+    var sortOk = dirs.join(work, "sort_cmp_ok.leno")
+    files.write(sortOk, @"main() {
+    var a = [3, 1, 2]
+    a.sort(func(int x, int y) { return x - y })
+    a.sort(func(int x, int y) { return _float(x) - _float(y) })
+    a.sort(func(int x, int y) { return if x < y then -1 else (if x > y then 1 else 0) })
+    print(_str(a[0]))
+}
+")
+    ce.expect_ok(sortOk, "sort 数字比较器不得误报", "1")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 

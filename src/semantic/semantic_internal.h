@@ -386,6 +386,10 @@ void semantic_check_dict_method_key(Semantic* s, TypeInfo* obj_type, const char*
 void semantic_check_channel_send_type(Semantic* s, TypeInfo* obj_type, const char* method_name,
                                       AstList* args, int line, int column);
 
+// ★ 2026-12-02：`sort` 比较器的**返回类型**必须是数字（负数/0/正数）。返回 bool/string
+//   会让排序在运行期才报错；返回类型推不出来（any / 泛型）⇒ 不判（宁漏勿误报）。
+void semantic_check_sort_comparator(Semantic* s, Ast* cb_ast, int line, int column);
+
 // 数组索引赋值类型检查工具函数
 int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_type, int line, int column);
 

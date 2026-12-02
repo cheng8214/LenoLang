@@ -1450,6 +1450,15 @@
                                             
                                             TypeInfo* arg_type = infer_expr_type(s, ast->u.call.args.items[i]);
 
+                                            // ★ 2026-12-02（parser 造错）：**sort 比较器的返回类型**
+                                            //   此前只判"实参是函数"，不判返回类型 ⇒
+                                            //   `a.sort(func(int x, int y) { return x < y })` 编过、运行期才抛。
+                                            //   推断与报错统一在 semantic_type.c（见该函数注释）。
+                                            if (strcmp(method_name, "sort") == 0 && i == 0) {
+                                                semantic_check_sort_comparator(s, ast->u.call.args.items[i],
+                                                                               ast->line, ast->column);
+                                            }
+
                                             // ★ 泛型参数 → 具体类型 native 形参：**拦**（元素 mutator 除外，见 helper 注释）
                                             if (!type_utils_is_array_element_mutator(method_name)) {
                                                 char callee[256];

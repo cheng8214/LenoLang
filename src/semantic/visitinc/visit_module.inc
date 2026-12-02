@@ -1649,6 +1649,13 @@
                                 TypeKind expected_param_type = native_get_instance_method_param_type(obj_type_name, method_name, i);
                                 TypeInfo* arg_type = infer_expr_type(s, ast->u.module_call.args.items[i]);
 
+                                // ★ 2026-12-02：`arr.sort(cmp)` 比较器的返回类型必须是数字
+                                //   （语句位置入口；表达式位置见 visit_expr.inc，模块形态见本文件下方）
+                                if (strcmp(method_name, "sort") == 0 && i == 0) {
+                                    semantic_check_sort_comparator(s, ast->u.module_call.args.items[i],
+                                                                   ast->line, ast->column);
+                                }
+
                                 // ★ 泛型参数 → 具体类型 native 形参：**拦**（2026-10-02）
                                 //   ⚠ 容器元素 mutator（add/insert/set）跳过：那是"存入"（Value 带 tag、不越界）✓
                                 if (!type_utils_is_array_element_mutator(method_name) &&

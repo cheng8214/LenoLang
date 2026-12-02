@@ -71,19 +71,9 @@ main() {
     ter.sort(func(int x, int y) { return if x < y then -1 else (if x > y then 1 else 0) })
     assert_eq(_str(ter), "[1, 2, 3]", "if/then/else 比较器可用")
 
-    // ⑨ 比较器返回 **bool / string** ⇒ 运行时错误，且数组保持原样
-    //   （2026-11-15 前：所有比较都当"相等" ⇒ 排序**静默失效**，实测 a 仍是 [3,1,2] ✗）
-    Array[int] bad1 = [3, 1, 2]
-    int tb = 0
-    try { bad1.sort(func(int x, int y) { return x < y }) } catch e1 { tb += 1 }
-    assert_eq(tb, 1, "返回 bool 的比较器必须抛错")
-    assert_eq(_str(bad1), "[3, 1, 2]", "抛错后数组保持原样")
-
-    Array[int] bad2 = [3, 1, 2]
-    int ts = 0
-    try { bad2.sort(func(int x, int y) { return "x" }) } catch e2 { ts += 1 }
-    assert_eq(ts, 1, "返回 string 的比较器必须抛错")
-    assert_eq(_str(bad2), "[3, 1, 2]", "抛错后数组保持原样")
+    // ⑨ 比较器返回 **bool / string** —— 2026-12-02 起改为**编译期报错**
+    //   （此前要运行到 sort 才抛；回归用例见 test_diag_static_errors 的 ②e）。
+    //   运行期兜底仍保留在 arrays.c（比较器返回 any 时只能到运行期才知道）。
 
     // ⑩ 比较器中途抛异常 ⇒ 异常照常抛出，数组**不留半排序中间态**（此前 [5,3,1,4,2] ⇒ 被改成别的顺序）
     Array[int] mid = [5, 3, 1, 4, 2]
