@@ -2124,6 +2124,28 @@ main() { print(_str(E.B)) }
 ")
     ce.expect_ok(strlenOk, "字符串方法带括号照常", "6|abcd")
 
+    // ---- ②g 字符串索引必须是整数（浮点下标此前静默截断）----
+    //   `"abc"[1.5]` 编译通过、运行期把 1.5 截成 1 ⇒ 输出 'b'，零提示；
+    //   数组那条早就有检查，字符串这条一直漏着。
+    var strFloatIdx = dirs.join(work, "str_float_index.leno")
+    files.write(strFloatIdx, @"main() {
+    var s = ""abc""
+    print(s[1.5])
+}
+")
+    ce.expect_error(strFloatIdx, "字符串 s[1.5] => 编译期报错",
+        "字符串索引必须是整数类型", 3)
+
+    // 正向对照：整数下标 / 枚举下标（枚举 = int）照常
+    var strIdxOk = dirs.join(work, "str_index_ok.leno")
+    files.write(strIdxOk, @"enum E { A = 0; B = 1 }
+main() {
+    var s = ""abc""
+    print(s[1] + s[E.B])
+}
+")
+    ce.expect_ok(strIdxOk, "整数 / 枚举下标照常", "bb")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 

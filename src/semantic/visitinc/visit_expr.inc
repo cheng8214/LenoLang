@@ -2739,6 +2739,22 @@
                 if (index_type) type_free(index_type);
             }
 
+            // ★ 2026-12-02（parser 造错）：**字符串索引必须是整数** ——
+            //   此前只对数组做了这条检查，字符串没查 ⇒ `"abc"[1.5]` 编译通过，
+            //   运行期把 1.5 静默截成 1（实测输出 'b'，零提示 ✗）。
+            if (obj_type && obj_type->kind == TYPE_STRING &&
+                ast->u.index.index->kind != AST_STRING) {
+                TypeInfo* sidx_type = infer_expr_type(s, ast->u.index.index);
+                if (sidx_type && !type_is_integer_kind(sidx_type->kind) &&
+                    sidx_type->kind != TYPE_ANY) {
+                    error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                        "字符串索引必须是整数类型，实际为 %s —— 下标不会自动取整"
+                        "（`s[1.5]` 会被静默截成 `s[1]`）",
+                        type_kind_to_string(sidx_type->kind));
+                }
+                if (sidx_type) type_free(sidx_type);
+            }
+
             // 检查：**struct** 的索引必须是字符串字段名（v3.2.8）
             //   背景：`s.field` 在语义层被转成 `s["field"]`（见 VM 07_collections.inc 的注释），
             //   所以 struct 的**唯一**合法索引形态就是字符串字段名。此前这里只有"数组索引必须整数"
