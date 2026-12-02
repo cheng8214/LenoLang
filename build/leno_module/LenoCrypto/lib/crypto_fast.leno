@@ -1,8 +1,8 @@
-// crypto_fast.leno —— 原生加速层（crypto_native.dll / .so）的可选封装
+// crypto_fast.leno —— 原生库 crypto_native.dll / .so 的加载与封装
 //
-// 为什么是"可选"：LenoCrypto 的纯 Leno 实现已经过官方向量 + 对拍（只是慢），
-//   原生库缺失/加载失败时必须**照常可用** ⇒ 本文件只负责"能加载就用"，失败返回 false，
-//   由门面 Crypto.leno 决定走哪条路。
+// ⚠ 2026-12-02 起原生库是**必需**的：纯 Leno 算法已从模块删除（参考实现搬到
+//   examples/crypto/）。加载失败时 `available()` 返回 false、门面里每次调用都会抛出
+//   "原生库未加载"，不会再静默退回慢速实现。
 //
 // 库的查找顺序（与 LenoMusic 同一套思路）：
 //   1. 平台相对路径 win/crypto_native.dll（ffi.load 会按模块目录解析）
