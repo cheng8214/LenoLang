@@ -1389,5 +1389,21 @@ main() { print(""m"") }
     ce.expect_error(extImpl, "struct implements => 点名改用 impl",
         "implements", 2)
 
+    // ---- ㊿g `switch x, y`（多表达式）----
+    //   此前只报「switch 语句体必须用大括号」，落点在 ',' 上，看不出真因。
+    var swComma = dirs.join(work, "switch_comma_subject.leno")
+    files.write(swComma, @"main() {
+    var x = 1
+    var y = 2
+    switch x, y {
+        case 1 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outSwComma = ce.expect_error(swComma, "switch x, y => 点名只接受一个表达式",
+        "switch 只接受**一个**表达式", 4)
+    ce.expect_no_warning(outSwComma, "switch x, y 不再级联", "case` 只能写在 switch")
+
     print("test_diag_parse_hints passed")
 }

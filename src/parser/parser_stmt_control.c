@@ -1032,6 +1032,21 @@ Ast* parse_switch_stmt(Parser* p) {
     Ast* expr = parse_expression(p);
     // ★ 2026-10-30：表达式解析失败会返回 NULL（已报「期望表达式」）⇒ 不能继续解引用。
     if (!expr) return NULL;
+
+    // ★ 2026-12-02（parser 造错）：`switch x, y { … }`（多表达式）。
+    //   此前逗号留给后面的"switch 体必须用大括号"⇒ 报在 `,` 上、看不出真因。
+    //   switch 只匹配一个表达式；多值请写 `case 1, 2`，组合条件请用 if / eif。
+    if (p->lex.current.type == TOK_COMMA) {
+        error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+            "switch 只接受**一个**表达式（`switch x { … }`）—— 要匹配多个值请写 "
+            "`case 1, 2 { … }`；多个条件组合请改用 if / eif");
+        // 错误恢复：吃掉逗号与后续表达式，直到 '{'
+        while (p->lex.current.type == TOK_COMMA) {
+            lexer_next(&p->lex);   // ','
+            Ast* extra = parse_expression(p);
+            if (extra) ast_free(extra);
+        }
+    }
     
     // 提取 switch 表达式的变量名（用于 case is Type 的类型收窄）
     char* switch_var_name = NULL;
