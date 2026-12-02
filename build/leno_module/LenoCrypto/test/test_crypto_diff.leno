@@ -1,0 +1,65 @@
+// LenoCrypto 对拍测试：拿固定的随机用例（diff_cases.txt）逐条比对
+//   用例由 Python 的 hashlib / hmac + RFC 8439 参考实现生成（seed=42，可复现），
+//   覆盖 sha1/sha256/sha512、hmac-sha1/256/512、pbkdf2、hkdf、poly1305、chacha20、AEAD。
+//   跑：build\leno.exe build\leno_module\LenoCrypto\test\test_crypto_diff.leno build\leno_module\LenoCrypto\test
+import strings
+import files
+import dirs
+import "Crypto" as crypto
+
+func h2b(string h):Array[int] { return strings.to_bytes(strings.from_hex(h)) }
+func b2h(Array[int] b):string { return strings.from_bytes(b).to_hex() }
+
+main() {
+    string path = dirs.join(_str(dirs.script_dir()), "diff_cases.txt")
+    if not files.exists(path) { throw "找不到对拍用例：" + path }
+    var raw = files.read(path)
+
+    int ok = 0
+    int bad = 0
+    int line_no = 0
+    for strings.lines(_str(raw)) to ln {
+        line_no += 1
+        string s = _str(ln).trim()
+        if s == "" or strings.starts_with(s, "#") { continue }
+        Array[string] p = strings.split(s, "|")
+        string alg = p[0]
+        var got = ""
+        if alg == "sha1" {
+            got = crypto.sha1(strings.from_bytes(h2b(p[1])))
+        } else if alg == "sha256" {
+            got = b2h(crypto.sha256_bytes(h2b(p[1])))
+        } else if alg == "sha512" {
+            got = b2h(crypto.sha512_bytes(h2b(p[1])))
+        } else if alg == "hmac_sha1" {
+            got = b2h(crypto.hmac_sha1_bytes(h2b(p[1]), h2b(p[2])))
+        } else if alg == "hmac_sha256" {
+            got = crypto.hmac_sha256_bytes(h2b(p[1]), strings.from_bytes(h2b(p[2])))
+        } else if alg == "hmac_sha512" {
+            got = b2h(crypto.hmac_sha512_bytes(h2b(p[1]), h2b(p[2])))
+        } else if alg == "pbkdf2_sha256" {
+            got = b2h(crypto.pbkdf2_sha256_bytes(h2b(p[1]), h2b(p[2]), _int(p[3]), _int(p[4])))
+        } else if alg == "hkdf" {
+            got = b2h(crypto.hkdf_sha256(h2b(p[1]), h2b(p[2]), h2b(p[3]), _int(p[4])))
+        } else if alg == "poly1305" {
+            got = b2h(crypto.poly1305(h2b(p[1]), h2b(p[2])))
+        } else if alg == "chacha20" {
+            got = b2h(crypto.chacha20_xor(h2b(p[1]), h2b(p[2]), _int(p[3]), h2b(p[4])))
+        } else if alg == "aead" {
+            got = b2h(crypto.chacha20_poly1305_seal(h2b(p[1]), h2b(p[2]), h2b(p[3]), h2b(p[4])))
+        } else {
+            throw "未知算法：" + alg + "（第 " + _str(line_no) + " 行）"
+        }
+
+        string want = p[p.len() - 1]
+        if got != want {
+            bad += 1
+            print("MISMATCH 第 " + _str(line_no) + " 行 " + alg
+                + "\n  期望 " + want + "\n  实际 " + got)
+        } else {
+            ok += 1
+        }
+    }
+    if bad > 0 { throw "对拍失败 " + _str(bad) + " 条（ok=" + _str(ok) + "）" }
+    print("test_crypto_diff passed（" + _str(ok) + " 条全一致）")
+}
