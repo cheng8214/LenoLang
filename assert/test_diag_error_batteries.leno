@@ -923,5 +923,23 @@ main() {
         + "    print(\"B=\" + _str(m) + \":\" + _str(bare) + \":\" + _str(c.n))\n}\n")
     ce.expect_ok(m15boxok, "泛型 struct 同实参 is/as 与裸 is Box 不得误报", "B=true:true:0")
 
-    print("test_diag_error_batteries passed（97 例）")
+    // ---- `??` 右侧默认值的类型必须能赋给左侧非空类型（2026-12-03 压测）----
+    //   修前完全忽略右侧类型：`int? x; int z = x ?? "str"` 编译全绿、运行期 z 实际是
+    //   string（type(z) 实测 "string"，静默破坏静态类型）；`var v = y ?? 1.5` 的 v 静态
+    //   int、实际 float。只查「左侧具体 + 右侧非空具体」，可空/any/泛型/null 一律放过。
+    var m15coal = dirs.join(m15dir, "m15_coalesce_bad.leno")
+    files.write(m15coal,
+        "main() {\n    int? x = null\n"
+        + "    int z = x ?? \"str\"\n    print(_str(z))\n}\n")
+    ce.expect_error(m15coal, "?? 右侧默认值类型要能赋给左侧非空类型",
+        "`??` 右侧默认值的类型不匹配", 3)
+    var m15coalok = dirs.join(m15dir, "m15_coalesce_ok.leno")
+    files.write(m15coalok,
+        "main() {\n    int? a = null\n    int z = a ?? 7\n"
+        + "    float? b = null\n    float f = b ?? 0\n"
+        + "    string? s = null\n    string t = s ?? \"d\"\n"
+        + "    print(_str(z) + \":\" + _str(f) + \":\" + t)\n}\n")
+    ce.expect_ok(m15coalok, "?? 两侧类型一致（int/float/string）不得误报", "7:0:d")
+
+    print("test_diag_error_batteries passed（99 例）")
 }

@@ -2454,15 +2454,40 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     //     语义依据：right 是"左为空时的默认值"，通常就代表调用方期望的类型
                     //     ⇒ `opts["w"] ?? 360` 应推 int。原来一律用 left ⇒ 得到 any，
                     //     于是 `int w = opts["w"] ?? 360` 编译失败，只能写 `_int(...)` 中转 ✗
+                    int from_left = 0;
                     if (left && left->kind != TYPE_ANY && left->kind != TYPE_UNKNOWN) {
                         result = type_copy(left);
                         if (left->nullable) { result->nullable = 0; }
+                        from_left = 1;
                     } else if (right && right->kind != TYPE_ANY && right->kind != TYPE_UNKNOWN) {
                         result = type_copy(right);
                     } else if (left) {
                         result = type_copy(left);
                     } else {
                         result = type_new(TYPE_ANY);
+                    }
+                    // ★ 2026-12-03（压测）：右侧默认值的类型必须能赋给**左侧非空类型** ——
+                    //   此前完全忽略右侧类型 ⇒ `int? x; int z = x ?? "str"` 编译全绿、
+                    //   运行期 z 实际是 string（`type(z)` 实测 "string"，静默破坏静态类型）；
+                    //   `int? y; var v = y ?? 1.5` 的 v 静态 int、实际 float。
+                    //   只查「左侧非空类型具体 + 右侧非空且具体」：右侧可空/any/泛型/null 一律放过
+                    //   （`a ?? b` 两侧都可空这类合法写法不能误报；宁漏不误报）。
+                    if (from_left && result &&
+                        result->kind != TYPE_ANY && result->kind != TYPE_UNKNOWN &&
+                        result->kind != TYPE_INFER && result->kind != TYPE_NULL &&
+                        result->kind != TYPE_GENERIC_PARAM &&
+                        right && right->kind != TYPE_NULL && right->kind != TYPE_ANY &&
+                        right->kind != TYPE_UNKNOWN && right->kind != TYPE_INFER &&
+                        right->kind != TYPE_GENERIC_PARAM && !right->nullable &&
+                        !type_is_compatible(result, right)) {
+                        char lbuf[128], rbuf[128];
+                        snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(result));
+                        snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(right));
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "`??` 右侧默认值的类型不匹配：左侧非空类型是 '%s'，右侧是 '%s' —— "
+                            "左侧为空时这个默认值会**原样流入**，而静态类型仍是 '%s'"
+                            "（运行期真实值会与之不符）✗。请让两侧类型一致，或显式转换"
+                            "（_int / _str / as）", lbuf, rbuf, lbuf);
                     }
                     break;
                 }
