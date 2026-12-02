@@ -823,15 +823,56 @@ void semantic_check_printf_style(const char* callee, AstList* args, int line, in
 //   （扫描器不记方法默认值）⇒ 查少了会对"带默认值的方法"误报。
 // 泛型参数（TYPE_GENERIC_PARAM，未约束）与 any 一律跳过 ⇒ 不误报。
 // 返回：1 = 找到占位符并已按它检查；0 = 没有占位符（无从检查）。
+// ★ 2026-12-02（M15 同款收尾）：把方法形参类型里与**接收者泛型实参**对应的类型形参代入。
+//   `Box[SongRow]` 调 `put(Array[T] xs)` ⇒ `Array[T]` 代入成 `Array[SongRow]` 再判；
+//   返回**独立副本**（调用方 type_free）；没有可代入的形参或参数为 NULL ⇒ 返回 NULL（表示原样用）。
+//   ⚠ 代入后仍可能含占位符（接收者自己就是 `Box[T]`、T 未实例化）⇒ 调用方照旧用
+//     semantic_type_has_placeholder_param 跳过，不会误报。
+static TypeInfo* method_param_substitute_generics(TypeInfo* t, char** names,
+                                                  TypeInfo** args, int n) {
+    if (!t || n <= 0 || !names || !args) return NULL;
+    TypeInfo* cur = type_copy(t);
+    if (!cur) return NULL;
+    int changed = 0;
+    for (int i = 0; i < n; i++) {
+        if (!names[i] || !args[i]) continue;
+        TypeInfo* next = type_substitute(cur, names[i], args[i]);
+        type_free(cur);
+        cur = next;
+        changed = 1;
+    }
+    if (!changed) { type_free(cur); return NULL; }
+    return cur;
+}
+
 int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_name,
                                                 const char* method_name, AstList* args,
-                                                int line, int column) {
+                                                int line, int column, TypeInfo* receiver_type) {
     if (!s || !struct_name || !method_name || !args) return 0;
 
     char method_key[BUFFER_MEDIUM];
     snprintf(method_key, sizeof(method_key), "%s::%s", struct_name, method_name);
     Ast* ph = func_table_find(&s->func_table, method_key);
     int arity = args->count;
+
+    // 接收者的泛型实参 + struct 定义里的类型形参名（借指针，不分配）
+    char** gp_names = NULL;
+    TypeInfo** gp_types = NULL;
+    int gp_count = 0;
+    if (receiver_type && receiver_type->generic_count > 0 && receiver_type->generic_args) {
+        for (int mi = 0; mi < s->imported_module_count; mi++) {
+            ImportedModuleInfo* mod = &s->imported_modules[mi];
+            if (!mod->sym_table) continue;
+            ModuleStructSymbol* ss = module_symbol_table_find_struct(mod->sym_table, struct_name);
+            if (ss && ss->type_param_count > 0 && ss->type_param_names &&
+                ss->type_param_count == receiver_type->generic_count) {
+                gp_names = ss->type_param_names;
+                gp_types = receiver_type->generic_args;
+                gp_count = ss->type_param_count;
+                break;
+            }
+        }
+    }
 
     if (ph && ph->u.func.param_types) {
 
@@ -845,13 +886,22 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
     }
 
     for (int i = 0; i < arity; i++) {
-        TypeInfo* expected_type = ph->u.func.param_types[i + 1];   // +1 跳过 self
-        if (!expected_type || expected_type->kind == TYPE_ANY ||
-            expected_type->kind == TYPE_GENERIC_PARAM) continue;
-        // ★ v52：类型树里还有未代入的类型形参（`Array[T]`、`Dict[K,V]`）⇒ 跳过该位 ——
+        TypeInfo* expected_raw = ph->u.func.param_types[i + 1];   // +1 跳过 self
+        if (!expected_raw || expected_raw->kind == TYPE_ANY ||
+            expected_raw->kind == TYPE_GENERIC_PARAM) continue;
+        // ★ 2026-12-02（M15 同款）：接收者带泛型实参（`Box[SongRow]`）时把形参里的
+        //   `Array[T]` 代入成 `Array[SongRow]` 再判 —— 否则含 T 的位整位跳过，
+        //   `b.put([row])`（row 是 Array[string]）编过、运行期才炸。
+        TypeInfo* substituted = method_param_substitute_generics(expected_raw, gp_names,
+                                                                 gp_types, gp_count);
+        TypeInfo* expected_type = substituted ? substituted : expected_raw;
+        // ★ v52：代入后仍有未代入的类型形参（接收者自身是 `Box[T]`）⇒ 跳过该位 ——
         //   占位符里的 `T` 占位与真类型比必然误报（与 face 那支 face_param_placeholder_unresolved
         //   同一口径：判不了就不报）✓
-        if (semantic_type_has_placeholder_param(expected_type)) continue;
+        if (semantic_type_has_placeholder_param(expected_type)) {
+            if (substituted) type_free(substituted);
+            continue;
+        }
 
         // ---- 保守闸门：宁漏不误报（误报会破坏合法代码）----
         // 占位符的参数类型来自扫描器，**聚合类型（struct/face/cstruct/clib）的名字常不全**
@@ -872,6 +922,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                     !expected_type->struct_name || !probe_type->struct_name ||
                     strchr(expected_type->struct_name, '.') || strchr(probe_type->struct_name, '.')) {
                     type_free(probe_type);
+                    if (substituted) type_free(substituted);
                     continue;
                 }
             }
@@ -891,6 +942,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                     expected_type, arg_type, method_name, idx_str, NULL));
         }
         if (arg_type) type_free(arg_type);
+        if (substituted) type_free(substituted);
     }
         return 1;
     }
@@ -922,8 +974,12 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
             for (int i = 0; i < arity; i++) {
                 // ★ v52（M15 第二段）：有**完整**参数类型就按它判（能覆盖 `Array[SongRow]`
                 //   的元素类型）—— 下面那条只有裸 Kind + 聚合名，元素/键值类型判不了 ✓
-                TypeInfo* full = (ssym->methods[k].param_type_infos)
+                TypeInfo* full_raw = (ssym->methods[k].param_type_infos)
                                      ? ssym->methods[k].param_type_infos[i] : NULL;
+                // ★ 2026-12-02：接收者带泛型实参时先代入 `Array[T]` → `Array[SongRow]`
+                TypeInfo* full_sub = method_param_substitute_generics(full_raw, gp_names,
+                                                                      gp_types, gp_count);
+                TypeInfo* full = full_sub ? full_sub : full_raw;
                 if (full && !semantic_type_has_placeholder_param(full)) {
                     TypeInfo* at = infer_expr_type(s, args->items[i]);
                     if (at && at->kind != TYPE_ANY &&
@@ -935,8 +991,10 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                                 full, at, method_name, idx_full, NULL));
                     }
                     if (at) type_free(at);
+                    if (full_sub) type_free(full_sub);
                     continue;
                 }
+                if (full_sub) type_free(full_sub);
                 if (!ssym->methods[k].param_types) break;
                 TypeKind ek = ssym->methods[k].param_types[i];
                 if (ek == TYPE_ANY) continue;

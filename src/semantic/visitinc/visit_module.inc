@@ -1408,7 +1408,8 @@
                                 // semantic_type_utils.c 的 semantic_check_method_args_from_placeholder。
                                 semantic_check_method_args_from_placeholder(
                                     s, obj_type->struct_name, method_name,
-                                    &ast->u.module_call.args, ast->line, ast->column);
+                                    &ast->u.module_call.args, ast->line, ast->column,
+                                    obj_type);
                             }
                         }
 

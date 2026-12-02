@@ -336,5 +336,47 @@ main() {
         + "    print(\"R=\" + _str(m.takeBox(b)))\n}\n")
     ce.expect_ok(m15gen_ok, "泛型实参一致时不得误报", "R=1")
 
-    print("test_diag_error_batteries passed（37 例）")
+    // ---- 泛型 **struct 实例方法** 形参里的 T 也要代入（2026-12-02，M15 同款收尾）----
+    //   修前：占位符里的 `Array[T]` 含未代入形参 ⇒ 整位跳过 ⇒ `Box[SongRow].put([row])`
+    //   （row 是 Array[string]）编译通过、运行期才炸。现在接收者 `Box[SongRow]` 的
+    //   泛型实参把 T 代入成 SongRow 再判（接收者自身是 `Box[T]` 时仍跳过，不误报）。
+    files.write(dirs.join(m15dir, "m15_gmeta_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Box[T] {\n"
+        + "    T v = null\n"
+        + "    func first(Array[T] xs): T { return xs[0] }\n"
+        + "    func put(Array[T] xs): int { return xs.len() }\n"
+        + "}\n")
+    var m15gm_bad = dirs.join(m15dir, "m15_gmeta_bad.leno")
+    files.write(m15gm_bad,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(b.put([row])))\n}\n")
+    ce.expect_error(m15gm_bad, "泛型 struct 实例方法：T 代入后仍要检查元素类型（M15 同款）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 8)
+
+    // 正向对照 A：实参一致时必须通过
+    var m15gm_ok = dirs.join(m15dir, "m15_gmeta_ok.leno")
+    files.write(m15gm_ok,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[SongRow] xs = []\n"
+        + "    print(\"P=\" + _str(b.put(xs)))\n}\n")
+    ce.expect_ok(m15gm_ok, "泛型 struct 实例方法：实参一致时不得误报", "P=0")
+
+    // 正向对照 B：泛型函数体内接收者是 `Box[T]`（T 未实例化）⇒ 该位必须照旧跳过
+    var m15gm_ok2 = dirs.join(m15dir, "m15_gmeta_ok2.leno")
+    files.write(m15gm_ok2,
+        "import \"m15_gmeta_mod.leno\" as m\nuse m.SongRow\nuse m.Box\n\n"
+        + "func wrap[T](Box[T] b, Array[T] xs): int { return b.put(xs) }\n\n"
+        + "main() {\n"
+        + "    Box[SongRow] b = new Box[SongRow]()\n"
+        + "    Array[SongRow] xs = []\n"
+        + "    print(\"W=\" + _str(wrap[SongRow](b, xs)))\n}\n")
+    ce.expect_ok(m15gm_ok2, "泛型函数体内 Box[T] 的 T 位不得误报", "W=0")
+
+    print("test_diag_error_batteries passed（38 例）")
 }

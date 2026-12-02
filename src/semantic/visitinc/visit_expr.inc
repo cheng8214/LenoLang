@@ -1862,7 +1862,8 @@
                                 // 走**共享实现** —— visit_module.inc 里那份拷贝同样调它，不再各写一份。
                                 semantic_check_method_args_from_placeholder(
                                     s, receiver_type->struct_name, method_name,
-                                    &ast->u.call.args, ast->line, ast->column);
+                                    &ast->u.call.args, ast->line, ast->column,
+                                    receiver_type);
                             }
                         }
                         type_free(receiver_type);

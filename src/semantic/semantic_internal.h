@@ -100,10 +100,13 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
 // 本函数改用 semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）
 // 做"参数过多 + 逐参类型"检查（不查参数不足：占位符不记默认值个数）。
+// receiver_type：调用点的**接收者静态类型**（可空）。泛型 struct 的 `Box[SongRow]` 要把
+//   形参里的 `Array[T]` 代入成 `Array[SongRow]` 再判 —— 否则含 T 的位整位跳过，
+//   `b.put([row])`（row 是 Array[string]）会编过、运行期才炸（2026-12-02 M15 同款）。
 // 返回：1 = 按占位符检查过；0 = 没有占位符。
 int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_name,
                                                 const char* method_name, AstList* args,
-                                                int line, int column);
+                                                int line, int column, TypeInfo* receiver_type);
 
 // 类型树里含**未约束的类型形参**（TYPE_GENERIC_PARAM）？
 //   ★ 2026-12-02（M15，`.lenosymc` v51）：跨模块参数检查要按 `ModuleFuncSymbol::param_type_infos`
