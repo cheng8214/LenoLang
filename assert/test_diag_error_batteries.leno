@@ -558,5 +558,23 @@ main() {
     ce.expect_error(m15gret, "泛型方法返回类型：显式类型实参要代入（返回 SongRow 不能赋给 string）",
         "变量 's' 声明类型与初始化值类型不匹配", 7)
 
-    print("test_diag_error_batteries passed（55 例）")
+    // ---- 安全访问 `u?.m(args)` 的方法实参也要检查（2026-12-02 压测发现）----
+    //   修前 AST_SAFE_ACCESS 只 visit 实参、**从不比对签名** ⇒ `Util? u; u?.take("hello")`
+    //   （take 要 SongRow）编译全绿、运行期才炸；同文件与跨模块都中招。
+    var m15safe = dirs.join(m15dir, "m15_safe_bad.leno")
+    files.write(m15safe,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "main() {\n    Util? u = new Util()\n    print(_str(u?.take(\"hello\")))\n}\n")
+    ce.expect_error(m15safe, "安全访问 u?.m(args) 的实参也要类型检查",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 8)
+    var m15safe_ok = dirs.join(m15dir, "m15_safe_ok.leno")
+    files.write(m15safe_ok,
+        "struct SongRow { int id = 0 }\nstruct Util {\n    int n = 0\n"
+        + "    func take(SongRow x): int { return 1 }\n}\n"
+        + "main() {\n    Util? u = new Util()\n    SongRow s = new SongRow()\n"
+        + "    print(\"S=\" + _str(u?.take(s)))\n}\n")
+    ce.expect_ok(m15safe_ok, "安全访问实参一致时不得误报", "S=1")
+
+    print("test_diag_error_batteries passed（57 例）")
 }

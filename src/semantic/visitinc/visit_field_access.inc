@@ -511,6 +511,26 @@
                         }
                     }
                 }
-                if (obj_type) type_free(obj_type);
+                if (obj_type) {
+                    // ★ 2026-12-02（压测发现）：`u?.m(args)` 此前**只 visit 实参、从不比对签名**
+                    //   ⇒ `Util? u; u?.take("hello")`（take 要 SongRow）编译全绿、运行期才炸
+                    //   （同文件 / 跨模块都中招；普通 `u.m(...)` 两条路径都查）。
+                    //   复用共享检查器：struct 走占位符/符号表（含 v55 的方法类型形参代入），
+                    //   face 走 face 方法检查。判不了的类型（native 等）由检查器自行跳过，不误报。
+                    if (ast->u.safe_access.is_call) {
+                        if (obj_type->kind == TYPE_FACE) {
+                            semantic_check_face_method_args(s, obj_type->struct_name, name,
+                                                            &ast->u.safe_access.args,
+                                                            ast->line, ast->column, obj_type);
+                        } else {
+                            semantic_check_method_args_from_placeholder(
+                                s, obj_type->struct_name, name,
+                                &ast->u.safe_access.args, ast->line, ast->column, obj_type,
+                                ast->u.safe_access.generic_type_args,
+                                ast->u.safe_access.generic_type_count);
+                        }
+                    }
+                    type_free(obj_type);
+                }
             }
             break;
