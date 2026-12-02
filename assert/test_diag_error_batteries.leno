@@ -940,6 +940,13 @@ main() {
         + "    string? s = null\n    string t = s ?? \"d\"\n"
         + "    print(_str(z) + \":\" + _str(f) + \":\" + t)\n}\n")
     ce.expect_ok(m15coalok, "?? 两侧类型一致（int/float/string）不得误报", "7:0:d")
+    // 两侧都可空：结果仍可能为 null ⇒ 按可空推断并给出警告（此前静默得到 null、静态却是非空）
+    var m15coalcb = dirs.join(m15dir, "m15_coalesce_bothnull.leno")
+    files.write(m15coalcb,
+        "main() {\n    int? a = null\n    int? b = null\n"
+        + "    var c = a ?? b\n    print(_str(c))\n}\n")
+    ce.expect_warning(m15coalcb, "?? 两侧都可空：结果仍可能为 null 要警告",
+        "`??` 两侧都可能为空", 4)
 
-    print("test_diag_error_batteries passed（99 例）")
+    print("test_diag_error_batteries passed（100 例）")
 }

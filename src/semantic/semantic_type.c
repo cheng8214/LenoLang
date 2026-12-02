@@ -2457,7 +2457,12 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     int from_left = 0;
                     if (left && left->kind != TYPE_ANY && left->kind != TYPE_UNKNOWN) {
                         result = type_copy(left);
-                        if (left->nullable) { result->nullable = 0; }
+                        // ★ 2026-12-03（压测）：**两侧都可能为空**时结果仍可能为 null ⇒ 保留可空性。
+                        //   此前一律把结果去可空化 ⇒ `int? a; int? b; int c = a ?? b` 里 c 静态是
+                        //   int、运行期却是 null（`type(c)` 实测 "null"，静默空值流入非空）。
+                        //   只有「左侧可空 且（右侧可空 或 右侧就是字面量 null）」才可能为 null。
+                        result->nullable = (left->nullable && right &&
+                                            (right->nullable || right->kind == TYPE_NULL)) ? 1 : 0;
                         from_left = 1;
                     } else if (right && right->kind != TYPE_ANY && right->kind != TYPE_UNKNOWN) {
                         result = type_copy(right);
@@ -2488,6 +2493,14 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             "左侧为空时这个默认值会**原样流入**，而静态类型仍是 '%s'"
                             "（运行期真实值会与之不符）✗。请让两侧类型一致，或显式转换"
                             "（_int / _str / as）", lbuf, rbuf, lbuf);
+                    }
+                    // ★ 2026-12-03（压测）：两侧都可空 ⇒ 结果仍可能为 null。
+                    //   结果类型已按可空推断（上面），这里再点出来，避免 `int c = a ?? b` 这种
+                    //   直接把可空结果接进非空变量的写法静默得到 null（该赋值处的可空流警告只看裸变量）。
+                    if (from_left && result && result->nullable) {
+                        warning_add_at_fmt(WARN_NULLABLE_FLOW, ast->line, ast->column,
+                            "`??` 两侧都可能为空 —— 合并结果仍可能是 null（已按可空类型推断）；"
+                            "要非空结果请先判空，或让右侧给一个非空默认值（如 `… ?? 0`）");
                     }
                     break;
                 }
