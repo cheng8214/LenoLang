@@ -733,13 +733,44 @@
                             //   聚合类型（struct/face/cstruct/clib，名字取自 param_struct_names）；
                             //   C 布局（i32/f64/str8…）、泛型、无名字的聚合、含 '.' 的限定名一律跳过
                             //   —— 宁漏不误报。两侧都是聚合时额外保守（kind 或名字不齐就跳过）。
-                            if (func_sym->param_types && actual_cnt > 0) {
+                            if ((func_sym->param_types || func_sym->param_type_infos) && actual_cnt > 0) {
                                 int judge_cnt = actual_cnt;
                                 if (judge_cnt > (int)ast->u.module_call.args.count) {
                                     judge_cnt = (int)ast->u.module_call.args.count;
                                 }
                                 for (int pi = 0; pi < judge_cnt; pi++) {
-                                    TypeKind ek = func_sym->param_types[pi];
+                                    // ★ 2026-12-02（M15，`.lenosymc` v51）：**有完整参数类型就按它判**。
+                                    //   这是唯一能看见元素类型的来源 —— `param_types`(Kind) +
+                                    //   `param_struct_names` 只能给出裸 `Array`，下面那段保守闸门
+                                    //   只好整类跳过 ⇒ `Array[Array[string]]` 传 `Array[SongRow]`
+                                    //   形参编译全绿、运行期才炸「字段访问需要结构体对象」✗
+                                    //   （LenoDocsSrc《语言摩擦与陷阱清单》M15，LenoMusic 线上实况）
+                                    //   泛型形参（`Array[T]` 等）在调用点没做类型实参代入 ⇒ 跳过该位，
+                                    //   退回下面的保守判据（宁漏不误报）。
+                                    TypeInfo* full = (func_sym->param_type_infos &&
+                                                      pi < func_sym->param_count)
+                                                         ? func_sym->param_type_infos[pi] : NULL;
+                                    if (full && !semantic_type_has_placeholder_param(full)) {
+                                        TypeInfo* at = infer_expr_type(s, ast->u.module_call.args.items[pi]);
+                                        // 用**宽松**判据：跨模块的实参类型来自 AST 推断，
+                                        //   闭包返回常退化成 any（`func(...):any` vs `func(...):void`）；
+                                        //   原跨模块路径完全不查 ⇒ 放宽不更差（见其注释）
+                                        if (at && at->kind != TYPE_ANY &&
+                                            !semantic_type_compatible_loose(full, at)) {
+                                            char idx_full[16];
+                                            char callee_full[192];
+                                            snprintf(idx_full, sizeof(idx_full), "%d", pi + 1);
+                                            snprintf(callee_full, sizeof(callee_full), "%s.%s",
+                                                     ast->u.module_call.module_name,
+                                                     ast->u.module_call.method_name);
+                                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column, "%s",
+                                                format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
+                                                    full, at, callee_full, idx_full, NULL));
+                                        }
+                                        if (at) type_free(at);
+                                        continue;
+                                    }
+                                    TypeKind ek = func_sym->param_types ? func_sym->param_types[pi] : TYPE_ANY;
                                     int is_basic = (ek == TYPE_INT || ek == TYPE_FLOAT ||
                                                     ek == TYPE_STRING || ek == TYPE_BOOL);
                                     const char* ek_name = (func_sym->param_struct_names)

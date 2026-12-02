@@ -1124,6 +1124,13 @@ int type_is_compatible(TypeInfo* target, TypeInfo* source) {
     // - 引用类型（struct, cstruct, face, string, array, dict, func, clib, ptr 等）可以为 null
     // - 值类型（int, float, bool, bigint）不接受 null 赋值（需使用 int? 等可空类型）
     if (source->kind == TYPE_NULL) {
+        // ★ 2026-12-02（M15）：**两侧都是 TYPE_NULL ⇒ 相同类型，必须兼容**。
+        //   此前直接掉进下面"null → 引用类型"的判据 ⇒ `kind_accepts_null_ref(NULL)` = 0
+        //   ⇒ `type_is_compatible(TYPE_NULL, TYPE_NULL)` 返回 **0**（同一类型不兼容，自相矛盾）。
+        //   实测后果：跨模块比较函数签名 `func():void` 与 `func():void` 时，
+        //   返回类型那一层判不兼容 ⇒ 报「期望 func():void, 实际 func():void」（两端一模一样）。
+        //   `func():void` 的返回类型就是 TYPE_NULL（见 type_equals 的 TYPE_FUNCTION 分支口径）✓
+        if (target->kind == TYPE_NULL) return 1;
         // nullable 类型（如 int?, string?）可以接受 null
         if (target->nullable) return 1;
         // any/infer 类型可以接受 null（用于 var a = null 的类型推断）

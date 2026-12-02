@@ -274,6 +274,17 @@ void semantic_register_struct_from_module(Semantic* s, const ModuleStructSymbol*
             }
         }
         for (int pi = 0; pi < ssym->methods[mi].param_count; pi++) {
+            // ★ 2026-12-02（v52，M15 第二段）：有**完整**参数类型就直接用 ——
+            //   `Array[SongRow]` 的元素类型只有它带得过来（下面那条只给裸 `Array` +
+            //   聚合名 ⇒ 检查点只能整类跳过）。泛型形参位在符号表里存 NULL ⇒ 落到下面的
+            //   占位符分支（保持既有行为）✓
+            TypeInfo* full = (ssym->methods[mi].param_type_infos &&
+                              pi < ssym->methods[mi].param_count)
+                                 ? ssym->methods[mi].param_type_infos[pi] : NULL;
+            if (full) {
+                placeholder->u.func.param_types[1 + pi] = type_copy(full);
+                continue;
+            }
             if (ssym->methods[mi].param_generic_names && ssym->methods[mi].param_generic_names[pi]) {
                 placeholder->u.func.param_types[1 + pi] = type_new(TYPE_GENERIC_PARAM);
                 placeholder->u.func.param_types[1 + pi]->type_param_name = strdup(ssym->methods[mi].param_generic_names[pi]);
@@ -416,9 +427,19 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
                             ph->u.func.param_types[1 + pi]->type_param_name = strdup(psn);
                         }
                     } else {
-                        ph->u.func.param_types[1 + pi] = type_new(pt);
-                        if (ph->u.func.param_types[1 + pi] && psn) {
-                            ph->u.func.param_types[1 + pi]->struct_name = strdup(psn);
+                        // ★ 2026-12-02（v52，M15 同款）：有**完整**参数类型就用它 ——
+                        //   `Array[SongRow]` 的元素类型只有它带得过来（下面那条只有裸 Kind + 名字）。
+                        //   ⚠ 目标 struct **带类型参数**时不用：那套 `T` 的按名替换在这里没重建
+                        //   （extend 形参里的 `T` 只是 TYPE_STRUCT 占位）⇒ 会误报，退回旧路径 ✓
+                        TypeInfo* full = (target_tpc == 0 && m->param_type_infos)
+                                             ? m->param_type_infos[pi] : NULL;
+                        if (full && !semantic_type_has_placeholder_param(full)) {
+                            ph->u.func.param_types[1 + pi] = type_copy(full);
+                        } else {
+                            ph->u.func.param_types[1 + pi] = type_new(pt);
+                            if (ph->u.func.param_types[1 + pi] && psn) {
+                                ph->u.func.param_types[1 + pi]->struct_name = strdup(psn);
+                            }
                         }
                     }
                 }
@@ -780,6 +801,10 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
         TypeInfo* expected_type = ph->u.func.param_types[i + 1];   // +1 跳过 self
         if (!expected_type || expected_type->kind == TYPE_ANY ||
             expected_type->kind == TYPE_GENERIC_PARAM) continue;
+        // ★ v52：类型树里还有未代入的类型形参（`Array[T]`、`Dict[K,V]`）⇒ 跳过该位 ——
+        //   占位符里的 `T` 占位与真类型比必然误报（与 face 那支 face_param_placeholder_unresolved
+        //   同一口径：判不了就不报）✓
+        if (semantic_type_has_placeholder_param(expected_type)) continue;
 
         // ---- 保守闸门：宁漏不误报（误报会破坏合法代码）----
         // 占位符的参数类型来自扫描器，**聚合类型（struct/face/cstruct/clib）的名字常不全**
@@ -807,8 +832,11 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
         }
 
         TypeInfo* arg_type = infer_expr_type(s, args->items[i]);
+        // ★ v52：用**宽松**判据（任一位置是 any 即放行）—— 占位符里的完整类型来自
+        //   生产端符号表，而实参类型来自本地 AST 推断（闭包返回常退化成 any）⇒
+        //   严格比较会误报合法代码（与模块函数那条同一理由，见 semantic_type_compatible_loose）
         if (arg_type && arg_type->kind != TYPE_ANY &&
-            !type_is_compatible(expected_type, arg_type)) {
+            !semantic_type_compatible_loose(expected_type, arg_type)) {
             char idx_str[16];
             snprintf(idx_str, sizeof(idx_str), "%d", i + 1);
             error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
@@ -845,6 +873,23 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
             }
 
             for (int i = 0; i < arity; i++) {
+                // ★ v52（M15 第二段）：有**完整**参数类型就按它判（能覆盖 `Array[SongRow]`
+                //   的元素类型）—— 下面那条只有裸 Kind + 聚合名，元素/键值类型判不了 ✓
+                TypeInfo* full = (ssym->methods[k].param_type_infos)
+                                     ? ssym->methods[k].param_type_infos[i] : NULL;
+                if (full && !semantic_type_has_placeholder_param(full)) {
+                    TypeInfo* at = infer_expr_type(s, args->items[i]);
+                    if (at && at->kind != TYPE_ANY &&
+                        !semantic_type_compatible_loose(full, at)) {
+                        char idx_full[16];
+                        snprintf(idx_full, sizeof(idx_full), "%d", i + 1);
+                        error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+                            format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
+                                full, at, method_name, idx_full, NULL));
+                    }
+                    if (at) type_free(at);
+                    continue;
+                }
                 if (!ssym->methods[k].param_types) break;
                 TypeKind ek = ssym->methods[k].param_types[i];
                 if (ek == TYPE_ANY) continue;
@@ -1013,6 +1058,24 @@ int semantic_check_face_method_args(Semantic* s, const char* face_name, const ch
             }
             if (!fs->methods[fi].param_types) return 1;   // 旧缓存/未记录 ⇒ 只判个数
             for (int ai = 0; ai < arity; ai++) {
+                // ★ 2026-12-02（v53，M15 第三段）：有**完整**参数类型就按它判 ——
+                //   下面那条只有裸 Kind + 聚合名，`Array[SongRow]` 的元素类型判不了 ⇒ 整类跳过 ✗
+                //   带未代入类型形参（`Array[T]`）的位仍走下面（`has_placeholder` 已挡在这里）
+                TypeInfo* full = (fs->methods[fi].param_type_infos)
+                                     ? fs->methods[fi].param_type_infos[ai] : NULL;
+                if (full && !semantic_type_has_placeholder_param(full)) {
+                    TypeInfo* at = infer_expr_type(s, args->items[ai]);
+                    if (at && at->kind != TYPE_ANY &&
+                        !semantic_type_compatible_loose(full, at)) {
+                        char idx_full[16];
+                        snprintf(idx_full, sizeof(idx_full), "%d", ai + 1);
+                        error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+                            format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
+                                full, at, method_name, idx_full, NULL));
+                    }
+                    if (at) type_free(at);
+                    continue;
+                }
                 TypeKind ek = fs->methods[fi].param_types[ai];
                 if (ek == TYPE_ANY || ek == TYPE_UNKNOWN) continue;
                 // C 布局类型：Leno 侧的隐式转换规则不在此重建 ⇒ 跳过（宁漏不误报）
@@ -1037,7 +1100,8 @@ int semantic_check_face_method_args(Semantic* s, const char* face_name, const ch
                          !arg_type->struct_name || strchr(arg_type->struct_name, '.'))) {
                         skip = 1;   // 两边都是聚合：保守（与同文件那支同规矩）
                     }
-                    if (!skip && !type_is_compatible(expected_type, arg_type)) {
+                    // 宽松判据（任一位置是 any 即放行）：实参侧推断常退化（闭包返回 any）
+                    if (!skip && !semantic_type_compatible_loose(expected_type, arg_type)) {
                         char idx_str[16];
                         snprintf(idx_str, sizeof(idx_str), "%d", ai + 1);
                         error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
@@ -2875,4 +2939,77 @@ const char* semantic_renamed_field_hint(const char* type_name, const char* field
         }
     }
     return NULL;
+}
+
+// 类型树里含未约束的类型形参（TYPE_GENERIC_PARAM）？
+//   ★ 2026-12-02（M15，`.lenosymc` v51）：跨模块函数调用的实参检查改为优先按符号表里的
+//   **完整**参数类型（`ModuleFuncSymbol::param_type_infos`）判定 —— 这是唯一能覆盖
+//   `Array[SongRow]` 元素类型的数据来源。但泛型函数的形参（`Array[T]`、`Dict[K,V]`）
+//   在调用点没有做类型实参代入 ⇒ 拿占位符比真类型必然误报 ⇒ 整位跳过（宁漏不误报）。
+//   递归覆盖 Array / Dict / Ptr / Thread / func / 泛型实参。
+int semantic_type_has_placeholder_param(TypeInfo* t) {
+    if (!t) return 0;
+    if (t->kind == TYPE_GENERIC_PARAM) return 1;
+    switch (t->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+        case TYPE_THREAD:
+            return semantic_type_has_placeholder_param(t->element_type);
+        case TYPE_DICT:
+            return semantic_type_has_placeholder_param(t->key_type) ||
+                   semantic_type_has_placeholder_param(t->value_type);
+        case TYPE_FUNCTION:
+        case TYPE_MULTI_RET:
+            if (semantic_type_has_placeholder_param(t->return_type)) return 1;
+            for (int i = 0; i < t->param_count; i++) {
+                if (semantic_type_has_placeholder_param(t->param_types[i])) return 1;
+            }
+            return 0;
+        default:
+            break;
+    }
+    for (int i = 0; i < t->generic_count; i++) {
+        if (semantic_type_has_placeholder_param(t->generic_args[i])) return 1;
+    }
+    return 0;
+}
+
+// 跨模块实参检查专用的宽松兼容判据（见 semantic_internal.h 的说明）
+//   与 type_is_compatible 的差异：**任一位置是 any ⇒ 视为未知、放行**（含函数类型内部）。
+//   Array / Dict 的元素按 type_is_compatible 的既有口径（`Array[any]` 不接受具体元素数组），
+//   只在**递归到元素之后**才放宽 any —— 这样 `Array[func(...):any]` 与
+//   `Array[func(...):void]` 能对上，而 `Array[any]` vs `Array[SongRow]` 仍然照旧。
+int semantic_type_compatible_loose(TypeInfo* want, TypeInfo* got) {
+    if (!want || !got) return 1;                    // 一侧没有信息 ⇒ 不判
+    if (want->kind == TYPE_ANY || got->kind == TYPE_ANY) return 1;
+    if (want->kind == TYPE_GENERIC_PARAM || got->kind == TYPE_GENERIC_PARAM) return 1;
+
+    if (want->kind == TYPE_ARRAY && got->kind == TYPE_ARRAY) {
+        if (!want->element_type) return 1;          // 裸 Array 形参 = 无约束 ✓
+        if (!got->element_type) return 1;           // `[]` 字面量
+        if (got->element_type->kind == TYPE_ANY) {  // 与 type_is_compatible 同口径
+            return (want->element_type->kind == TYPE_ANY);
+        }
+        if (want->element_type->kind == TYPE_ANY) return 0;
+        return semantic_type_compatible_loose(want->element_type, got->element_type);
+    }
+    if (want->kind == TYPE_DICT && got->kind == TYPE_DICT) {
+        if (!want->key_type && !want->value_type) return 1;
+        if (!got->key_type && !got->value_type) return 1;
+        if (!want->key_type || !want->value_type) return 1;
+        if (!got->key_type || !got->value_type) return 0;
+        return semantic_type_compatible_loose(want->key_type, got->key_type) &&
+               semantic_type_compatible_loose(want->value_type, got->value_type);
+    }
+    if (want->kind == TYPE_FUNCTION && got->kind == TYPE_FUNCTION) {
+        int wp = want->param_types ? want->param_count : 0;
+        int gp = got->param_types ? got->param_count : 0;
+        if (wp != gp) return 0;                     // 参数个数不同 ⇒ 真的不匹配
+        for (int i = 0; i < wp; i++) {
+            if (!semantic_type_compatible_loose(want->param_types[i], got->param_types[i])) return 0;
+        }
+        // 返回类型：闭包常被推成 any / void 混淆 ⇒ 交给 loose（any 已放行）
+        return semantic_type_compatible_loose(want->return_type, got->return_type);
+    }
+    return type_is_compatible(want, got);
 }

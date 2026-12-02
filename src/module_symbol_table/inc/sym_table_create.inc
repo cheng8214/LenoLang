@@ -63,6 +63,15 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
             }
             free(table->funcs[i].param_struct_names);
         }
+        // ★ v51：完整参数类型（每个都是独立 type_copy ⇒ 逐个 type_free）
+        if (table->funcs[i].param_type_infos) {
+            for (int pi = 0; pi < table->funcs[i].param_count; pi++) {
+                if (table->funcs[i].param_type_infos[pi]) {
+                    type_free(table->funcs[i].param_type_infos[pi]);
+                }
+            }
+            free(table->funcs[i].param_type_infos);
+        }
         // v31: 泛型类型形参名
         if (table->funcs[i].type_param_names) {
             for (int tpi = 0; tpi < table->funcs[i].type_param_count; tpi++) {
@@ -108,6 +117,15 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
             }
             free(table->structs[i].methods[j].return_generic_param_names);
             free(table->structs[i].methods[j].param_types);
+            // ★ v52：完整参数类型（add_struct 深拷贝 / 缓存反序列化都会填）
+            if (table->structs[i].methods[j].param_type_infos) {
+                for (int pi = 0; pi < table->structs[i].methods[j].param_count; pi++) {
+                    if (table->structs[i].methods[j].param_type_infos[pi]) {
+                        type_free(table->structs[i].methods[j].param_type_infos[pi]);
+                    }
+                }
+                free(table->structs[i].methods[j].param_type_infos);
+            }
             free(table->structs[i].methods[j].param_text);   // v38：参数列表文本
             // 聚合类型参数名（sym_table_add.inc 深拷贝进来的那组，此前漏释放）
             if (table->structs[i].methods[j].param_struct_names) {
@@ -174,6 +192,16 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
             free(table->extends[i].methods[j].return_type_param_name);
             free(table->extends[i].methods[j].param_types);
             free(table->extends[i].methods[j].param_text);
+            // ★ v52：extend 方法目前不填完整参数类型（add_extend 用 calloc ⇒ NULL），
+            //   这里仍按同一口径释放，避免以后填上时漏释放 ✓
+            if (table->extends[i].methods[j].param_type_infos) {
+                for (int k = 0; k < table->extends[i].methods[j].param_count; k++) {
+                    if (table->extends[i].methods[j].param_type_infos[k]) {
+                        type_free(table->extends[i].methods[j].param_type_infos[k]);
+                    }
+                }
+                free(table->extends[i].methods[j].param_type_infos);
+            }
             // 2026-11-04：聚合类型参数名（add_extend / 缓存反序列化都会填）
             if (table->extends[i].methods[j].param_struct_names) {
                 for (int k = 0; k < table->extends[i].methods[j].param_count; k++) {
@@ -235,6 +263,15 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
                     free(table->faces[i].methods[j].param_struct_names[pi]);
                 }
                 free(table->faces[i].methods[j].param_struct_names);
+            }
+            // ★ v53：完整参数类型（add_face 深拷贝 / 缓存反序列化都会填）
+            if (table->faces[i].methods[j].param_type_infos) {
+                for (int pi = 0; pi < table->faces[i].methods[j].param_count; pi++) {
+                    if (table->faces[i].methods[j].param_type_infos[pi]) {
+                        type_free(table->faces[i].methods[j].param_type_infos[pi]);
+                    }
+                }
+                free(table->faces[i].methods[j].param_type_infos);
             }
         }
         free(table->faces[i].methods);

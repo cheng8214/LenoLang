@@ -369,6 +369,74 @@ static TypeInfo* ast_resolved_copy(ModuleSymbolTable* table, TypeInfo* ti, int d
     return cp;
 }
 
+// ast_resolved_copy 的**递归**版：Array / Dict / Ptr / Thread / func 的元素、键值、
+//   参数、返回、泛型实参也逐个解析（别名展开 + 聚合 kind 修正）。
+//   为什么必须递归（2026-12-02，M15 v51，两个实测误报）：
+//     · `Array[EventHandler]`（`alias EventHandler = func(Event):bool`）—— 元素别名不展开
+//       就变成 `Array[struct EventHandler]` ⇒ 合法调用被判「期望 Array[struct EventHandler],
+//       实际 Array[func(struct Event):bool]」✗（test_arr_alias）
+//     · `func(Widget, Ptr[u8], int, int):void` —— 函数类型的参数里 Widget 是 face，
+//       AST 侧 parser 只给 TYPE_STRUCT ⇒ 不递归修正就与实参的 `func(face Widget, ...)`
+//       永不相等 ✗（test_plane_war_headless / test_popup_capture / test_sdl_capture）
+static TypeInfo* ast_resolved_copy_deep(ModuleSymbolTable* table, TypeInfo* ti, int depth) {
+    if (!ti) return NULL;
+    if (depth > 8) return type_copy(ti);
+    switch (ti->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+        case TYPE_THREAD: {
+            TypeInfo* cp = type_copy(ti);
+            if (!cp) return NULL;
+            TypeInfo* e = ast_resolved_copy_deep(table, ti->element_type, depth + 1);
+            if (cp->element_type) type_free(cp->element_type);
+            cp->element_type = e;
+            return cp;
+        }
+        case TYPE_DICT: {
+            TypeInfo* cp = type_copy(ti);
+            if (!cp) return NULL;
+            TypeInfo* k = ast_resolved_copy_deep(table, ti->key_type, depth + 1);
+            TypeInfo* v = ast_resolved_copy_deep(table, ti->value_type, depth + 1);
+            if (cp->key_type) type_free(cp->key_type);
+            if (cp->value_type) type_free(cp->value_type);
+            cp->key_type = k;
+            cp->value_type = v;
+            return cp;
+        }
+        case TYPE_FUNCTION:
+        case TYPE_MULTI_RET: {
+            TypeInfo* cp = type_copy(ti);
+            if (!cp) return NULL;
+            TypeInfo* rt = ast_resolved_copy_deep(table, ti->return_type, depth + 1);
+            if (cp->return_type) type_free(cp->return_type);
+            cp->return_type = rt;
+            for (int i = 0; i < cp->param_count && i < ti->param_count; i++) {
+                TypeInfo* p = ast_resolved_copy_deep(table, ti->param_types[i], depth + 1);
+                if (cp->param_types[i]) type_free(cp->param_types[i]);
+                cp->param_types[i] = p;
+            }
+            return cp;
+        }
+        default:
+            break;
+    }
+    // 名字型（struct/face/cstruct/clib、含别名）走既有实现；其余基本类型
+    //   只需把**泛型实参**递归解析（`Box[Widget]` 的 Widget 也可能要修正 ✓）
+    if (ti->kind == TYPE_STRUCT || ti->kind == TYPE_FACE ||
+        ti->kind == TYPE_CSTRUCT || ti->kind == TYPE_CLIB) {
+        return ast_resolved_copy(table, ti, depth);
+    }
+    TypeInfo* cp = type_copy(ti);
+    if (!cp) return NULL;
+    for (int i = 0; i < cp->generic_count && i < ti->generic_count; i++) {
+        if (!ti->generic_args || !ti->generic_args[i]) continue;
+        TypeInfo* g = ast_resolved_copy_deep(table, ti->generic_args[i], depth + 1);
+        if (cp->generic_args[i]) type_free(cp->generic_args[i]);
+        cp->generic_args[i] = g;
+    }
+    return cp;
+}
+
 // 取"按本模块声明修正后"的 TypeKind（不改动入参 ✓）
 //   为什么要它：TypeInfo 是 AST 的（不能改，也不该改 —— 同一份 AST 可能被多次读）；
 //   而符号表要的是修正后的 kind ⇒ 只读地算一个出来 ✓（逻辑与 ast_fix_agg_kind 同源 ✓）
@@ -645,17 +713,22 @@ static void ast_fill_one_func(ModuleSymbolTable* table, Ast* fn) {
         int pc = fn->u.func.pcnt;
         TypeKind* pts = (TypeKind*)malloc(sizeof(TypeKind) * pc);
         char** psn = (char**)malloc(sizeof(char*) * pc);
-        if (pts && psn) {
+        // ★ 2026-12-02（M15，v51）：完整参数类型（元素/键值类型都带上）
+        //   `Array[SongRow]` 的 kind+名字表达不了元素 ⇒ 跨模块调用点只能整类跳过 ✗
+        TypeInfo** pinfos = (TypeInfo**)calloc((size_t)pc, sizeof(TypeInfo*));
+        if (pts && psn && pinfos) {
             int degrade = 0;
             for (int i = 0; i < pc; i++) {
                 TypeInfo* ti = fn->u.func.param_types[i];
                 if (ast_type_param_name(NULL, fn, ti) != NULL) {
                     pts[i] = TYPE_GENERIC_PARAM;
                     psn[i] = NULL;
+                    pinfos[i] = NULL;   // 泛型形参：消费方跳过该位（宁漏不误报 ✓）
                     continue;
                 }
                 pts[i] = ast_kind_of(table, ti);
                 psn[i] = (ti && ti->struct_name) ? strdup(ti->struct_name) : NULL;
+                pinfos[i] = ast_resolved_copy_deep(table, ti, 0);
                 // 与返回组同一条规则：AST 判成 TYPE_STRUCT，而扫描链在那个位置已有更精确的
                 //   结论（如 TYPE_CLIB）⇒ 说明该名字来自**依赖模块**、本表里查不到
                 //   （实测 test_plane_war_headless / test_sdl_capture / test_widget_deep）
@@ -669,6 +742,10 @@ static void ast_fill_one_func(ModuleSymbolTable* table, Ast* fn) {
                 for (int i = 0; i < pc; i++) free(psn[i]);
                 free(pts);
                 free(psn);
+                for (int i = 0; i < pc; i++) {
+                    if (pinfos[i]) type_free(pinfos[i]);
+                }
+                free(pinfos);
             } else {
                 // 旧数组不释放会随多轮填充重复泄漏 ⇒ 先整组释放旧副本
                 int old_pc = sym->param_count;
@@ -676,14 +753,27 @@ static void ast_fill_one_func(ModuleSymbolTable* table, Ast* fn) {
                     for (int i = 0; i < old_pc; i++) free(sym->param_struct_names[i]);
                     free(sym->param_struct_names);
                 }
+                if (sym->param_type_infos) {
+                    for (int i = 0; i < old_pc; i++) {
+                        if (sym->param_type_infos[i]) type_free(sym->param_type_infos[i]);
+                    }
+                    free(sym->param_type_infos);
+                }
                 free(sym->param_types);
                 sym->param_count = pc;
                 sym->param_types = pts;
                 sym->param_struct_names = psn;
+                sym->param_type_infos = pinfos;
             }
         } else {
             free(pts);
             free(psn);
+            if (pinfos) {
+                for (int i = 0; i < pc; i++) {
+                    if (pinfos[i]) type_free(pinfos[i]);
+                }
+                free(pinfos);
+            }
         }
     }
 
@@ -1766,7 +1856,10 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_e
                 TypeKind* pts = (TypeKind*)malloc(sizeof(TypeKind) * pc);
                 char** psn = (char**)malloc(sizeof(char*) * pc);
                 char** pg = (char**)calloc((size_t)pc, sizeof(char*));
-                if (pts && psn && pg) {
+                // ★ 2026-12-02（M15 第二段，v52）：完整参数类型 —— 方法侧同款缺陷
+                //   （`func load(Array[SongRow] jobs)` 跨模块只剩裸 `Array` ⇒ 检查整类跳过）
+                TypeInfo** pinfos = (TypeInfo**)calloc((size_t)pc, sizeof(TypeInfo*));
+                if (pts && psn && pg && pinfos) {
                     for (int k = 0; k < pc; k++) {
                         TypeInfo* ti = fn->u.func.param_types[k];
                         const char* gname = ast_type_param_name(sd, fn, ti);
@@ -1774,18 +1867,27 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_e
                             pts[k] = TYPE_GENERIC_PARAM;
                             psn[k] = NULL;
                             pg[k] = strdup(gname);
+                            pinfos[k] = NULL;   // 泛型形参：消费方跳过该位
                         } else {
                             pts[k] = ast_kind_of(table, ti);
                             psn[k] = (ti && ti->struct_name) ? strdup(ti->struct_name) : NULL;
+                            pinfos[k] = ast_resolved_copy_deep(table, ti, 0);
                         }
                     }
                     methods[i].param_types = pts;
                     methods[i].param_struct_names = psn;
                     methods[i].param_generic_names = pg;
+                    methods[i].param_type_infos = pinfos;
                 } else {
                     free(pts);
                     free(psn);
                     free(pg);
+                    if (pinfos) {
+                        for (int k = 0; k < pc; k++) {
+                            if (pinfos[k]) type_free(pinfos[k]);
+                        }
+                        free(pinfos);
+                    }
                 }
             }
             // v38：参数列表文本（悬停/参数提示用）——与 ModuleFuncSymbol 同一套重建
@@ -1889,6 +1991,13 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_e
             }
             free(methods[i].param_text);   // v38：add_struct 已 strdup ⇒ 本地副本释放 ✓
             free(methods[i].param_types);
+            // v52：完整参数类型（add_struct 已 type_copy ⇒ 本地副本逐个释放）
+            if (methods[i].param_type_infos) {
+                for (int k = 0; k < methods[i].param_count; k++) {
+                    if (methods[i].param_type_infos[k]) type_free(methods[i].param_type_infos[k]);
+                }
+                free(methods[i].param_type_infos);
+            }
         }
         free(fields);
         free(methods);
@@ -1962,6 +2071,18 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
                     }
                 }
             }
+            // ★ 2026-12-02（v52，M15 同款）：完整参数类型 —— `Array[SongRow]` 的元素类型
+            //   只有它带得过来（Kind + 聚合名只能给裸 `Array`）。方法自己的泛型形参位
+            //   （`func wrap[T](T x)`）存 NULL，消费方跳过该位 ✓
+            m->param_type_infos = (TypeInfo**)calloc((size_t)fn->u.func.pcnt, sizeof(TypeInfo*));
+            if (m->param_type_infos && fn->u.func.param_types) {
+                for (int k = 0; k < fn->u.func.pcnt; k++) {
+                    TypeInfo* pt = fn->u.func.param_types[k];
+                    if (pt && !ast_type_param_name(NULL, fn, pt)) {
+                        m->param_type_infos[k] = ast_resolved_copy_deep(table, pt, 0);
+                    }
+                }
+            }
         }
     }
     if (real > 0) {
@@ -1980,6 +2101,13 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
         if (ms[i].param_default_texts) {
             for (int k = 0; k < ms[i].param_count; k++) free(ms[i].param_default_texts[k]);
             free(ms[i].param_default_texts);
+        }
+        // v52：完整参数类型（add_extend 已 type_copy ⇒ 本地副本逐个释放）
+        if (ms[i].param_type_infos) {
+            for (int k = 0; k < ms[i].param_count; k++) {
+                if (ms[i].param_type_infos[k]) type_free(ms[i].param_type_infos[k]);
+            }
+            free(ms[i].param_type_infos);
         }
     }
     free(ms);
@@ -2010,7 +2138,9 @@ static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd, int is_exp
         if (pc > 0 && fd->u.face_def.method_param_types && fd->u.face_def.method_param_types[i]) {
             TypeKind* pts = (TypeKind*)malloc(sizeof(TypeKind) * pc);
             char** psn = (char**)malloc(sizeof(char*) * pc);
-            if (pts && psn) {
+            // ★ 2026-12-02（M15 第三段，v53）：完整参数类型（face 方法侧同款缺陷）
+            TypeInfo** pinfos = (TypeInfo**)calloc((size_t)pc, sizeof(TypeInfo*));
+            if (pts && psn && pinfos) {
                 for (int k = 0; k < pc; k++) {
                     TypeInfo* ti = fd->u.face_def.method_param_types[i][k];
                     // ★ 泛型 face 的形参占位必须翻成 TYPE_GENERIC_PARAM（2026-10-02 修，
@@ -2040,16 +2170,25 @@ static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd, int is_exp
                     if (gname) {
                         pts[k] = TYPE_GENERIC_PARAM;
                         psn[k] = NULL;
+                        pinfos[k] = NULL;   // 泛型形参：消费方跳过该位
                     } else {
                         pts[k] = ast_kind_of(table, ti);
                         psn[k] = (ti && ti->struct_name) ? strdup(ti->struct_name) : NULL;
+                        pinfos[k] = ast_resolved_copy_deep(table, ti, 0);
                     }
                 }
                 methods[i].param_types = pts;
                 methods[i].param_struct_names = psn;
+                methods[i].param_type_infos = pinfos;
             } else {
                 free(pts);
                 free(psn);
+                if (pinfos) {
+                    for (int k = 0; k < pc; k++) {
+                        if (pinfos[k]) type_free(pinfos[k]);
+                    }
+                    free(pinfos);
+                }
             }
         }
     }
@@ -2064,6 +2203,13 @@ static void ast_fill_one_face_meta(ModuleSymbolTable* table, Ast* fd, int is_exp
             free(methods[i].param_struct_names);
         }
         free(methods[i].param_types);
+        // v53：完整参数类型（add_face 已 type_copy ⇒ 本地副本逐个释放）
+        if (methods[i].param_type_infos) {
+            for (int k = 0; k < methods[i].param_count; k++) {
+                if (methods[i].param_type_infos[k]) type_free(methods[i].param_type_infos[k]);
+            }
+            free(methods[i].param_type_infos);
+        }
     }
     free(methods);
 }

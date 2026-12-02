@@ -6,7 +6,24 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000032  // v50 (2026-11-28): face 段在 `name` 后追加「可见性 is_exported」
+#define LENOSYMC_VERSION 0x00000035  // v53 (2026-12-02): face 方法段在 `param_struct_names` 后追加
+                                     //   「是否有完整参数类型 + 逐参 type_info」（M15 第三段：
+                                     //   跨模块 face 方法的 `Array[SongRow]` 形参同样只剩裸
+                                     //   `Array` ⇒ 实参元素类型判不了）。旧缓存读 face 方法段
+                                     //   会缺这一段（后面紧跟 face 的 type_param_count ⇒ 错位）
+                                     //   ⇒ 必须整体失效重扫。
+                                     // v52 (2026-12-02): struct 方法段在 `param_text` 后、
+                                     //   extend 方法段在 `line` 后各追加
+                                     //   「是否有完整参数类型 + 逐参 type_info」（M15 第二段：
+                                     //   跨模块方法的 `Array[SongRow]` 形参同样只剩裸 `Array`
+                                     //   ⇒ 实参元素类型判不了）。旧缓存读到方法段末尾会缺这两位
+                                     //   ⇒ 必须整体失效重扫。
+                                     // v51 (2026-12-02): 函数段在 `optkeys` 后追加
+                                     //   「是否有完整参数类型 + 逐参 type_info」（M15：跨模块
+                                     //   `Array[SongRow]` 形参的元素类型判不了 ⇒ 实参
+                                     //   `Array[Array[string]]` 静默通过、运行期才炸）。
+                                     //   旧缓存读到函数段末尾会缺这段 ⇒ 必须整体失效重扫。
+                                     // v50 (2026-11-28): face 段在 `name` 后追加「可见性 is_exported」
                                      //   （`m.Face` 类型名/约束、`use m.Face` 的跨模块导出校验）。
                                      //   旧缓存读会把 method_count 整体错位一字节 ⇒ 必须作废。
                                      // v49 (2026-11-28): enum 段在 `name` 后追加「可见性 is_exported」
@@ -359,6 +376,17 @@ uint8_t fa = (uint8_t)table->funcs[i].is_async;
 fwrite(&fa, 1, 1, f);
 // v39: @optkeys 注解（逗号分隔；NULL = 没声明）—— 跨模块的选项键检查靠它
 sym_cache_write_string(f, table->funcs[i].optkeys);
+// v51（2026-12-02，M15）：**完整**参数类型（每个槽位一个 type_info；NULL 写 0xFF）
+//   为什么必须有：`param_types`(Kind) + `param_struct_names` 表达不了元素类型 ——
+//   `Array[SongRow]` 只剩裸 `Array` ⇒ 跨模块调用点整类跳过 ⇒
+//   `Array[Array[string]]` 传 `Array[SongRow]` 形参编译全绿、运行期才炸 ✗
+uint8_t has_pin = (table->funcs[i].param_type_infos && pc > 0) ? 1 : 0;
+fwrite(&has_pin, 1, 1, f);
+if (has_pin) {
+for (uint32_t k = 0; k < pc; k++) {
+sym_cache_write_type_info(f, table->funcs[i].param_type_infos[k]);
+}
+}
 }
 
     // structs
@@ -446,6 +474,16 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
             fwrite(&mmut, 1, 1, f);
             // v38: 参数列表文本（悬停/参数提示用；方法段**末尾**，与 read 端同序 ✓）
             sym_cache_write_string(f, sm->param_text);
+            // v52（2026-12-02，M15 第二段）：**完整**参数类型（逐参 type_info，NULL 写 0xFF）
+            //   方法侧与模块函数同因：`func load(Array[SongRow] jobs)` 跨模块只剩裸 `Array`
+            //   ⇒ 传 `Array[Array[string]]` 能编过、进方法访问字段才炸 ✗
+            uint8_t has_mpin = (sm->param_type_infos && pc > 0) ? 1 : 0;
+            fwrite(&has_mpin, 1, 1, f);
+            if (has_mpin) {
+                for (uint32_t k = 0; k < pc; k++) {
+                    sym_cache_write_type_info(f, sm->param_type_infos[k]);
+                }
+            }
         }
         uint8_t is_cs = (uint8_t)ss->is_cstruct;
         fwrite(&is_cs, 1, 1, f);
@@ -531,6 +569,16 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
             }
             int32_t ln = (int32_t)m->line;
             fwrite(&ln, 4, 1, f);
+            // v52（M15 第二段）：完整参数类型 —— extend 方法目前不填（add_extend 用
+            //   calloc ⇒ NULL），但仍写这一位：以后填上时不必再升版本，也不会出现
+            //   "第一次编译有、缓存命中没有"（按 v40 的老教训）。
+            uint8_t has_epin = (m->param_type_infos && pc > 0) ? 1 : 0;
+            fwrite(&has_epin, 1, 1, f);
+            if (has_epin) {
+                for (uint8_t k = 0; k < pc; k++) {
+                    sym_cache_write_type_info(f, m->param_type_infos[k]);
+                }
+            }
         }
     }
 
@@ -594,6 +642,16 @@ sym_cache_write_string(f, table->funcs[i].optkeys);
             if (has_fpsn) {
                 for (uint32_t k = 0; k < pc; k++) {
                     sym_cache_write_string(f, table->faces[i].methods[j].param_struct_names[k]);
+                }
+            }
+            // v53（2026-12-02，M15 第三段）：**完整**参数类型（逐参 type_info，NULL 写 0xFF）
+            //   `face Loader { func load(Array[SongRow] jobs) }` 的跨模块调用点同款：
+            //   只有 Kind + 聚合名 ⇒ 元素类型判不了 ⇒ 整类跳过 ✗
+            uint8_t has_fpin = (table->faces[i].methods[j].param_type_infos && pc > 0) ? 1 : 0;
+            fwrite(&has_fpin, 1, 1, f);
+            if (has_fpin) {
+                for (uint32_t k = 0; k < pc; k++) {
+                    sym_cache_write_type_info(f, table->faces[i].methods[j].param_type_infos[k]);
                 }
             }
         }
@@ -911,6 +969,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
     table->funcs[i].is_async = fa2;
     // v39: @optkeys 注解
     table->funcs[i].optkeys = sym_cache_read_string(f);
+    // v51（M15）：完整参数类型 —— 顺序必须与写端一致（optkeys 之后）
+    {
+    uint8_t has_pin2; if (fread(&has_pin2, 1, 1, f) != 1) goto fail;
+    if (has_pin2 && pc2 > 0) {
+    table->funcs[i].param_type_infos = (TypeInfo**)calloc(pc2, sizeof(TypeInfo*));
+    for (uint32_t k = 0; k < pc2; k++) {
+    table->funcs[i].param_type_infos[k] = sym_cache_read_type_info(f);
+    }
+    }
+    }
     table->func_count++;
         }
 
@@ -1003,6 +1071,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
             sm->is_mut = mmut2 ? 1 : 0;
             // v38: 参数列表文本（顺序必须与写入一致 ✓：方法段末尾）
             sm->param_text = sym_cache_read_string(f);
+            // v52（M15 第二段）：完整参数类型 —— 顺序必须与写入一致（param_text 之后）
+            {
+                uint8_t has_mpin2; if (fread(&has_mpin2, 1, 1, f) != 1) goto fail;
+                if (has_mpin2 && pc > 0) {
+                    sm->param_type_infos = (TypeInfo**)calloc(pc, sizeof(TypeInfo*));
+                    for (uint32_t k = 0; k < pc; k++) {
+                        sm->param_type_infos[k] = sym_cache_read_type_info(f);
+                    }
+                }
+            }
         }
         uint8_t is_cs; if (fread(&is_cs, 1, 1, f) != 1) goto fail;
         ss->is_cstruct = is_cs;
@@ -1108,6 +1186,17 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
             int32_t ln = 0;
             if (fread(&ln, 4, 1, f) != 1) goto fail;
             m->line = (int)ln;
+            // v52（M15 第二段）：完整参数类型 —— 与写端同序（line 之后）
+            {
+                uint8_t has_epin = 0;
+                if (fread(&has_epin, 1, 1, f) != 1) goto fail;
+                if (has_epin && pc > 0) {
+                    m->param_type_infos = (TypeInfo**)calloc(pc, sizeof(TypeInfo*));
+                    for (uint8_t k = 0; k < pc; k++) {
+                        m->param_type_infos[k] = sym_cache_read_type_info(f);
+                    }
+                }
+            }
         }
         table->extend_count++;
     }
@@ -1182,6 +1271,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                 table->faces[i].methods[j].param_struct_names = (char**)calloc(pc, sizeof(char*));
                 for (uint32_t k = 0; k < pc; k++) {
                     table->faces[i].methods[j].param_struct_names[k] = sym_cache_read_string(f);
+                }
+            }
+            // v53（M15 第三段）：完整参数类型 —— 与写端同序（param_struct_names 之后）
+            {
+                uint8_t has_fpin; if (fread(&has_fpin, 1, 1, f) != 1) goto fail;
+                if (has_fpin && pc > 0) {
+                    table->faces[i].methods[j].param_type_infos = (TypeInfo**)calloc(pc, sizeof(TypeInfo*));
+                    for (uint32_t k = 0; k < pc; k++) {
+                        table->faces[i].methods[j].param_type_infos[k] = sym_cache_read_type_info(f);
+                    }
                 }
             }
         }

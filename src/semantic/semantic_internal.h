@@ -105,6 +105,22 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                                                 const char* method_name, AstList* args,
                                                 int line, int column);
 
+// 类型树里含**未约束的类型形参**（TYPE_GENERIC_PARAM）？
+//   ★ 2026-12-02（M15，`.lenosymc` v51）：跨模块参数检查要按 `ModuleFuncSymbol::param_type_infos`
+//   的**完整类型**判（`Array[srow.SongRow]` 的元素名只有它带得过来），但泛型函数的形参
+//   （`Array[T]`、`Dict[K, V]`）在调用点没做类型实参代入 ⇒ 拿占位符比真类型必然误报 ✗
+//   ⇒ 这棵类型树里只要有一处占位符就整位跳过（宁漏不误报，与既有保守闸门同口径）。
+int semantic_type_has_placeholder_param(TypeInfo* t);
+
+// 跨模块实参检查专用的**宽松**兼容判据（`semantic_type_has_placeholder_param` 的姊妹）：
+//   与 type_is_compatible 的差别只有一处 —— **任一位置是 any 就当"未知"放行**，
+//   包括函数类型的返回/参数位（闭包箭头体的返回类型常被推成 any）。
+//   为什么需要：跨模块调用点的实参类型来自 AST 推断，比同文件更容易退化（实测
+//   `(Widget c, Theme ct) => applyThemeWidget(c, ct)` 推成 `func(...):any`，而形参是
+//   `func(...):void` ⇒ 严格比较会误报合法代码；原跨模块路径**完全不查**，所以放宽不更差）。
+//   Array 的 "Array[any] ↔ 具体元素数组" 规则仍按 type_is_compatible 的口径，不放宽。
+int semantic_type_compatible_loose(TypeInfo* want, TypeInfo* got);
+
 // `format` 字面量格式串的对账（**唯一实现**，2026-11-22 抽出）：裸调 `format(...)` 与
 // 模块调 `strings.format(...)` 共用 ⇒ 两种形态的 WARN_FORMAT_SPEC / WARN_FORMAT_TYPE 一致。
 // `args->items[0]` 必须是格式串**字面量**，其余是实参；不是字面量时整条放弃（不猜）。

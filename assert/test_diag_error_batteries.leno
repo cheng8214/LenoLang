@@ -199,5 +199,76 @@ main() {
 ")
     ce.expect_ok(nul2, "`if a != null` 分支内的算术不得误报（T27）", "42")
 
-    print("test_diag_error_batteries passed（29 例）")
+    // ---- 跨模块函数实参的**元素类型**（2026-12-02，M15）----
+    //   现象：`Array[Array[string]]` 传给 `Array[SongRow]` 形参，**编译全绿**、运行期才炸
+    //   「字段访问需要结构体对象」（LenoMusic 线上实况；LenoDocsSrc 的摩擦清单 M15）。
+    //   根因：跨模块只拿得到 `param_types`(Kind) + `param_struct_names` ⇒ 形参只剩裸
+    //   `Array`，检查整类跳过。修法：符号表带完整参数类型（`.lenosymc` v51）⇒ 这里断言
+    //   调用边界就报，且文案能点出两侧元素类型 ✓
+    var m15dir = dirs.join(work, "m15_array_elem")
+    dirs.delete(m15dir)
+    dirs.mkdir_p(m15dir)
+    files.write(dirs.join(m15dir, "m15_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export func take(Array[SongRow] jobs): int {\n    return jobs.len()\n}\n")
+    var m15main = dirs.join(m15dir, "m15_main.leno")
+    files.write(m15main,
+        "import \"m15_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(m.take([row])))\n}\n")
+    ce.expect_error(m15main, "数组元素类型不匹配要在跨模块调用边界报错（M15）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 5)
+
+    // ---- 同款的**方法侧**（2026-12-02，M15 第二段，`.lenosymc` v52）----
+    //   `func load(Array[SongRow] jobs)` 是 struct 方法时，跨模块调用点同样只拿得到
+    //   裸 `Array` ⇒ 之前也能编过、进方法访问 `jobs[0].id` 才炸。
+    files.write(dirs.join(m15dir, "m15_method_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Player {\n    int n = 0\n"
+        + "    func load(Array[SongRow] jobs): int {\n        return jobs.len()\n    }\n}\n")
+    var m15m_main = dirs.join(m15dir, "m15_method_main.leno")
+    files.write(m15m_main,
+        "import \"m15_method_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    m.Player p = new m.Player()\n"
+        + "    print(_str(p.load([row])))\n}\n")
+    ce.expect_error(m15m_main, "数组元素类型不匹配要在跨模块**方法**调用边界报错（M15 第二段）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 6)
+
+    // ---- 同款的 **face 方法**侧（2026-12-02，M15 第三段，`.lenosymc` v53）----
+    files.write(dirs.join(m15dir, "m15_face_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export face Loader {\n    func load(Array[SongRow] jobs): int\n}\n\n"
+        + "export struct Player impl Loader {\n    int n = 0\n"
+        + "    func load(Array[SongRow] jobs): int {\n        return jobs.len()\n    }\n}\n")
+    var m15f_main = dirs.join(m15dir, "m15_face_main.leno")
+    files.write(m15f_main,
+        "import \"m15_face_mod.leno\" as m\nuse m.Loader\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    Loader l = new m.Player()\n"
+        + "    print(_str(l.load([row])))\n}\n")
+    ce.expect_error(m15f_main, "数组元素类型不匹配要在跨模块 **face 方法**调用边界报错（M15 第三段）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+
+    // ---- 同款的 **extend 方法**侧（2026-12-02，M15 同款）----
+    files.write(dirs.join(m15dir, "m15_ext_base.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Player {\n    int n = 0\n}\n")
+    files.write(dirs.join(m15dir, "m15_ext_ext.leno"),
+        "import \"m15_ext_base.leno\" as b\nuse b.SongRow\n\n"
+        + "extend b.Player {\n    func take(Array[SongRow] jobs): int { return jobs.len() }\n}\n")
+    var m15e_main = dirs.join(m15dir, "m15_ext_main.leno")
+    files.write(m15e_main,
+        "import \"m15_ext_base.leno\" as b\nimport \"m15_ext_ext.leno\" as e\n\n"
+        + "main() {\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    b.Player p = new b.Player()\n"
+        + "    print(_str(p.take([row])))\n}\n")
+    ce.expect_error(m15e_main, "数组元素类型不匹配要在跨模块 **extend 方法**调用边界报错（M15 同款）",
+        "第 1 个参数类型不匹配: 期望 Array[struct SongRow], 实际 Array[Array[string]]", 7)
+
+    print("test_diag_error_batteries passed（33 例）")
 }

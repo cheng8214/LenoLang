@@ -28,6 +28,15 @@ typedef struct {
     TypeKind* param_types;      // 长度 = param_count（NULL = 未记录，消费方跳过）
     char** param_struct_names;  // 聚合类型参数（struct/face/cstruct/clib）的名字，按参数下标对齐
                                  // （无名的槽位为 NULL）
+    // ---- ★ 2026-12-02（M15，`.lenosymc` v51）：参数**完整**类型 ----
+    // 为什么必须再加一组：上面两个字段**表达不了元素类型** —— `Array[SongRow]` 只剩
+    //   kind=TYPE_ARRAY + 无名 ⇒ 跨模块调用点既判不了元素、又不敢按"裸 Array"放行，
+    //   实际做法是**整类跳过** ⇒ `f.start_download([ctx_row(row)])`（`Array[Array[string]]`
+    //   传 `Array[SongRow]` 形参）编译全绿、运行期才炸「字段访问需要结构体对象」✗
+    //   （LenoDocsSrc 的《语言摩擦与陷阱清单》M15，LenoMusic 线上实况）。
+    // 口径：与 AST 侧 `fn->u.func.param_types[i]` 同源的 type_copy；泛型形参槽位
+    //   （`T`，AST 侧记 TYPE_GENERIC_PARAM）存 NULL ⇒ 消费方跳过该位（宁漏不误报）。
+    TypeInfo** param_type_infos; // 长度 = param_count（NULL = 未记录）
 
     int line;                   // 函数定义所在行号（1-based，0 表示未知）
     int is_async;               // 是否 `async func`（C2：扫描器要认 async，消费者侧据它
@@ -74,6 +83,13 @@ typedef struct {
                                 //    却没处可存 ⇒ 跨模块方法的聚合类型参数不可判（只能跳过）。
                                 //    补上它，跨模块方法实参检查才能覆盖聚合参数（⑯）。
     char** param_generic_names; // 参数泛型类型参数名（如 "T", "K"），用于泛型方法参数类型检查
+    // ---- ★ 2026-12-02（M15 第二段，`.lenosymc` v52）：参数**完整**类型 ----
+    // 与 ModuleFuncSymbol::param_type_infos 同因同口径：`param_types`(Kind) +
+    //   `param_struct_names` 表达不了元素/键值类型 ⇒ `func load(Array[SongRow] jobs)`
+    //   在跨模块调用点只剩裸 `Array` ⇒ 检查整类跳过 ⇒ 传 `Array[Array[string]]` 能编过、
+    //   进方法访问 `jobs[0].id` 才炸「字段访问需要结构体对象」✗（M15 的同款，方法侧）。
+    // 长度 = param_count（不含 self）；泛型形参槽位为 NULL（消费方跳过）。
+    TypeInfo** param_type_infos;
     // ---- 默认参数（2026-10-02 补）----
     // 为什么必须有：跨模块调用点 `s.get()` 拿不到被调方法的 AST（它在另一个模块里）⇒
     //   调用点只能从符号表读"缺哪几个参数、默认值是什么"来补齐。此前这两项**只**长在
@@ -211,6 +227,12 @@ typedef struct {
     TypeKind* param_types;      // 参数类型数组（长度 = param_count；NULL = 未记录）
     char** param_struct_names;  // 聚合类型参数（struct/face/cstruct/clib）的名字数组，按参数下标对齐
                                  // （无名的槽位为 NULL）
+    // ---- ★ 2026-12-02（M15 第三段，`.lenosymc` v53）：参数**完整**类型 ----
+    // 同 ModuleFuncSymbol / ModuleStructMethod 的 param_type_infos：`param_types`(Kind) +
+    //   `param_struct_names` 表达不了元素/键值类型 ⇒ `face Loader { func load(Array[SongRow] jobs) }`
+    //   的跨模块调用点只剩裸 `Array` ⇒ 传 `Array[Array[string]]` 能编过 ✗
+    // 长度 = param_count；泛型形参槽位为 NULL（消费方跳过）。
+    TypeInfo** param_type_infos;
 } ModuleFaceMethodSymbol;
 
 // 模块 face 符号

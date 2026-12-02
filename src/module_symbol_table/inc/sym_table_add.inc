@@ -33,6 +33,7 @@ void module_symbol_table_add_func(ModuleSymbolTable* table, const char* name, Ty
     // table->funcs 是 realloc 扩容的，新槽位里是垃圾值，不初始化会读到野指针）
     func->param_types = NULL;
     func->param_struct_names = NULL;
+    func->param_type_infos = NULL;   // v51：完整参数类型（由 AST 填充器 / 缓存反序列化填）
     if (param_count > 0) {
         func->param_default_texts = (char**)calloc(param_count, sizeof(char*));
         for (int i = 0; i < param_count; i++) {
@@ -147,6 +148,19 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
                         st->methods[i].param_struct_names[j] = methods[i].param_struct_names[j]
                             ? strdup(methods[i].param_struct_names[j]) : NULL;
                     }
+                }
+            }
+            // ★ 2026-12-02（v52）：完整参数类型（M15 方法侧）—— 深拷贝，消费方只读
+            st->methods[i].param_type_infos = NULL;
+            if (methods[i].param_count > 0 && methods[i].param_type_infos) {
+                TypeInfo** pin = (TypeInfo**)calloc((size_t)methods[i].param_count, sizeof(TypeInfo*));
+                if (pin) {
+                    for (int j = 0; j < methods[i].param_count; j++) {
+                        if (methods[i].param_type_infos[j]) {
+                            pin[j] = type_copy(methods[i].param_type_infos[j]);
+                        }
+                    }
+                    st->methods[i].param_type_infos = pin;
                 }
             }
             // 深拷贝泛型参数名
@@ -425,6 +439,19 @@ void module_symbol_table_add_face(ModuleSymbolTable* table, const char* name, in
                         face->methods[i].param_struct_names[j] = methods[i].param_struct_names[j]
                             ? strdup(methods[i].param_struct_names[j]) : NULL;
                     }
+                }
+            }
+            // ★ 2026-12-02（v53）：完整参数类型（M15 第三段，face 方法侧）
+            face->methods[i].param_type_infos = NULL;
+            if (methods[i].param_count > 0 && methods[i].param_type_infos) {
+                TypeInfo** pin = (TypeInfo**)calloc((size_t)methods[i].param_count, sizeof(TypeInfo*));
+                if (pin) {
+                    for (int j = 0; j < methods[i].param_count; j++) {
+                        if (methods[i].param_type_infos[j]) {
+                            pin[j] = type_copy(methods[i].param_type_infos[j]);
+                        }
+                    }
+                    face->methods[i].param_type_infos = pin;
                 }
             }
         }
@@ -752,6 +779,18 @@ ModuleExtendSymbol* module_symbol_table_add_extend(ModuleSymbolTable* table,
                     for (int k = 0; k < src->param_count; k++) {
                         if (src->param_default_texts[k]) {
                             dst->param_default_texts[k] = strdup(src->param_default_texts[k]);
+                        }
+                    }
+                }
+            }
+            // ★ v52（M15）：完整参数类型（extend 方法的 `Array[SongRow]` 元素类型）
+            dst->param_type_infos = NULL;
+            if (src->param_count > 0 && src->param_type_infos) {
+                dst->param_type_infos = (TypeInfo**)calloc((size_t)src->param_count, sizeof(TypeInfo*));
+                if (dst->param_type_infos) {
+                    for (int k = 0; k < src->param_count; k++) {
+                        if (src->param_type_infos[k]) {
+                            dst->param_type_infos[k] = type_copy(src->param_type_infos[k]);
                         }
                     }
                 }
