@@ -1273,5 +1273,59 @@ main() { print(s.trim("" x "")) }
 ")
     ce.expect_ok(sameNativeTwice, "同一原生模块重复 import（防误报）", "x")
 
+    // ---- ㊿c `case 1..5` / `case 1...5`（Swift/Kotlin/Rust 区间习惯）----
+    //   此前报「小数点后面必须跟数字（1. 不是合法数字）—— 写 1.0」—— 指不到真因
+    //   （用户写的是区间，不是小数），后面还会跟一条「期望属性名」。
+    var caseDotdot = dirs.join(work, "case_dotdot.leno")
+    files.write(caseDotdot, @"main() {
+    var x = 1
+    switch x {
+        case 1..5 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outDotdot = ce.expect_error(caseDotdot, "case 1..5 => 点名区间写法 ':'",
+        "数字后面不能紧跟 '..'", 4)
+    ce.expect_no_warning(outDotdot, "case 1..5 不再级联", "期望属性名")
+
+    var caseDotdot3 = dirs.join(work, "case_dotdot3.leno")
+    files.write(caseDotdot3, @"main() {
+    var x = 1
+    switch x {
+        case 1...5 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    ce.expect_error(caseDotdot3, "case 1...5 => 同一条提示", "数字后面不能紧跟 '..'", 4)
+
+    // ---- ㊿d `case >= 3` / `case < 3`（C/其它语言的条件分支习惯）----
+    var caseCmp = dirs.join(work, "case_cmp.leno")
+    files.write(caseCmp, @"main() {
+    var x = 1
+    switch x {
+        case >= 3 { print(""a"") }
+        default { print(""b"") }
+    }
+}
+")
+    var outCmp = ce.expect_error(caseCmp, "case >= 3 => 点名改用 if",
+        "case 不支持比较运算符", 4)
+    ce.expect_no_warning(outCmp, "case >= 3 不再级联", "case 语句体必须用大括号")
+
+    // 防误报：正常的闭区间 case / 多值 case 照常工作
+    var caseOk = dirs.join(work, "case_range_ok.leno")
+    files.write(caseOk, @"main() {
+    var x = 2
+    switch x {
+        case 1:5 { print(""a"") }
+        case 6, 7 { print(""b"") }
+        default { print(""c"") }
+    }
+}
+")
+    ce.expect_ok(caseOk, "正常区间/多值 case（防误报）", "a")
+
     print("test_diag_parse_hints passed")
 }

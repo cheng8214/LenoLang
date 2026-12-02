@@ -1215,6 +1215,18 @@ Ast* parse_switch_stmt(Parser* p) {
             } else {
                 // 普通值匹配：解析 case 值（支持多个值，用逗号分隔）
                 do {
+                    // ★ 2026-12-02（parser 造错）：`case >= 3` / `case < 3` 这类**比较分支**
+                    //   （C / 其它语言习惯）。Leno 的 case 只接受**值**或闭区间 `case 1:5`；
+                    //   此前落到表达式解析 ⇒ 只报「期望表达式」+「case 语句体必须用大括号」，
+                    //   看不出真因。这里点名写法，并吃掉运算符解析其操作数（错误恢复）。
+                    if (p->lex.current.type == TOK_LT || p->lex.current.type == TOK_GT ||
+                        p->lex.current.type == TOK_LE || p->lex.current.type == TOK_GE) {
+                        error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                            "case 不支持比较运算符（`case >= 3` / `case < 3`）—— case 只接受"
+                            "**值**或闭区间 `case 1:5`；按大小分支请改用 `if x >= 3 { … } "
+                            "eif … else { … }`");
+                        lexer_next(&p->lex);   // 吃掉运算符，接着解析操作数以免级联
+                    }
                     Ast* value = parse_expression(p);
                     // ★ 2026-11-03：**区间 case 用 `:`** —— 与切片 `arr[2:8]`、
                     //   范围表达式 `x in 0:9` 同符号、同口径（**闭区间**，两端都含）。

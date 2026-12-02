@@ -583,7 +583,18 @@ static Token read_number(Lexer* lex) {
     //   吞掉 '.' 并标记为 float ⇒ strtod("1.") = 1.0，token 流回到正轨（只留这一条错误 ✓）。
     if (!is_hex && !is_bin && peek(lex) == '.' && !isdigit(peek_next(lex))) {
         char next_ch = peek_next(lex);
-        if (!is_ident_char(next_ch)) {
+        if (next_ch == '.') {
+            // ★ 2026-12-02（parser 造错）：`1..5` / `1...5`（Swift/Kotlin/Rust 的区间习惯）。
+            //   此前落到下面的「小数点后面必须跟数字（`1.` 不是合法数字）—— 写 `1.0`」，
+            //   完全指不到真因（用户写的是区间，不是小数）。这里点名区间写法，并把
+            //   `..` / `...` 连同后面的数字一起吃掉 ⇒ 只留这一条错、不再级联。
+            error_add_at_fmt(ERR_SYNTAX, lex->line, lex->pos - lex->line_start + 1,
+                "数字后面不能紧跟 '..' —— Leno 的区间用 ':'（如 `case 1:5`、`arr[1:5]`），"
+                "没有 `1..5` / `1...5` 这种写法");
+            advance(lex);                        // 第一个 '.'
+            while (peek(lex) == '.') advance(lex);   // 把 `..` / `...` 全吃掉
+            while (isdigit(peek(lex))) advance(lex); // 区间终点也吃掉（错误恢复，避免级联）
+        } else if (!is_ident_char(next_ch)) {
             error_add_at_fmt(ERR_SYNTAX, lex->line, lex->pos - lex->line_start + 1,
                              "小数点后面必须跟数字（`1.` 不是合法数字）—— 写 `1.0`");
             is_float = 1;
