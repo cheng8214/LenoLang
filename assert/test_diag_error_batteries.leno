@@ -576,5 +576,14 @@ main() {
         + "    print(\"S=\" + _str(u?.take(s)))\n}\n")
     ce.expect_ok(m15safe_ok, "安全访问实参一致时不得误报", "S=1")
 
-    print("test_diag_error_batteries passed（57 例）")
+    // ---- face 方法级泛型：给**定向**报错（2026-12-02）----
+    //   不支持 `func idf[U](U x): U`（泛型应放到 face 上）；此前落到「face 中只允许方法签名」
+    //   +「同一行必须用 ';'」，看不出真因。这里钉住定向文案。
+    var m15facegen = dirs.join(m15dir, "m15_facegen.leno")
+    files.write(m15facegen,
+        "face Loader {\n    func idf[U](U x): U\n}\n\nmain() { print(\"hi\") }\n")
+    ce.expect_error(m15facegen, "face 方法级泛型要定向报错（提示把泛型放到 face 上）",
+        "face 方法不支持自己的类型形参", 2)
+
+    print("test_diag_error_batteries passed（58 例）")
 }

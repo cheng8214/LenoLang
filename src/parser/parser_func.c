@@ -3313,6 +3313,26 @@ Ast* parse_face_stmt(Parser* p) {
         char* method_name = copy_string(p->lex.current.text, p->lex.current.len);
         lexer_next(&p->lex);
 
+        // ★ 2026-12-02：face 方法**不支持自己的类型形参**（`func idf[U](U x): U`）。
+        //   此前不特判 ⇒ 落到后面报「同一行的 face 方法之间必须用 ';'」+「face 中只允许方法签名」，
+        //   完全看不出是 `[U]` 引起的（实测用户无从下手）。给**定向**提示 + 跳过该行，避免级联噪音。
+        //   为什么不做成支持：把泛型放到 face 上（`face Boxer[T]`）已能表达同一需求，且方法级
+        //   泛型要连带改 impl 匹配（alpha-等价）、调用点代入与缓存，收益低、面广。
+        if (p->lex.current.type == TOK_LBRACKET) {
+            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                "face 方法不支持自己的类型形参（`func %s[U](...)`）—— "
+                "请把泛型放到 face 上，例如 `face 名字[T] { func %s(...): T }`",
+                method_name, method_name);
+            free(method_name);
+            while (p->lex.current.type != TOK_SEMI &&
+                   p->lex.current.type != TOK_RBRACE &&
+                   p->lex.current.type != TOK_EOF) {
+                lexer_next(&p->lex);
+            }
+            if (p->lex.current.type == TOK_SEMI) lexer_next(&p->lex);
+            continue;
+        }
+
         TypeInfo** param_types = NULL;
         int param_count = 0;
         int param_capacity = 4;
