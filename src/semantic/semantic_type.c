@@ -703,7 +703,7 @@ static TypeInfo* infer_dict_get_return(Semantic* s, TypeInfo* receiver_type, con
 // 注意：不设置 ast->cached_type，不 type_free(obj_type)，均由调用方管理
 TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* method_name,
                                    TypeInfo** call_type_args, int call_type_arg_count,
-                                   AstList* call_args) {
+                                   AstList* call_args, int line, int column) {
     if (!obj_type || !method_name) return NULL;
 
     if (obj_type->kind != TYPE_STRUCT && obj_type->kind != TYPE_CSTRUCT && obj_type->kind != TYPE_FACE) {
@@ -718,6 +718,15 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
                 if (strcmp(struct_sym->struct_field_names[fi], method_name) == 0 &&
                     struct_sym->struct_field_types[fi]->kind == TYPE_FUNCTION &&
                     struct_sym->struct_field_types[fi]->return_type) {
+                    // ★ 2026-12-02（压测）：**函数类型字段**的调用此前只推返回类型、
+                    //   实参一个都不比 ⇒ `s.cb("hello")` 编过、运行期把 string 塞进
+                    //   `func(int):int` 的回调（静默错值）。
+                    if (call_args) {
+                        char fn_label[256];
+                        snprintf(fn_label, sizeof(fn_label), "函数类型字段 '%s'", method_name);
+                        semantic_check_callable_value_args(s, struct_sym->struct_field_types[fi],
+                                                           fn_label, call_args, line, column);
+                    }
                     return type_copy(struct_sym->struct_field_types[fi]->return_type);
                 }
             }
@@ -2593,41 +2602,14 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                 if (sym && sym->type && sym->type->kind == TYPE_FUNCTION && sym->type->return_type) {
                     TypeInfo* ret = type_copy(sym->type->return_type);
 
-                    // ★ 2026-11-08：**函数值变量**的调用按静态签名校验实参数量。
-                    //   此前 `func(int):int f = …; f(1, 2)` 静默忽略多余实参、
-                    //   `func():int g = …; g(1)` 也照收 —— 返回值却按声明类型算，
-                    //   调用方以为一切正常 ✗。只查"装函数的值"（局部量/形参/upvalue/全局）；
-                    //   命名函数（SYM_GLOBAL_FUNC / SYM_NATIVE）另有检查路径 ✓
-                    // ⚠ 只拦**多传**：少传可能是"形参有默认值"（函数值类型不带默认值信息，
-                    //   交给调用期补齐/运行期检查 ✓ —— 实测 assert/test_default_param_expression
-                    //   里的 `var f = 有默认值函数; f(1)` 是合法写法 ✗ 不能误伤）
-                    if ((sym->kind == SYM_LOCAL || sym->kind == SYM_PARAM ||
-                         sym->kind == SYM_UPVALUE || sym->kind == SYM_GLOBAL) &&
-                        ast->u.call.args.count > sym->type->param_count) {
-                        error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                            "函数值 '%s' 的签名最多 %d 个参数，实际传入 %d 个 —— "
-                            "多余的实参会被静默忽略；请删掉多余的实参",
-                            func_name, sym->type->param_count, ast->u.call.args.count);
-                    } else if ((sym->kind == SYM_LOCAL || sym->kind == SYM_PARAM ||
-                                sym->kind == SYM_UPVALUE || sym->kind == SYM_GLOBAL) &&
-                               sym->type->param_types && sym->type->param_count > 0) {
-                        // 位置实参的类型也要对得上（命名实参另有重排/拒绝路径，这里不掺和）
-                        for (int ai = 0; ai < ast->u.call.args.count; ai++) {
-                            Ast* aarg = ast->u.call.args.items[ai];
-                            if (!aarg || aarg->kind == AST_ASSIGN) break;
-                            TypeInfo* want = sym->type->param_types[ai];
-                            if (!want || want->kind == TYPE_ANY || want->kind == TYPE_INFER) continue;
-                            TypeInfo* got = infer_expr_type(s, aarg);
-                            if (got && got->kind != TYPE_ANY && !type_is_compatible(want, got)) {
-                                char wbuf[128], gbuf[128];
-                                snprintf(wbuf, sizeof(wbuf), "%s", type_to_string(want));
-                                snprintf(gbuf, sizeof(gbuf), "%s", type_to_string(got));
-                                error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                    "函数值 '%s' 第 %d 个参数类型不匹配：期望 '%s'，实际 '%s'",
-                                    func_name, ai + 1, wbuf, gbuf);
-                            }
-                            if (got) type_free(got);
-                        }
+                    // ★ 2026-11-08：**函数值变量**的调用按静态签名校验实参；
+                    //   2026-12-02 收进唯一实现（字段里的函数值也走它）。
+                    if (sym->kind == SYM_LOCAL || sym->kind == SYM_PARAM ||
+                        sym->kind == SYM_UPVALUE || sym->kind == SYM_GLOBAL) {
+                        char fn_label[256];
+                        snprintf(fn_label, sizeof(fn_label), "函数值 '%s'", func_name);
+                        semantic_check_callable_value_args(s, sym->type, fn_label,
+                                                           &ast->u.call.args, ast->line, ast->column);
                     }
                     
                     // async 函数返回 Future 而非声明的返回类型
@@ -2856,7 +2838,8 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             TypeInfo* ret = infer_method_return_type(s, obj_type, method_name,
                                                                     ast->u.call.generic_type_args,
                                                                     ast->u.call.generic_type_count,
-                                                                    &ast->u.call.args);
+                                                                    &ast->u.call.args,
+                                                                    ast->line, ast->column);
                             if (ret) {
                                 ast->cached_type = type_copy(ret);
                                 type_free(obj_type);
@@ -2961,10 +2944,26 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
             // 处理函数类型字段调用：self["op"](a, b)（callee 是 AST_INDEX，且推断类型为 TYPE_FUNCTION）
             if (ast->u.call.callee && ast->u.call.callee->kind == AST_INDEX) {
                 TypeInfo* callee_type = infer_expr_type(s, ast->u.call.callee);
-                if (callee_type && callee_type->kind == TYPE_FUNCTION && callee_type->return_type) {
-                    TypeInfo* ret = type_copy(callee_type->return_type);
+                TypeInfo* fn_type = callee_type;
+                if (fn_type && fn_type->kind != TYPE_FUNCTION &&
+                    fn_type->value_type && fn_type->value_type->kind == TYPE_FUNCTION) {
+                    fn_type = fn_type->value_type;   // 可空函数字段 ⇒ 签名在 value_type 里
+                }
+                if (fn_type && fn_type->kind == TYPE_FUNCTION && fn_type->return_type) {
+                    // ★ 2026-12-02（压测）：**函数类型字段**的调用此前只推返回类型、
+                    //   实参一个都不比 ⇒ `s.cb("hello")` 编过、运行期把 string 塞进
+                    //   `func(int):int` 的回调（静默错值）；`s.cb()` 也照收。
+                    Ast* idx = ast->u.call.callee;
+                    const char* fname = (idx->u.index.index && idx->u.index.index->kind == AST_STRING &&
+                                         idx->u.index.index->u.string.value)
+                                            ? idx->u.index.index->u.string.value : "?";
+                    char fn_label[256];
+                    snprintf(fn_label, sizeof(fn_label), "函数类型字段 '%s'", fname);
+                    semantic_check_callable_value_args(s, fn_type, fn_label,
+                                                       &ast->u.call.args, ast->line, ast->column);
+                    TypeInfo* ret = type_copy(fn_type->return_type);
                     ast->cached_type = type_copy(ret);
-                    type_free(callee_type);
+                    if (callee_type) type_free(callee_type);
                     return ret;
                 }
                 if (callee_type) type_free(callee_type);
@@ -2986,6 +2985,13 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                     fn_type = fn_type->value_type;   // 可空函数类型 ⇒ 签名在 value_type 里 ✓
                 }
                 if (fn_type && fn_type->kind == TYPE_FUNCTION && fn_type->return_type) {
+                    // ★ 2026-12-02（压测）：字段里的函数值被调用 ⇒ 实参也要按签名校验
+                    char fn_label[256];
+                    snprintf(fn_label, sizeof(fn_label), "函数类型字段 '%s'",
+                             ast->u.call.callee->u.field_access.field_name
+                                 ? ast->u.call.callee->u.field_access.field_name : "?");
+                    semantic_check_callable_value_args(s, fn_type, fn_label,
+                                                       &ast->u.call.args, ast->line, ast->column);
                     TypeInfo* ret = type_copy(fn_type->return_type);
                     ast->cached_type = type_copy(ret);
                     if (callee_type) type_free(callee_type);
@@ -4354,7 +4360,8 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                 result = infer_method_return_type(s, obj_type, safe_name,
                                                   ast->u.safe_access.generic_type_args,
                                                   ast->u.safe_access.generic_type_count,
-                                                  &ast->u.safe_access.args);
+                                                  &ast->u.safe_access.args,
+                                                  ast->line, ast->column);
             } else if (obj_type) {
                 // 字段访问：复用统一的字段类型推断
                 result = infer_field_type(s, obj_type, safe_name, NULL);

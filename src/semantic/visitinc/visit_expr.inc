@@ -1473,7 +1473,7 @@
                                             if (expected_param_type == TYPE_FUNCTION && receiver_type->element_type) {
                                                 semantic_check_array_callback_params(s, method_name,
                                                     receiver_type->element_type,
-                                                    ast->u.call.args.items[i],
+                                                    &ast->u.call.args, i,
                                                     ast->line, ast->column);
                                             }
 

@@ -550,7 +550,7 @@
                         //   回调签名校验（原生表只有裸 TYPE_FUNCTION）
                         if (expected_type == TYPE_FUNCTION && array_elem_type) {
                             semantic_check_array_callback_params(s, ast->u.module_call.method_name,
-                                array_elem_type, ast->u.module_call.args.items[i],
+                                array_elem_type, &ast->u.module_call.args, i,
                                 ast->line, ast->column);
                         }
                         
@@ -1772,7 +1772,7 @@
                                     obj_sym->type->kind == TYPE_ARRAY && obj_sym->type->element_type) {
                                     semantic_check_array_callback_params(s, method_name,
                                         obj_sym->type->element_type,
-                                        ast->u.module_call.args.items[i],
+                                        &ast->u.module_call.args, i,
                                         ast->line, ast->column);
                                 }
 

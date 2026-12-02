@@ -792,5 +792,47 @@ main() {
         + "    print(\"B=\" + _str(rows[0].id) + \":\" + _str(ys.len()) + \":\" + _str(zs.len()))\n}\n")
     ce.expect_ok(m15cbok, "回调签名合法（struct 比较器/数值提升/any 索引）不得误报", "B=1:3:2")
 
-    print("test_diag_error_batteries passed（82 例）")
+    // ---- 函数类型**字段**的调用：实参也要按签名校验（2026-12-02 压测）----
+    //   此前只推返回类型、实参一个都不比 ⇒ `s.cb("hello")` 编过，运行期把 string
+    //   塞进 `func(int):int` 的回调（静默错值）；`s.cb(1, 2)` 多传也照收。
+    var m15fld = dirs.join(m15dir, "m15_fieldcall_bad.leno")
+    files.write(m15fld,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x }\n"
+        + "    print(_str(s.cb(\"hello\")))\n}\n")
+    ce.expect_error(m15fld, "函数类型字段调用：实参类型要按签名校验",
+        "函数类型字段 'cb' 第 1 个参数类型不匹配：期望 'int'，实际 'string'", 7)
+    var m15fld2 = dirs.join(m15dir, "m15_fieldcall_arity_bad.leno")
+    files.write(m15fld2,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x }\n"
+        + "    print(_str(s.cb(1, 2)))\n}\n")
+    ce.expect_error(m15fld2, "函数类型字段调用：多传实参要报错",
+        "函数类型字段 'cb' 的签名最多 1 个参数，实际传入 2 个", 7)
+    var m15fld_ok = dirs.join(m15dir, "m15_fieldcall_ok.leno")
+    files.write(m15fld_ok,
+        "struct S {\n    func(int):int cb = null\n}\n"
+        + "main() {\n    S s = new S()\n    s.cb = func(int x) { return x * 2 }\n"
+        + "    print(\"H=\" + _str(s.cb(3)))\n}\n")
+    ce.expect_ok(m15fld_ok, "函数类型字段的合法调用不得误报", "H=6")
+
+    // ---- reduce 的**累加器**类型要能接收初始值（2026-12-02 压测）----
+    //   `xs.reduce(func(string a, int x): string { return a }, 0)`：初始值是 int，
+    //   累加器却声明成 string ⇒ 编译全绿、运行期 acc 是 int，静态类型却是 string。
+    var m15racc = dirs.join(m15dir, "m15_reduce_acc_bad.leno")
+    files.write(m15racc,
+        "main() {\n    Array[int] xs = [1, 2]\n"
+        + "    var acc = xs.reduce(func(string a, int x): string { return a }, 0)\n"
+        + "    print(_str(acc))\n}\n")
+    ce.expect_error(m15racc, "reduce 回调的累加器要能接收初始值类型",
+        "方法 'reduce' 的回调第 1 个参数（累加器）类型不匹配: 期望能接收 int", 3)
+    var m15racc_ok = dirs.join(m15dir, "m15_reduce_acc_ok.leno")
+    files.write(m15racc_ok,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    int a = xs.reduce(func(int acc, int x) { return acc + x }, 0)\n"
+        + "    int b = xs.reduce(func(int acc, int x) { return acc + x })\n"
+        + "    print(\"R=\" + _str(a) + \":\" + _str(b))\n}\n")
+    ce.expect_ok(m15racc_ok, "reduce 累加器合法（带/不带初始值）不得误报", "R=6:6")
+
+    print("test_diag_error_batteries passed（87 例）")
 }

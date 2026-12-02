@@ -810,6 +810,43 @@ void semantic_check_printf_style(const char* callee, AstList* args, int line, in
 }
 
 // ============================================================================
+// 「函数类型的**值**被调用」的实参校验（唯一实现；2026-12-02 压测）
+// ----------------------------------------------------------------------------
+// 背景：变量装函数（`var g = f; g(1)`）早已校验；但**函数类型字段**的调用
+//   （`s.cb("hello")`）只推了返回类型、实参一个都不比 ⇒ 编译全绿、运行期把
+//   string 塞进 `func(int):int` 的回调（静默错值）。
+//   `s.cb()`（少传）也照收 —— 运行期形参是 null。
+// 判据：只拦**多传**（少传可能是默认参数，函数值类型不带默认值信息）；
+//   逐位按签名比（命名实参另有重排路径，这里遇到 AST_ASSIGN 就停）。
+void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const char* label,
+                                        AstList* args, int line, int column) {
+    if (!s || !fn_type || fn_type->kind != TYPE_FUNCTION || !args) return;
+    if (args->count > fn_type->param_count) {
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
+            "%s 的签名最多 %d 个参数，实际传入 %d 个 —— 多余的实参会被静默忽略；请删掉多余的实参",
+            label, fn_type->param_count, args->count);
+        return;
+    }
+    if (!fn_type->param_types) return;
+    for (int ai = 0; ai < args->count; ai++) {
+        Ast* aarg = args->items[ai];
+        if (!aarg || aarg->kind == AST_ASSIGN) break;
+        TypeInfo* want = fn_type->param_types[ai];
+        if (!want || want->kind == TYPE_ANY || want->kind == TYPE_INFER) continue;
+        TypeInfo* got = infer_expr_type(s, aarg);
+        if (got && got->kind != TYPE_ANY && !type_is_compatible(want, got)) {
+            char wbuf[128], gbuf[128];
+            snprintf(wbuf, sizeof(wbuf), "%s", type_to_string(want));
+            snprintf(gbuf, sizeof(gbuf), "%s", type_to_string(got));
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                "%s 第 %d 个参数类型不匹配：期望 '%s'，实际 '%s'",
+                label, ai + 1, wbuf, gbuf);
+        }
+        if (got) type_free(got);
+    }
+}
+
+// ============================================================================
 // Array 风格回调（map / filter / sort / reduce）的**回调签名**校验（唯一实现）
 // ----------------------------------------------------------------------------
 // 为什么需要：这些内建方法的回调形参在原生表里只登记成裸 `TYPE_FUNCTION`（没有签名）
@@ -819,21 +856,26 @@ void semantic_check_printf_style(const char* callee, AstList* args, int line, in
 //   `Array[int].sort(func(string a, string b) …)` 同理。
 // 判据（宁漏不误报）：
 //   · 只查**元素位置**：map/filter 第 1 位、sort 第 1/2 位、reduce 第 2 位；
+//   · reduce 的**累加器位置**（第 1 位）要能接收初始值（无初始值 ⇒ 要能接收元素）；
 //   · 回调该位声明成 any / 泛型参数 ⇒ 不查；
 //   · face / enum 这类"名字/实现关系"判不清的 ⇒ 不查（enum 与 int 运行期同值）；
 //   · index 位置（map/filter 第 2 位、reduce 第 3 位）必须能收 int。
 // 参数个数/返回类型的检查不在这里（`map` 的返回类型已由返回规格推断；sort 比较器
 //   返回类型有单独检查）。
 void semantic_check_array_callback_params(Semantic* s, const char* method_name,
-                                          TypeInfo* elem_type, Ast* arg_ast,
-                                          int line, int column) {
-    if (!s || !method_name || !elem_type || !arg_ast) return;
+                                          TypeInfo* elem_type, AstList* call_args,
+                                          int cb_index, int line, int column) {
+    if (!s || !method_name || !elem_type || !call_args) return;
+    if (cb_index < 0 || cb_index >= call_args->count) return;
+    Ast* arg_ast = call_args->items[cb_index];
+    if (!arg_ast) return;
     if (elem_type->kind == TYPE_ANY || elem_type->kind == TYPE_GENERIC_PARAM ||
         elem_type->kind == TYPE_UNKNOWN || elem_type->kind == TYPE_POISON) return;
 
     int elem_pos[2] = { -1, -1 };
     int elem_n = 0;
     int index_pos = -1;
+    int is_reduce = 0;
     if (strcmp(method_name, "map") == 0 || strcmp(method_name, "filter") == 0) {
         elem_pos[elem_n++] = 0;
         index_pos = 1;
@@ -843,6 +885,7 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
     } else if (strcmp(method_name, "reduce") == 0) {
         elem_pos[elem_n++] = 1;
         index_pos = 2;
+        is_reduce = 1;
     } else {
         return;
     }
@@ -851,6 +894,34 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
     if (!fn || fn->kind != TYPE_FUNCTION || !fn->param_types || fn->param_count <= 0) {
         if (fn) type_free(fn);
         return;
+    }
+
+    // reduce 的**累加器**：有初始值 ⇒ 必须是初始值能流进去的类型；没有 ⇒ 要能接元素
+    if (is_reduce) {
+        TypeInfo* acc_expected = NULL;       // 借指针或独立副本（need_free 区分）
+        int need_free = 0;
+        Ast* init_ast = (cb_index + 1 < call_args->count) ? call_args->items[cb_index + 1] : NULL;
+        if (init_ast && init_ast->kind != AST_ASSIGN) {
+            acc_expected = infer_expr_type(s, init_ast);
+            need_free = 1;
+        }
+        if (!acc_expected) acc_expected = elem_type;
+        TypeInfo* declared_acc = fn->param_types[0];
+        if (declared_acc && acc_expected &&
+            declared_acc->kind != TYPE_ANY && declared_acc->kind != TYPE_GENERIC_PARAM &&
+            declared_acc->kind != TYPE_UNKNOWN && declared_acc->kind != TYPE_POISON &&
+            acc_expected->kind != TYPE_ANY && acc_expected->kind != TYPE_GENERIC_PARAM &&
+            acc_expected->kind != TYPE_UNKNOWN && acc_expected->kind != TYPE_POISON &&
+            declared_acc->kind != TYPE_FACE && declared_acc->kind != TYPE_ENUM &&
+            acc_expected->kind != TYPE_FACE && acc_expected->kind != TYPE_ENUM &&
+            !type_is_compatible(declared_acc, acc_expected)) {
+            error_add_at_fmt(ERR_TYPE_MISMATCH, line, column, "%s",
+                format_type_error_text(
+                    "方法 '%s3' 的回调第 1 个参数（累加器）类型不匹配: "
+                    "期望能接收 %s1（初始值/元素类型）, 实际 %s2",
+                    acc_expected, declared_acc, method_name, NULL, NULL));
+        }
+        if (need_free && acc_expected) type_free(acc_expected);
     }
 
     for (int k = 0; k < elem_n; k++) {

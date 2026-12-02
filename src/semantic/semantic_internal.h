@@ -22,7 +22,7 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast);
 void semantic_poison_expr(Ast* ast);
 TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* method_name,
                                    TypeInfo** call_type_args, int call_type_arg_count,
-                                   AstList* call_args);
+                                   AstList* call_args, int line, int column);
 
 // 名字是否在「类型形参名列表」里 —— **影子判定**（方法级类型形参遮蔽 struct 级同名形参）的
 //   唯一实现（2026-12-02）。泛型代入必须跳过被遮蔽的名字，否则接收者的实参先被代掉、
@@ -108,12 +108,17 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
                                           int line, int column);
 
 // Array 风格回调（map/filter/sort/reduce）的回调签名校验（唯一实现，2026-12-02 压测）。
-//   elem_type = 接收者数组的**元素类型**；arg_ast = 回调实参。
-//   只查元素位置（sort 两处、reduce 第 2 个）与 index 位置（必须是 int），
-//   any / 泛型 / face / enum 一律跳过（宁漏不误报）。
+//   elem_type = 接收者数组的**元素类型**；call_args/cb_index = 整个实参表 + 回调所在下标。
+//   只查元素位置（sort 两处、reduce 第 2 个）、reduce 的累加器位置与 index 位置
+//   （必须是 int），any / 泛型 / face / enum 一律跳过（宁漏不误报）。
 void semantic_check_array_callback_params(Semantic* s, const char* method_name,
-                                          TypeInfo* elem_type, Ast* arg_ast,
-                                          int line, int column);
+                                          TypeInfo* elem_type, AstList* call_args,
+                                          int cb_index, int line, int column);
+
+// 「函数类型的**值**被调用」的实参校验（唯一实现，2026-12-02 压测）。
+//   label 由调用方拼好（如 `函数值 'g'` / `函数类型字段 'cb'`）。
+void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const char* label,
+                                        AstList* args, int line, int column);
 
 // 跨模块 struct 方法的实参检查（**唯一实现**）：方法调用的实参检查在本仓有两份拷贝，
 // 两份都只在本编译单元的 root AST 里找 struct 声明 ⇒ 跨模块时整块跳过。
