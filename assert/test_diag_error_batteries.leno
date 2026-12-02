@@ -956,5 +956,22 @@ main() {
     ce.expect_warning(m15asn, "as 收窄自可空值：结果按非空用要警告",
         "`as` 的源是可空值", 3)
 
-    print("test_diag_error_batteries passed（101 例）")
+    // ---- `-` `*` `/` `%` / 位运算也要拦容器/struct（2026-12-03 压测）----
+    //   此前只有 `+` 拦；`[1] * 2` / `[1] % 2` / `new S() - 1` 编过，运行期才报「操作数必须是数字」。
+    var m15ar = dirs.join(m15dir, "m15_arith_container_bad.leno")
+    files.write(m15ar,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var b = a * 2\n    var c = a % 2\n    print(_str(b) + _str(c))\n}\n")
+    ce.expect_error(m15ar, "Array 参与乘法要编译期报错（此前运行期才炸）",
+        "不能参与乘法", 3)
+    ce.expect_error(m15ar, "Array 参与取模要编译期报错（此前运行期才炸）",
+        "不能参与取模", 4)
+    var m15arok = dirs.join(m15dir, "m15_arith_numeric_ok.leno")
+    files.write(m15arok,
+        "main() {\n    int a = 10\n    int x = a - 3\n    int y = a * 2\n"
+        + "    int z = a / 3\n    int m = a % 3\n    int b = a & 3\n"
+        + "    print(_str(x) + \":\" + _str(y) + \":\" + _str(z) + \":\" + _str(m) + \":\" + _str(b))\n}\n")
+    ce.expect_ok(m15arok, "合法数值运算（- * / % &）不得误报", "7:20:3:1:2")
+
+    print("test_diag_error_batteries passed（104 例）")
 }

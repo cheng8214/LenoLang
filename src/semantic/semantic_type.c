@@ -178,6 +178,16 @@ static int plus_operand_is_numeric(TypeKind k) {
     return type_is_integer_kind(k) || k == TYPE_FLOAT || k == TYPE_F32 || k == TYPE_F64;
 }
 
+// 算术/位运算/取模：该操作数是否"**不能排除是数值**"（⇒ 放行，不报错）。
+//   与 `+` 的非数值拦截同口径，额外把 any / unknown / infer 视为"未知"放行 ——
+//   否则 `any % 2`（如 filter 回调里 `func(any x) { return x % 2 == 0 }`）会被误判成
+//   "确定非数值"（MOD/位运算链没有单独的 any 分支，2026-12-03 实测踩到过）。
+static int binop_operand_maybe_numeric(TypeKind k) {
+    return plus_operand_is_numeric(k) ||
+           k == TYPE_GENERIC_PARAM || k == TYPE_MULTI_RET || k == TYPE_POISON ||
+           k == TYPE_CLIB || k == TYPE_ANY || k == TYPE_UNKNOWN || k == TYPE_INFER;
+}
+
 // 语义错误占位（见 semantic_internal.h）：错误已报过，别让下游再报一串派生类型错误 ✓
 void semantic_poison_expr(Ast* ast) {
     if (!ast) return;
@@ -2172,6 +2182,21 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "string 类型不能参与算术运算");
                         result = type_new(TYPE_ANY);
                     }
+                    // ★ 2026-12-03（压测）：容器/struct 等**确定非数值**的操作数也编译期拦
+                    //   （此前 `[1] * 2` / `new S() - 1` 编过、运行期才报「操作数必须是数字」；
+                    //    与 `+` 的口径对齐 —— 泛型/any/多返回值/clib/毒值放行，宁漏不误报）。
+                    else if (left && right &&
+                             (!binop_operand_maybe_numeric(left->kind) ||
+                              !binop_operand_maybe_numeric(right->kind))) {
+                        char lbuf[128], rbuf[128];
+                        snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(left));
+                        snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(right));
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "类型 '%s' 与 '%s' 不能参与%s —— 只支持数值操作数；"
+                            "容器/struct 等请先取元素，或 `_int(...)` / 显式转换",
+                            lbuf, rbuf, ast->u.binop.op == TOK_MINUS ? "减法" : "乘法");
+                        result = type_new(TYPE_POISON);
+                    }
                     // 数值类型推导
                     else if (left && right) {
                         // 泛型参数参与运算：T - 1 = T, T * 2 = T（保持泛型类型）
@@ -2232,6 +2257,19 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                         (left->kind == TYPE_STRING || right->kind == TYPE_STRING)) {
                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "string 类型不能参与算术运算");
                         result = type_new(TYPE_ANY);
+                    }
+                    // ★ 2026-12-03（压测）：容器/struct 等确定非数值 ⇒ 编译期拦（同 `+` 口径）
+                    else if (left && right &&
+                             (!binop_operand_maybe_numeric(left->kind) ||
+                              !binop_operand_maybe_numeric(right->kind))) {
+                        char lbuf[128], rbuf[128];
+                        snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(left));
+                        snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(right));
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "类型 '%s' 与 '%s' 不能参与除法 —— 只支持数值操作数；"
+                            "容器/struct 等请先取元素，或 `_int(...)` / 显式转换",
+                            lbuf, rbuf);
+                        result = type_new(TYPE_POISON);
                     }
                     // 泛型参数参与运算：T / 1 = T（保持泛型类型）
                     else if (left && right &&
@@ -2327,6 +2365,20 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             "float 类型不能参与位运算（请先转成整数：_int(x) 或 x as int；"
                             "取模 %% 是允许的）");
                         result = type_new(TYPE_ANY);
+                    }
+                    // ★ 2026-12-03（压测）：容器/struct 等确定非数值 ⇒ 编译期拦
+                    //   （此前 `[1] % 2` / `[1] & 2` 编过、运行期才报「操作数必须是整数」；
+                    //    与 `+`/`-`/`*` 口径对齐，泛型/any/多返回值/clib/毒值放行，宁漏不误报）。
+                    else if (left && right &&
+                             (!binop_operand_maybe_numeric(left->kind) ||
+                              !binop_operand_maybe_numeric(right->kind))) {
+                        char lbuf[128], rbuf[128];
+                        snprintf(lbuf, sizeof(lbuf), "%s", type_to_string(left));
+                        snprintf(rbuf, sizeof(rbuf), "%s", type_to_string(right));
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "类型 '%s' 与 '%s' 不能参与%s（它需要数值操作数）",
+                            lbuf, rbuf, bitop_group_name(ast->u.binop.op));
+                        result = type_new(TYPE_POISON);
                     }
                     // 位运算和取模：如果任一操作数是 bigint，返回 bigint
                     else if (left && right &&
