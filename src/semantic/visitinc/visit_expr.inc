@@ -2720,8 +2720,7 @@
                 // ★ 2026-10-12：判据改用 `type_is_integer_kind`（口径：**枚举 = int**，C 布局整型亦算）
                 //   原来写死 `kind != TYPE_INT` ⇒ `a[枚举变量]` 报
                 //   「数组索引必须是整数类型，实际为 int」← 自相矛盾的假报错 ✗
-                if (index_type && !type_is_integer_kind(index_type->kind) && index_type->kind != TYPE_ANY) {
-                    // ★ 2026-10-10 文案修正：`a.len`（**忘写括号**）会被解析器收成"字符串下标" ✓
+                if (index_type && !type_is_integer_kind(index_type->kind) && index_type->kind != TYPE_ANY) {                    // ★ 2026-10-10 文案修正：`a.len`（**忘写括号**）会被解析器收成"字符串下标" ✓
                     //   原来只报「数组索引必须是整数类型，实际为 string」✗ —— 写的人看到这句话
                     //   根本想不到"原来是忘写括号" ✗（实测：`print(_str(a.len) + "\n")` 报的就是它 ✓）。
                     //   只在**字符串字面量**下标时给专门话术 ✓（下标是变量的话可能是真错 ✓
@@ -2736,6 +2735,9 @@
                                  type_kind_to_string(index_type->kind));
                     }
                 }
+                // ★ 2026-12-02：可空索引（null 会被静默当成 0）—— 见 warn_nullable_index
+                warn_nullable_index(s, ast->u.index.index, index_type,
+                                    ast->line, ast->column, "数组");
                 if (index_type) type_free(index_type);
             }
 
@@ -2752,6 +2754,9 @@
                         "（`s[1.5]` 会被静默截成 `s[1]`）",
                         type_kind_to_string(sidx_type->kind));
                 }
+                // ★ 2026-12-02：可空索引（null 会被静默当成 0）
+                warn_nullable_index(s, ast->u.index.index, sidx_type,
+                                    ast->line, ast->column, "字符串");
                 if (sidx_type) type_free(sidx_type);
             }
 

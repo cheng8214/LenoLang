@@ -2306,6 +2306,20 @@ static void check_nullable_call_args(Semantic* s, Ast* call) {
     }
 }
 
+// ★ 2026-12-02（parser 造错）：**可空索引会被静默当成 0**。
+//   `int? n = null; a[n]` 实测编译通过、运行期取到 a[0] —— 索引是 null 时 VM 按 0 处理，
+//   于是"没判空"变成"读了第 0 个元素"，是最典型的静默错值。这里发 WARN_NULLABLE_FLOW。
+//   已收窄（`if n != null { a[n] }`）与 `n ?? 0` 都放行（后者推断结果非可空）。
+static void warn_nullable_index(Semantic* s, Ast* idx_ast, TypeInfo* idx_type,
+                                int line, int column, const char* what) {
+    if (!idx_type || !idx_type->nullable) return;
+    if (idx_ast && idx_ast->kind == AST_VAR && idx_ast->u.var.name &&
+        sem_null_narrowed(s, idx_ast->u.var.name)) return;
+    warning_add_at_fmt(WARN_NULLABLE_FLOW, line, column,
+        "%s索引是可空值（可能是 null）—— null 会被**静默当成 0**（取到第 0 个）；"
+        "请先判空，或写成 `[n ?? 0]`", what);
+}
+
 static void visit_node(Semantic* s, Ast* ast) {
     if (!ast) return;
 

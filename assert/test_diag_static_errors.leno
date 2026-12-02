@@ -2146,6 +2146,31 @@ main() {
 ")
     ce.expect_ok(strIdxOk, "整数 / 枚举下标照常", "bb")
 
+    // ---- ②h 可空索引（null 会被静默当成 0）----
+    //   `int? n = null; a[n]` 编译通过、运行期取到 a[0] —— 静默错值。
+    var nullableIdx = dirs.join(work, "nullable_index.leno")
+    files.write(nullableIdx, @"main() {
+    int? n = null
+    var a = [1, 2]
+    print(_str(a[n]))
+}
+")
+    ce.expect_warning(nullableIdx, "可空索引 => 警告 null 当 0",
+        "数组索引是可空值", 4)
+
+    // 防误报：判空收窄 / ?? 默认值 / 非可空下标都不得报
+    var nullableIdxOk = dirs.join(work, "nullable_index_ok.leno")
+    files.write(nullableIdxOk, @"main() {
+    int? n = null
+    var a = [1, 2]
+    var i = 1
+    if n != null { print(_str(a[n])) }
+    print(_str(a[n ?? 0]) + _str(a[i]))
+}
+")
+    var outNullableOk = ce.expect_ok(nullableIdxOk, "收窄 / ?? / 非可空下标（防误报）", "1")
+    ce.expect_no_warning(outNullableOk, "收窄 / ?? / 非可空下标", "数组索引是可空值")
+
     print("=== test_diag_static_errors ALL passed ===")
 }
 
