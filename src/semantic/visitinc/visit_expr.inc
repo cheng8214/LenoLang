@@ -1863,7 +1863,9 @@
                                 semantic_check_method_args_from_placeholder(
                                     s, receiver_type->struct_name, method_name,
                                     &ast->u.call.args, ast->line, ast->column,
-                                    receiver_type);
+                                    receiver_type,
+                                    ast->u.call.generic_type_args,
+                                    ast->u.call.generic_type_count);
                             }
                         }
                         type_free(receiver_type);

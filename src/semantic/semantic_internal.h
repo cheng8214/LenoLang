@@ -106,7 +106,9 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
 // 返回：1 = 按占位符检查过；0 = 没有占位符。
 int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_name,
                                                 const char* method_name, AstList* args,
-                                                int line, int column, TypeInfo* receiver_type);
+                                                int line, int column, TypeInfo* receiver_type,
+                                                TypeInfo** explicit_type_args,
+                                                int explicit_type_arg_count);
 
 // 类型树里含**未约束的类型形参**（TYPE_GENERIC_PARAM）？
 //   ★ 2026-12-02（M15，`.lenosymc` v51）：跨模块参数检查要按 `ModuleFuncSymbol::param_type_infos`

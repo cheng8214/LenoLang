@@ -847,13 +847,42 @@ static TypeInfo* method_param_substitute_generics(TypeInfo* t, char** names,
 
 int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_name,
                                                 const char* method_name, AstList* args,
-                                                int line, int column, TypeInfo* receiver_type) {
+                                                int line, int column, TypeInfo* receiver_type,
+                                                TypeInfo** explicit_type_args,
+                                                int explicit_type_arg_count) {
     if (!s || !struct_name || !method_name || !args) return 0;
 
     char method_key[BUFFER_MEDIUM];
     snprintf(method_key, sizeof(method_key), "%s::%s", struct_name, method_name);
     Ast* ph = func_table_find(&s->func_table, method_key);
     int arity = args->count;
+
+    // ★ 2026-12-02（v55）：**方法自己**的类型形参名（声明顺序）+ 调用点显式实参 ⇒ 按名代入。
+    //   修前符号表只存 `param_generic_names`（每个参数用到哪个泛型名），没有**声明顺序**
+    //   ⇒ `u.idf[SongRow](...)` 的 `[SongRow]` 无处可代 ⇒ 形参 `U` 整位跳过、静默通过。
+    char** mp_names = NULL;
+    int mp_count = 0;
+    if (explicit_type_args && explicit_type_arg_count > 0) {
+        for (int mi = 0; mi < s->imported_module_count; mi++) {
+            ImportedModuleInfo* mod = &s->imported_modules[mi];
+            if (!mod->sym_table) continue;
+            ModuleStructSymbol* ss = module_symbol_table_find_struct(mod->sym_table, struct_name);
+            if (!ss || !ss->methods) continue;
+            for (int k = 0; k < ss->method_count; k++) {
+                const char* fullname = ss->methods[k].name;
+                const char* sep = fullname ? strstr(fullname, "::") : NULL;
+                const char* bare = sep ? sep + 2 : fullname;
+                if (!bare || strcmp(bare, method_name) != 0) continue;
+                if (ss->methods[k].type_param_count > 0 && ss->methods[k].type_param_names) {
+                    mp_names = ss->methods[k].type_param_names;
+                    mp_count = ss->methods[k].type_param_count;
+                }
+                break;
+            }
+            if (mp_names) break;
+        }
+    }
+    if (mp_count > explicit_type_arg_count) mp_count = explicit_type_arg_count;
 
     // 接收者的泛型实参 + struct 定义里的类型形参名（借指针，不分配）
     char** gp_names = NULL;
@@ -897,6 +926,16 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
         TypeInfo* substituted = method_param_substitute_generics(expected_raw, gp_names,
                                                                  gp_types, gp_count);
         TypeInfo* expected_type = substituted ? substituted : expected_raw;
+        // ★ v55：再代入**方法自己的**类型形参（`func idf[U](U x)` 的 U → 调用点 [SongRow]）
+        if (mp_count > 0) {
+            TypeInfo* sub2 = method_param_substitute_generics(expected_type, mp_names,
+                                                              explicit_type_args, mp_count);
+            if (sub2) {
+                if (substituted) type_free(substituted);
+                substituted = sub2;
+                expected_type = sub2;
+            }
+        }
         // ★ v52：代入后仍有未代入的类型形参（接收者自身是 `Box[T]`）⇒ 跳过该位 ——
         //   占位符里的 `T` 占位与真类型比必然误报（与 face 那支 face_param_placeholder_unresolved
         //   同一口径：判不了就不报）✓
@@ -982,6 +1021,17 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                 TypeInfo* full_sub = method_param_substitute_generics(full_raw, gp_names,
                                                                       gp_types, gp_count);
                 TypeInfo* full = full_sub ? full_sub : full_raw;
+                // ★ v55：再代入**方法自己的**类型形参（覆盖 `Array[U]` 这类嵌套形态；
+                //   裸 `U x` 的 param_type_infos 为 NULL，走下面 param_generic_names 那支）
+                if (mp_count > 0 && full) {
+                    TypeInfo* sub2 = method_param_substitute_generics(
+                        full, mp_names, explicit_type_args, mp_count);
+                    if (sub2) {
+                        if (full_sub) type_free(full_sub);
+                        full_sub = sub2;
+                        full = sub2;
+                    }
+                }
                 if (full && !semantic_type_has_placeholder_param(full)) {
                     TypeInfo* at = infer_expr_type(s, args->items[i]);
                     if (at && at->kind != TYPE_ANY &&
@@ -1016,6 +1066,16 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                         if (gp_names[gi] && strcmp(gp_names[gi], pgn) == 0) {
                             concrete = gp_types[gi];
                             break;
+                        }
+                    }
+                    // ★ v55：接收者泛型里没有 ⇒ 再看是不是**方法自己的**类型形参
+                    //   （`func idf[U](U x)` + 调用点 `[SongRow]`）
+                    if (!concrete) {
+                        for (int gi = 0; gi < mp_count; gi++) {
+                            if (mp_names[gi] && strcmp(mp_names[gi], pgn) == 0) {
+                                concrete = explicit_type_args[gi];
+                                break;
+                            }
                         }
                     }
                     if (concrete && concrete->kind != TYPE_GENERIC_PARAM) {

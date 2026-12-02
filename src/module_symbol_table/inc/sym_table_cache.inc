@@ -6,7 +6,13 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000036  // v54 (2026-12-02): type_info 追加 Thread[T] / Channel[T] /
+#define LENOSYMC_VERSION 0x00000037  // v55 (2026-12-02): struct/extend 方法段追加
+                                     //   「方法自己的类型形参个数 + 逐个名字」（声明顺序）——
+                                     //   跨模块 `u.idf[SongRow](...)` 的显式实参要按名代入
+                                     //   形参里的 `U` 才判得了（此前只存 param_generic_names，
+                                     //   没有声明顺序 ⇒ 整位跳过、静默通过）。旧缓存在方法段
+                                     //   末尾缺这一段 ⇒ 必须整体失效重扫。
+                                     // v54 (2026-12-02): type_info 追加 Thread[T] / Channel[T] /
                                      //   Future[T] 的 element_type（此前只序列化 Array / Ptr[T]）
                                      //   ⇒ 缓存命中后元素类型丢失、跨模块实参检查整类放行，
                                      //   冷编译能拦、热编译静默 —— 必须整体失效重扫。
@@ -494,6 +500,13 @@ sym_cache_write_type_info(f, table->funcs[i].param_type_infos[k]);
                     sym_cache_write_type_info(f, sm->param_type_infos[k]);
                 }
             }
+            // v55（2026-12-02）：方法**自己的**类型形参名（声明顺序）——
+            //   跨模块 `u.idf[SongRow](...)` 要靠它把显式实参按名代入形参里的 `U`。
+            uint32_t mtpc = (uint32_t)sm->type_param_count;
+            fwrite(&mtpc, 4, 1, f);
+            for (uint32_t k = 0; k < mtpc; k++) {
+                sym_cache_write_string(f, sm->type_param_names ? sm->type_param_names[k] : NULL);
+            }
         }
         uint8_t is_cs = (uint8_t)ss->is_cstruct;
         fwrite(&is_cs, 1, 1, f);
@@ -588,6 +601,12 @@ sym_cache_write_type_info(f, table->funcs[i].param_type_infos[k]);
                 for (uint8_t k = 0; k < pc; k++) {
                     sym_cache_write_type_info(f, m->param_type_infos[k]);
                 }
+            }
+            // v55：扩展方法自己的类型形参名（顺序与 read 端一致）
+            uint32_t etpc = (uint32_t)m->type_param_count;
+            fwrite(&etpc, 4, 1, f);
+            for (uint32_t k = 0; k < etpc; k++) {
+                sym_cache_write_string(f, m->type_param_names ? m->type_param_names[k] : NULL);
             }
         }
     }
@@ -1091,6 +1110,17 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                     }
                 }
             }
+            // v55：方法自己的类型形参名（顺序必须与写入一致：has_mpin 之后）
+            {
+                uint32_t mtpc2; if (fread(&mtpc2, 4, 1, f) != 1) goto fail;
+                sm->type_param_count = (int)mtpc2;
+                if (mtpc2 > 0) {
+                    sm->type_param_names = (char**)calloc(mtpc2, sizeof(char*));
+                    for (uint32_t k = 0; k < mtpc2; k++) {
+                        sm->type_param_names[k] = sym_cache_read_string(f);
+                    }
+                }
+            }
         }
         uint8_t is_cs; if (fread(&is_cs, 1, 1, f) != 1) goto fail;
         ss->is_cstruct = is_cs;
@@ -1204,6 +1234,17 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                     m->param_type_infos = (TypeInfo**)calloc(pc, sizeof(TypeInfo*));
                     for (uint8_t k = 0; k < pc; k++) {
                         m->param_type_infos[k] = sym_cache_read_type_info(f);
+                    }
+                }
+            }
+            // v55：扩展方法自己的类型形参名（与写端同序，has_epin 之后）
+            {
+                uint32_t etpc2; if (fread(&etpc2, 4, 1, f) != 1) goto fail;
+                m->type_param_count = (int)etpc2;
+                if (etpc2 > 0) {
+                    m->type_param_names = (char**)calloc(etpc2, sizeof(char*));
+                    for (uint32_t k = 0; k < etpc2; k++) {
+                        m->type_param_names[k] = sym_cache_read_string(f);
                     }
                 }
             }

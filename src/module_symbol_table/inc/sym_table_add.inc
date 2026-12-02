@@ -179,6 +179,18 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
             }
             // v38：参数列表文本（悬停/参数提示用；calloc 已置 NULL，这里补深拷贝）
             st->methods[i].param_text = methods[i].param_text ? strdup(methods[i].param_text) : NULL;
+            // ★ v55：方法自己的类型形参名（跨模块泛型方法显式实参代入用）
+            st->methods[i].type_param_count = methods[i].type_param_count;
+            st->methods[i].type_param_names = NULL;
+            if (methods[i].type_param_count > 0 && methods[i].type_param_names) {
+                st->methods[i].type_param_names = (char**)calloc((size_t)methods[i].type_param_count, sizeof(char*));
+                if (st->methods[i].type_param_names) {
+                    for (int ti = 0; ti < methods[i].type_param_count; ti++) {
+                        st->methods[i].type_param_names[ti] = methods[i].type_param_names[ti]
+                            ? strdup(methods[i].type_param_names[ti]) : NULL;
+                    }
+                }
+            }
             // 深拷贝默认参数（2026-10-02：漏了它 = 跨模块方法调用补不出默认值 ⇒ 静默垃圾 ✗）
             st->methods[i].default_count = methods[i].default_count;
             if (methods[i].param_count > 0 && methods[i].param_default_texts) {
@@ -791,6 +803,18 @@ ModuleExtendSymbol* module_symbol_table_add_extend(ModuleSymbolTable* table,
                     for (int k = 0; k < src->param_count; k++) {
                         if (src->param_type_infos[k]) {
                             dst->param_type_infos[k] = type_copy(src->param_type_infos[k]);
+                        }
+                    }
+                }
+            }
+            // ★ v55：方法自己的类型形参名（扩展方法 `func wrap[U](U x)` 跨模块显式实参代入用）
+            dst->type_param_count = src->type_param_count;
+            if (src->type_param_count > 0 && src->type_param_names) {
+                dst->type_param_names = (char**)calloc((size_t)src->type_param_count, sizeof(char*));
+                if (dst->type_param_names) {
+                    for (int ti = 0; ti < src->type_param_count; ti++) {
+                        if (src->type_param_names[ti]) {
+                            dst->type_param_names[ti] = strdup(src->type_param_names[ti]);
                         }
                     }
                 }

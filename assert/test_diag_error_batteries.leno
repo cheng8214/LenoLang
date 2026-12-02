@@ -514,5 +514,20 @@ main() {
         + "    print(\"G=\" + _str(s.id + t.id))\n}\n")
     ce.expect_ok(m15gf_ok, "跨模块泛型函数/方法显式实参一致时通过（且不得崩溃）", "G=0")
 
-    print("test_diag_error_batteries passed（52 例）")
+    // ---- 跨模块泛型**方法**的显式类型实参要代入形参（2026-12-02，`.lenosymc` v55）----
+    //   修前符号表只存 param_generic_names（每参用到哪个泛型名），没有方法类型形参的**声明顺序**
+    //   ⇒ `u.idf[SongRow]("hello")` 的 `[SongRow]` 无处可代 ⇒ 形参 `U` 整位跳过、静默通过
+    //   （同文件同写法会报）。本用例排在 m15gf_bad/ok 之后 ⇒ 编译时模块已在缓存里，
+    //   同时验证 v55 方法段往返能带回 type_param_names ✓
+    var m15gmeth_bad = dirs.join(m15dir, "m15_gmeth_bad.leno")
+    files.write(m15gmeth_bad,
+        "import \"m15_gfun_mod.leno\" as m\nuse m.SongRow\nuse m.Util\n\n"
+        + "main() {\n"
+        + "    Util u = new Util()\n"
+        + "    SongRow s = u.idf[SongRow](\"hello\")\n"
+        + "    print(_str(s))\n}\n")
+    ce.expect_error(m15gmeth_bad, "跨模块泛型方法：显式类型实参要代入形参再判（u.idf[SongRow](\"hello\")）",
+        "第 1 个参数类型不匹配: 期望 struct SongRow, 实际 string", 7)
+
+    print("test_diag_error_batteries passed（53 例）")
 }

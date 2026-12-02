@@ -1892,6 +1892,18 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_e
                     }
                 }
             }
+            // ★ v55：方法自己的类型形参名（跨模块 `u.idf[SongRow](...)` 显式实参代入用）
+            if (fn->u.func.type_param_count > 0 && fn->u.func.type_params) {
+                int mtp = fn->u.func.type_param_count;
+                methods[i].type_param_names = (char**)calloc((size_t)mtp, sizeof(char*));
+                if (methods[i].type_param_names) {
+                    methods[i].type_param_count = mtp;
+                    for (int ti = 0; ti < mtp; ti++) {
+                        methods[i].type_param_names[ti] = fn->u.func.type_params[ti]
+                            ? strdup(fn->u.func.type_params[ti]) : NULL;
+                    }
+                }
+            }
             // v38：参数列表文本（悬停/参数提示用）——与 ModuleFuncSymbol 同一套重建
             //   （`param_types`+`param_struct_names` 表达不了元素类型 ⇒ `Array[Button]` 只能是 `Array`）
             //   ⚠ pc 是"不含 self"的真实参数个数（见上面 v36 的注释）⇒ 文本也不含 self ✓
@@ -2032,6 +2044,18 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
         m->line = fn->line;
         m->is_async = fn->u.func.is_async;
         m->is_private = fn->u.func.is_private;
+        // ★ v55：扩展方法自己的类型形参名（跨模块显式实参代入用；口径同 struct 方法）
+        if (fn->u.func.type_param_count > 0 && fn->u.func.type_params) {
+            int mtp = fn->u.func.type_param_count;
+            m->type_param_names = (char**)calloc((size_t)mtp, sizeof(char*));
+            if (m->type_param_names) {
+                m->type_param_count = mtp;
+                for (int ti = 0; ti < mtp; ti++) {
+                    m->type_param_names[ti] = fn->u.func.type_params[ti]
+                        ? strdup(fn->u.func.type_params[ti]) : NULL;
+                }
+            }
+        }
         m->return_type = fn->u.func.return_type ? fn->u.func.return_type->kind : TYPE_ANY;
         m->return_struct_name = (fn->u.func.return_type && fn->u.func.return_type->struct_name)
                                     ? strdup(fn->u.func.return_type->struct_name) : NULL;
@@ -2110,6 +2134,11 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
                 if (ms[i].param_type_infos[k]) type_free(ms[i].param_type_infos[k]);
             }
             free(ms[i].param_type_infos);
+        }
+        // v55：方法自己的类型形参名（本地临时副本）
+        if (ms[i].type_param_names) {
+            for (int k = 0; k < ms[i].type_param_count; k++) free(ms[i].type_param_names[k]);
+            free(ms[i].type_param_names);
         }
     }
     free(ms);

@@ -1438,7 +1438,9 @@
                                 semantic_check_method_args_from_placeholder(
                                     s, obj_type->struct_name, method_name,
                                     &ast->u.module_call.args, ast->line, ast->column,
-                                    obj_type);
+                                    obj_type,
+                                    ast->u.module_call.generic_type_args,
+                                    ast->u.module_call.generic_type_count);
                             }
                         }
 

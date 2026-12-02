@@ -83,6 +83,14 @@ typedef struct {
                                 //    却没处可存 ⇒ 跨模块方法的聚合类型参数不可判（只能跳过）。
                                 //    补上它，跨模块方法实参检查才能覆盖聚合参数（⑯）。
     char** param_generic_names; // 参数泛型类型参数名（如 "T", "K"），用于泛型方法参数类型检查
+    // ---- ★ 2026-12-02（`.lenosymc` v55）：方法**自己的**类型形参 ----
+    // 为什么必须有：`func idf[U](U x)` 跨模块调用 `u.idf[SongRow](...)` 时，调用点
+    //   显式给了 `[SongRow]`，但符号表只存了"参数用到的泛型名 param_generic_names"，
+    //   没有**声明顺序**的类型形参名 ⇒ 无法把 `[SongRow]` 按名代入形参里的 `U`
+    //   ⇒ 检查整位跳过（`u.idf[SongRow]("hello")` 静默通过，运行期才炸）。
+    // 与 ModuleFuncSymbol::type_param_names 同口径：顺序 = 声明 `[U, V]` 的顺序。
+    int type_param_count;
+    char** type_param_names;
     // ---- ★ 2026-12-02（M15 第二段，`.lenosymc` v52）：参数**完整**类型 ----
     // 与 ModuleFuncSymbol::param_type_infos 同因同口径：`param_types`(Kind) +
     //   `param_struct_names` 表达不了元素/键值类型 ⇒ `func load(Array[SongRow] jobs)`
