@@ -290,6 +290,22 @@ Ast* parse_try_stmt(Parser* p) {
     
     // 必须至少有一个 catch 或 finally
     if (!catch_body && !finally_body) {
+        // ★ 2026-12-02（parser 造错）：Python 的 `except` 分支。
+        //   此前只报「try 语句必须至少有一个 catch 或 finally 子句」+ 后面一串级联，
+        //   看不出"该写 catch"。这里点名，并把 `except [e] { … }` 整段跳掉。
+        if (p->lex.current.type == TOK_IDENT && p->lex.current.len == 6 &&
+            p->lex.current.text && memcmp(p->lex.current.text, "except", 6) == 0) {
+            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                "Leno **没有 `except`** ✗（那是 Python 的写法）—— 捕获异常用 "
+                "`catch e { … }`：`try { … } except e { … }` 请改成 `try { … } catch e { … }`");
+            lexer_next(&p->lex);                                   // except
+            if (p->lex.current.type == TOK_IDENT) lexer_next(&p->lex);  // 异常变量名
+            if (p->lex.current.type == TOK_LBRACE) {
+                Ast* skipped_except = parse_block_internal(p);
+                if (skipped_except) ast_free(skipped_except);
+            }
+            return NULL;
+        }
         error_add_at_fmt(ERR_SYNTAX, line, p->lex.current.column, "try 语句必须至少有一个 catch 或 finally 子句");
         return NULL;
     }

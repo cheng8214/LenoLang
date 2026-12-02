@@ -1501,5 +1501,13 @@ main() { print(""m"") }
 ")
     ce.expect_error(typeAlias3, "Integer => 提示 int", "您是否想使用 'int'", 2)
 
+    // ---- ㊿l Python `except` => 点名用 catch ----
+    var exceptKw = dirs.join(work, "kw_except.leno")
+    files.write(exceptKw, @"main() {
+    try { throw ""x"" } except e { print(""c"") }
+}
+")
+    ce.expect_error(exceptKw, "except => 指向 catch", "没有 `except`", 2)
+
     print("test_diag_parse_hints passed")
 }
