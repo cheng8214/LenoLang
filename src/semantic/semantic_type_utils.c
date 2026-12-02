@@ -887,8 +887,10 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
 
     for (int i = 0; i < arity; i++) {
         TypeInfo* expected_raw = ph->u.func.param_types[i + 1];   // +1 跳过 self
-        if (!expected_raw || expected_raw->kind == TYPE_ANY ||
-            expected_raw->kind == TYPE_GENERIC_PARAM) continue;
+        // ★ 2026-12-02：**裸泛型形参**（`func put(K k, V v)`）不再提前跳过 ——
+        //   接收者 `Pair[string, SongRow]` 已给出 K/V 的具体类型，代入后就能判；
+        //   只有代入后仍是占位符（接收者自身是 `Pair[K,V]`）才跳过（见下面那条）。
+        if (!expected_raw || expected_raw->kind == TYPE_ANY) continue;
         // ★ 2026-12-02（M15 同款）：接收者带泛型实参（`Box[SongRow]`）时把形参里的
         //   `Array[T]` 代入成 `Array[SongRow]` 再判 —— 否则含 T 的位整位跳过，
         //   `b.put([row])`（row 是 Array[string]）编过、运行期才炸。
@@ -1006,7 +1008,30 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                 if (ek_agg && (!ek_name || strchr(ek_name, '.'))) continue;
                 if ((ek >= TYPE_I8 && ek <= TYPE_C_SSIZE) || ek == TYPE_F32 || ek == TYPE_F64 ||
                     ek == TYPE_STR8 || ek == TYPE_STR16) continue;
-                if (ssym->methods[k].param_generic_names && ssym->methods[k].param_generic_names[i]) continue;
+                if (ssym->methods[k].param_generic_names && ssym->methods[k].param_generic_names[i]) {
+                    // ★ 2026-12-02：裸泛型形参 —— 接收者给了具体实参时就按它判
+                    const char* pgn = ssym->methods[k].param_generic_names[i];
+                    TypeInfo* concrete = NULL;
+                    for (int gi = 0; gi < gp_count; gi++) {
+                        if (gp_names[gi] && strcmp(gp_names[gi], pgn) == 0) {
+                            concrete = gp_types[gi];
+                            break;
+                        }
+                    }
+                    if (concrete && concrete->kind != TYPE_GENERIC_PARAM) {
+                        TypeInfo* arg_t = infer_expr_type(s, args->items[i]);
+                        if (arg_t && arg_t->kind != TYPE_ANY &&
+                            !semantic_type_compatible_loose(concrete, arg_t)) {
+                            char idx_g[16];
+                            snprintf(idx_g, sizeof(idx_g), "%d", i + 1);
+                            error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+                                format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
+                                    concrete, arg_t, method_name, idx_g, NULL));
+                        }
+                        if (arg_t) type_free(arg_t);
+                    }
+                    continue;
+                }
 
                 TypeInfo* expected_type = type_new(ek);
                 if (ek_agg && ek_name) expected_type->struct_name = strdup(ek_name);

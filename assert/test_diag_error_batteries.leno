@@ -378,5 +378,35 @@ main() {
         + "    print(\"W=\" + _str(wrap[SongRow](b, xs)))\n}\n")
     ce.expect_ok(m15gm_ok2, "泛型函数体内 Box[T] 的 T 位不得误报", "W=0")
 
-    print("test_diag_error_batteries passed（38 例）")
+    // ---- **裸泛型形参**（`func put(K k, V v)`）：接收者给了实参后也要逐位判 ----
+    //   修前：裸 `K`/`V` 形参在符号表里故意存 NULL（消费方整位跳过）⇒ `Pair[string, SongRow]`
+    //   传 `(1, Array[string])` 两处都编过、运行期才炸。现在用接收者 generic_args 代入后判。
+    files.write(dirs.join(m15dir, "m15_gmeta2_mod.leno"),
+        "export struct SongRow {\n    int id = 0\n}\n\n"
+        + "export struct Pair[K, V] {\n"
+        + "    K k = null\n"
+        + "    V v = null\n"
+        + "    func put(K kk, V vv): int { return 1 }\n"
+        + "}\n")
+    var m15gm2_bad = dirs.join(m15dir, "m15_gmeta2_bad.leno")
+    files.write(m15gm2_bad,
+        "import \"m15_gmeta2_mod.leno\" as m\nuse m.SongRow\nuse m.Pair\n\n"
+        + "main() {\n"
+        + "    Pair[string, SongRow] p = new Pair[string, SongRow]()\n"
+        + "    Array[string] row = [\"1\"]\n"
+        + "    print(_str(p.put(1, [row])))\n}\n")
+    ce.expect_error(m15gm2_bad, "双类型参数的裸形参：K 位要报（期望 string，实际 int）",
+        "第 1 个参数类型不匹配: 期望 string, 实际 int", 8)
+
+    // 正向对照：实参一致时不得误报
+    var m15gm2_ok = dirs.join(m15dir, "m15_gmeta2_ok.leno")
+    files.write(m15gm2_ok,
+        "import \"m15_gmeta2_mod.leno\" as m\nuse m.SongRow\nuse m.Pair\n\n"
+        + "main() {\n"
+        + "    Pair[string, SongRow] p = new Pair[string, SongRow]()\n"
+        + "    SongRow s = new SongRow()\n"
+        + "    print(\"Q=\" + _str(p.put(\"k\", s)))\n}\n")
+    ce.expect_ok(m15gm2_ok, "双类型参数的裸形参：实参一致时不得误报", "Q=1")
+
+    print("test_diag_error_batteries passed（39 例）")
 }
