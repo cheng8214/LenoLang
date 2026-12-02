@@ -709,8 +709,9 @@ func _modalParent(int wid): int {
 // ★ 2026-11-29：模态窗口的**父/拥有者窗口句柄**（`runModal` 建拥有者关系用）
 //   取法（按优先级）：
 //     ① 嵌套模态 ⇒ 栈里上一个模态窗
-//     ② 当前**拥有键盘焦点**的窗口（= 用户刚点的那个，最像"父窗口"）
-//     ③ 第一个**可见**的非虚拟窗口（跳过 HIDDEN 的辅助窗：拥有者隐藏会把对话框一起藏掉 ✗）
+//     ② **当前正在派发事件的窗口**（= 真正"点开这个模态"的那个窗口 ✓ 见下方 2026-12-02 注）
+//     ③ 当前**拥有键盘焦点**的窗口（② 拿不到时的退路）
+//     ④ 第一个**可见**的非虚拟窗口（跳过 HIDDEN 的辅助窗：拥有者隐藏会把对话框一起藏掉 ✗）
 //   返回 null = 没有合适的父窗口（主窗口还没注册 / 收进托盘了 / Android 虚拟子窗口 ✓）
 export func modalParentHandle(int wid): Ptr[u8] {
     if isVirtual(wid) { return null }
@@ -718,6 +719,18 @@ export func modalParentHandle(int wid): Ptr[u8] {
     if pi >= 0 {
         int j = _virtIndex(pi)
         if j >= 0 and not _virtOn(j) and not core.isWindowHidden(_runHnds[j]) { return _runHnds[j] }
+    }
+    // ★ 2026-12-02（用户实测：下载窗口里点「清空」⇒ 确认框一弹，**下载窗口被主窗口压到后面** = "不见了"）：
+    //   **键盘焦点不可靠** —— 自绘对话框通常拿不到键盘焦点（焦点仍在主窗口）⇒ 模态框错挂到主窗口名下；
+    //   而 OS 显示被拥有的模态窗时会激活**拥有者**（主窗口）⇒ 刚点开它的那个非模态对话框反被压下去 ✗。
+    //   正确判据：**当前正在派发事件的窗口**（`core.dispatchWid()`，即 run 循环里正处理的那个）
+    //   = 用户刚点的那个窗口 ✓。在定时器/worker 回信里调 modal 时它是 -1 ⇒ 自动退到下面的焦点判据 ✓。
+    int dw = core.dispatchWid()
+    if dw > 0 and dw != wid {
+        int di = _virtIndex(dw)
+        if di >= 0 and not _virtOn(di) and not core.isWindowHidden(_runHnds[di]) {
+            return _runHnds[di]
+        }
     }
     Ptr[u8] fk = _lib.SDL_GetKeyboardFocus()
     if fk != null {
