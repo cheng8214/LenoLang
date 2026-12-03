@@ -481,8 +481,9 @@ static Value arr_sort(int argc, Value* args) {
 }
 
 // 把单个元素按 join 的口径转成字符串（返回 malloc 串，*out_len 写长度）。
-//   非字符串的格式与原实现一致（int/float/bool/null，未知对象 "[object]"），
-//   但 bigint 走十进制展开 —— 原来落到 "[object]"，与 _str / 字符串拼接不一致（2026-11-30 修）。
+//   标量走就地格式化（int/float/bool/null）；bigint 走十进制展开（2026-11-30 修）。
+//   ★ 2026-12-03（压测）：**对象元素**（struct / Array / Dict…）改走 value_to_string，
+//     与 `_str` / 字符串拼接同一口径 —— 此前一律 "[object]"，join 出来静默丢光内容。
 static char* arr_join_part(Value v, int* out_len) {
     if (val_is_obj(v) && val_as_obj(v)->type == OBJ_STRING) {
         ObjString* s = (ObjString*)val_as_obj(v);
@@ -507,6 +508,15 @@ static char* arr_join_part(Value v, int* out_len) {
     } else if (val_is_null(v)) {
         n = snprintf(tmp, sizeof(tmp), "null");
     } else {
+        // ★ 2026-12-03（压测）：struct / Array / Dict 等对象此前一律 "[object]" ——
+        //   文档写的是"自动转字符串"，而 `_str` 能给出 `P{x=1}` / `[1, 2]`；
+        //   两套口径不一致 ⇒ join 出来的内容静默丢光。这里复用 value_to_string
+        //   （返回 malloc 串、调用方负责 free，正好符合本函数的契约）。
+        char* s = value_to_string(v);
+        if (s) {
+            *out_len = (int)strlen(s);
+            return s;
+        }
         n = snprintf(tmp, sizeof(tmp), "[object]");
     }
     char* r = (char*)malloc((size_t)n + 1);

@@ -1140,5 +1140,15 @@ main() {
         + "    f.x = 7\n    f.y = -4\n    print(_str(f.x) + \":\" + _str(f.y))\n}\n")
     ce.expect_ok(m15csbf_ok, "cstruct 位域边界内写入不得误报", "7:-4")
 
-    print("test_diag_error_batteries passed（123 例）")
+    // ---- Array.join 的对象元素不再输出 "[object]"（2026-12-03 压测）----
+    //   文档说 join 会"自动转字符串"，但 struct / Array / Dict 此前一律 "[object]"，
+    //   与 `_str`（`P{x=1}` / `[1, 2]`）两套口径 ⇒ join 出来的内容静默丢光。
+    var m15join = dirs.join(m15dir, "m15_join_object_ok.leno")
+    files.write(m15join,
+        "struct P { int x = 7 }\nmain() {\n    Array[P] a = [new P(x=7)]\n"
+        + "    Array[Array[int]] b = [[1, 2]]\n"
+        + "    print(a.join(\",\") + \"|\" + b.join(\";\"))\n}\n")
+    ce.expect_ok(m15join, "join 的对象元素与 _str 同口径（不再是 [object]）", "P{x=7}|[1, 2]")
+
+    print("test_diag_error_batteries passed（124 例）")
 }
