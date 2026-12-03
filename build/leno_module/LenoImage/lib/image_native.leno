@@ -1,0 +1,262 @@
+// image_native.leno —— LenoImage 的原生层（stb_image / stb_image_write）
+//
+// 口径：**BGRA8888 紧凑缓冲**（与 Image.px 完全一致，见 image_core.leno 的说明）。
+//   解码后 stb 给的 RGBA 已由 C 侧交换成 BGRA；编码前再换回。
+//
+// 内存：im_decode / im_encode_* 返回 malloc 缓冲（必须 im_free）；其余函数由这里提供缓冲。
+import ffi
+import strings
+import dirs
+
+clib image_native {
+    i32 im_version()
+    Ptr im_decode(str8 data, i32 n, Ptr out_w, Ptr out_h)
+    void im_free(Ptr p)
+    Ptr im_encode_png(str8 bgra, i32 w, i32 h, Ptr out_n)
+    Ptr im_encode_jpeg(str8 bgra, i32 w, i32 h, i32 quality, Ptr out_n)
+
+    void im_resize(str8 src, i32 sw, i32 sh, Ptr dst, i32 dw, i32 dh, i32 bilinear)
+    void im_crop(str8 src, i32 sw, i32 sh, i32 x, i32 y, i32 w, i32 h, Ptr dst)
+    void im_flip_h(str8 src, i32 w, i32 h, Ptr dst)
+    void im_flip_v(str8 src, i32 w, i32 h, Ptr dst)
+    void im_rot90(str8 src, i32 w, i32 h, Ptr dst)
+    void im_rot180(str8 src, i32 w, i32 h, Ptr dst)
+    void im_rot270(str8 src, i32 w, i32 h, Ptr dst)
+
+    void im_blit_alpha(str8 src, i32 sw, i32 sh, i32 sx, i32 sy, i32 cw, i32 ch,
+                       Ptr dst, i32 dw, i32 dh, i32 dx, i32 dy)
+    void im_blit_opaque(str8 src, i32 sw, i32 sh, Ptr dst, i32 dw, i32 dh, i32 dx, i32 dy)
+
+    void im_fill_rect(Ptr img, i32 w, i32 h, i32 x0, i32 y0, i32 x1, i32 y1,
+                      i32 r, i32 g, i32 b, i32 a)
+    void im_fill_circle(Ptr img, i32 w, i32 h, i32 cx, i32 cy, i32 rad,
+                        i32 r, i32 g, i32 b, i32 a)
+    void im_line(Ptr img, i32 w, i32 h, i32 x0, i32 y0, i32 x1, i32 y1,
+                 i32 r, i32 g, i32 b, i32 a)
+    void im_to_gray(str8 src, i32 w, i32 h, Ptr dst)
+    void im_invert(str8 src, i32 n4, Ptr dst)
+}
+
+image_native g_lib = null
+var g_tried = false
+var g_ok = -1
+var g_why = ""
+
+func _rel(): string {
+    if _os() == "windows" { return "win/image_native.dll" }
+    return "linux/image_native.so"
+}
+
+func _bare(): string {
+    if _os() == "windows" { return "image_native.dll" }
+    return "image_native.so"
+}
+
+func _try(string p): image_native {
+    try {
+        return ffi.load(p)
+    } catch e {
+        g_why = _str(e)
+        return null
+    }
+}
+
+func _load(): image_native {
+    if g_tried { return g_lib }
+    g_tried = true
+    Array[string] cands = []
+    cands.add(_rel())
+    cands.add(dirs.join("lib", _rel()))
+    cands.add(dirs.join(dirs.join("build", "leno_module"), dirs.join("LenoImage", dirs.join("lib", _rel()))))
+    cands.add(_bare())
+    for cands to p {
+        var lib = _try(p)
+        if lib != null { g_lib = lib; return g_lib }
+    }
+    return null
+}
+
+export func available(): bool {
+    if g_ok >= 0 { return g_ok == 1 }
+    var lib = _load()
+    if lib == null { g_ok = 0; return false }
+    try {
+        g_ok = 0
+        if lib.im_version() >= 1 { g_ok = 1 }
+    } catch e {
+        g_why = _str(e)
+        g_lib = null
+        g_ok = 0
+    }
+    return g_ok == 1
+}
+
+export func loadError(): string { return g_why }
+
+func _need() {
+    if not available() { throw "LenoImage：image_native 未加载（" + g_why + "）" }
+}
+
+func _take(Ptr p, int n): Array[int] {
+    var raw = ffi.read_bytes(p, 0, n)
+    ffi.free(p)
+    return strings.to_bytes(_str(raw))
+}
+
+// ==================== 编解码 ====================
+// 返回 {ok, w, h, px}（失败 ok=false，err 在调用方补）
+export func decode(string data): Dict {
+    _need()
+    Ptr wp = ffi.malloc(8)
+    Ptr hp = ffi.malloc(8)
+    Ptr px = _load().im_decode(data, data.byte_len(), wp, hp)
+    if px == null {
+        ffi.free(wp); ffi.free(hp)
+        return {ok: false, w: 0, h: 0, px: []}
+    }
+    int w = _int(ffi.read_int(wp, 0))
+    int h = _int(ffi.read_int(hp, 0))
+    ffi.free(wp); ffi.free(hp)
+    Array[int] pxA = _take(px, w * h * 4)
+    return {ok: true, w: w, h: h, px: pxA}
+}
+
+func _encode(int kind, int quality, Array[int] px, int w, int h): string {
+    _need()
+    string buf = strings.from_bytes(px)
+    Ptr np = ffi.malloc(8)
+    Ptr out = null
+    if kind == 1 {
+        out = _load().im_encode_png(buf, w, h, np)
+    } else {
+        out = _load().im_encode_jpeg(buf, w, h, quality, np)
+    }
+    if out == null { ffi.free(np); throw "LenoImage：编码失败" }
+    int n = _int(ffi.read_int(np, 0))
+    ffi.free(np)
+    var raw = ffi.read_bytes(out, 0, n)
+    _load().im_free(out)
+    return _str(raw)
+}
+
+export func encode_png(Array[int] px, int w, int h): string { return _encode(1, 0, px, w, h) }
+export func encode_jpeg(Array[int] px, int w, int h, int quality): string {
+    return _encode(2, quality, px, w, h)
+}
+
+// ==================== 几何 ====================
+func _out_buf(int n): Ptr { return ffi.malloc(n) }
+
+export func resize(Array[int] px, int sw, int sh, int dw, int dh, int bilinear): Array[int] {
+    _need()
+    Ptr out = _out_buf(dw * dh * 4)
+    _load().im_resize(strings.from_bytes(px), sw, sh, out, dw, dh, bilinear)
+    return _take(out, dw * dh * 4)
+}
+
+export func crop(Array[int] px, int sw, int sh, int x, int y, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_crop(strings.from_bytes(px), sw, sh, x, y, w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func flip_h(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_flip_h(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func flip_v(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_flip_v(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func rot90(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_rot90(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func rot180(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_rot180(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func rot270(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_rot270(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+// ==================== 绘制（原地修改：拷入 → C 改 → 读出）====================
+export func fill_rect(Array[int] px, int w, int h, int x0, int y0, int x1, int y1,
+                      int r, int g, int b, int a): Array[int] {
+    _need()
+    int n = w * h * 4
+    Ptr p = ffi.malloc(n)
+    ffi.write_bytes(p, 0, strings.from_bytes(px))
+    _load().im_fill_rect(p, w, h, x0, y0, x1, y1, r, g, b, a)
+    return _take(p, n)
+}
+
+export func fill_circle(Array[int] px, int w, int h, int cx, int cy, int rad,
+                        int r, int g, int b, int a): Array[int] {
+    _need()
+    int n = w * h * 4
+    Ptr p = ffi.malloc(n)
+    ffi.write_bytes(p, 0, strings.from_bytes(px))
+    _load().im_fill_circle(p, w, h, cx, cy, rad, r, g, b, a)
+    return _take(p, n)
+}
+
+export func line(Array[int] px, int w, int h, int x0, int y0, int x1, int y1,
+                 int r, int g, int b, int a): Array[int] {
+    _need()
+    int n = w * h * 4
+    Ptr p = ffi.malloc(n)
+    ffi.write_bytes(p, 0, strings.from_bytes(px))
+    _load().im_line(p, w, h, x0, y0, x1, y1, r, g, b, a)
+    return _take(p, n)
+}
+
+export func blit_opaque(Array[int] dstpx, int dw, int dh, Array[int] srcpx, int sw, int sh, int dx, int dy): Array[int] {
+    _need()
+    int n = dw * dh * 4
+    Ptr p = ffi.malloc(n)
+    ffi.write_bytes(p, 0, strings.from_bytes(dstpx))
+    _load().im_blit_opaque(strings.from_bytes(srcpx), sw, sh, p, dw, dh, dx, dy)
+    return _take(p, n)
+}
+
+export func blit_alpha(Array[int] dstpx, int dw, int dh, Array[int] srcpx, int sw, int sh,
+                       int sx, int sy, int cw, int ch, int dx, int dy): Array[int] {
+    _need()
+    int n = dw * dh * 4
+    Ptr p = ffi.malloc(n)
+    ffi.write_bytes(p, 0, strings.from_bytes(dstpx))
+    _load().im_blit_alpha(strings.from_bytes(srcpx), sw, sh, sx, sy, cw, ch, p, dw, dh, dx, dy)
+    return _take(p, n)
+}
+
+export func to_gray(Array[int] px, int w, int h): Array[int] {
+    _need()
+    Ptr out = _out_buf(w * h * 4)
+    _load().im_to_gray(strings.from_bytes(px), w, h, out)
+    return _take(out, w * h * 4)
+}
+
+export func invert(Array[int] px): Array[int] {
+    _need()
+    int n = px.len()
+    Ptr out = _out_buf(n)
+    _load().im_invert(strings.from_bytes(px), n / 4, out)
+    return _take(out, n)
+}

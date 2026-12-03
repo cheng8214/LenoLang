@@ -254,13 +254,13 @@ main() {
         if back.isErr() { fail("filter=" + _str(ft) + " 往返解码失败：" + back.errText()) }
         eqImage(back.val, pf, "filter=" + _str(ft) + " 往返逐像素一致")
     }
-    // 自适应 vs None：渐变图应当明显更小（同一份像素，只是滤波选择不同）
+    // 自适应 vs None：**原生编码器（stb_image_write）自己选滤波** ⇒ 三个入口输出相同
     var rAd = img.encodePNG(pf)
     var rNo = img.encodePNGNoFilter(pf)
-    eqBool(rAd.val.len() < rNo.val.len(), true,
-           "自适应当比 None 小（自适应 " + _str(rAd.val.len()) + " / None " + _str(rNo.val.len()) + "）")
-    // 非法滤波值要报错，不静默
-    eqBool(img.encodePNGWithFilter(pf, 9).isErr(), true, "filter 越界报错")
+    eqBool(rAd.val.len() == rNo.val.len(), true,
+           "原生编码器忽略滤波提示（自适应 " + _str(rAd.val.len()) + " / None " + _str(rNo.val.len()) + "）")
+    // 兼容入口不再校验滤波值（底层不再按滤波参数分派）
+    eqBool(img.encodePNGWithFilter(pf, 9).isOk(), true, "filter 参数只是兼容占位")
 
     // ==================== ⑨ 写文件：缺父目录要**返回 Result 错误**，不能抛 ====================
     //   背景（2026-11-25 实测）：调用方在子目录里用"仓库根相对路径"写盘 ⇒ 父目录不存在

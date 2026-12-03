@@ -1,110 +1,175 @@
-// Image.leno —— LenoImage 门面（纯 Leno，零原生依赖）
+// Image.leno —— LenoImage 门面（2026-12-03 起：像素操作/编解码全部走 image_native）
 //
-// 一句话：把"读图 → 处理 → 写图"做成一条不依赖 SDL3 的链路。
-//   之前这三件事散在 tools/（缩放采样在 image_ops.leno）或绑在 SDL3（PNG 编解码），
-//   无头/服务端/跨线程场景想处理一张图就得拉整个 SDL3。这里统一收进一个模块。
+// Image 本体（w / h / px，BGRA 紧凑缓冲）仍由 image_core 提供；所有重活交给 C：
+//   · 编解码：stb_image / stb_image_write（PNG / JPEG / GIF / BMP / TGA / WebP…）
+//   · 几何：resize / crop / flip / rotate
+//   · 绘制：blit / fill / line / 灰度 / 反色
 //
-// 用法：
-//   import "Image" as img
-//   use img.Image
-//
-//   // 构造 + 单点读写（对外 RGBA 序；内部 BGRA，与 SDL3 surface 同序）
-//   Image t = img.newImage(4, 4)
-//   t.set(0, 0, 255, 0, 0, 255)          // 红
-//   t.fill(0, 255, 0, 255)               // 全绿
-//
-//   // 缩放（缩小走 box、放大走 bilinear、像素画走 nearest）
-//   Image s = img.scaleToLongEdge(t, 256, false)
-//
-//   // 几何
-//   Image c = img.crop(s, 0, 0, 128, 128)
-//   Image r = img.rotate90(c)
-//
-//   // PNG 编解码（纯 Leno，不依赖 SDL）
-//   var p = img.encodePNG(t)             // Result[string]：PNG 字节
-//   if p.isOk() { files.write("out.png", p.val) }
-//   var d = img.decodePNGFile("in.png")  // Result[Image]
-//
-// 为什么 return 类型里要写全 Image：本模块所有函数的入参/返回值都是 `Image`，
-//   调用方 `use img.Image` 之后就能直接用 `Image` 当类型名。
-
+// 像素口径：px 是 BGRA8888、长度 w*h*4；对外 get/set 用逻辑序 R,G,B,A（见 image_core）。
 import "image_core.leno" as core
-import "image_scale.leno" as scale
-import "image_geom.leno" as geom
-import "image_draw.leno" as draw
-import "image_png.leno" as png
+import "image_native.leno" as nv
+import strings
+import files
 import "Result" as res
-use core.Image
 use res.Result
+use core.Image
 
-// ==================== 核心：类型 + 构造 ====================
+// 缩放模式（保持旧常量名；BOX 目前按双线性近似——原生层只实现了 nearest/bilinear）
+export const int MODE_BOX = 0
+export const int MODE_BILINEAR = 1
+export const int MODE_NEAREST = 2
 
+func _okImg(Image img): Result[Image] { return res.ok(img) }
+func _errImg(string msg): Result[Image] { return res.err[Image](res.ErrCode.PARSE, msg) }
+
+// ==================== 构造 ====================
 export func newImage(int w, int h): Image { return core.newImage(w, h) }
 export func fromPixels(int w, int h, Array[int] px): Image { return core.fromPixels(w, h, px) }
-
-// 深拷贝（想"在原图上画、又不想毁掉原图"时先克隆）
 export func clone(Image src): Image { return core.clone(src) }
 
+func _img(int w, int h, Array[int] px): Image { return core.fromPixels(w, h, px) }
+
 // ==================== 缩放 ====================
-
-export const int MODE_BOX = scale.MODE_BOX
-export const int MODE_BILINEAR = scale.MODE_BILINEAR
-export const int MODE_NEAREST = scale.MODE_NEAREST
-
+// mode: 2 = 最近邻；0(BOX) / 1(BILINEAR) 都走双线性（BOX 由 C 侧双线性近似）
 export func resize(Image src, int dw, int dh, int mode): Image {
-    return scale.resize(src, dw, dh, mode)
+    if mode != MODE_BOX and mode != MODE_BILINEAR and mode != MODE_NEAREST {
+        throw "resize: 未知采样方式 mode=" + _str(mode) + "（0=BOX / 1=BILINEAR / 2=NEAREST）"
+    }
+    var bil = 1
+    if mode == MODE_NEAREST { bil = 0 }
+    return _img(dw, dh, nv.resize(src.px, src.w, src.h, dw, dh, bil))
 }
+
 export func resizeAuto(Image src, int dw, int dh, bool pxArt): Image {
-    return scale.resizeAuto(src, dw, dh, pxArt)
+    if pxArt { return resize(src, dw, dh, MODE_NEAREST) }
+    return resize(src, dw, dh, MODE_BILINEAR)
 }
+
 export func scaleToLongEdge(Image src, int longEdge, bool pxArt): Image {
-    return scale.scaleToLongEdge(src, longEdge, pxArt)
+    int w = src.w
+    int h = src.h
+    if w >= h {
+        int nh = h * longEdge / w
+        if nh < 1 { nh = 1 }
+        return resizeAuto(src, longEdge, nh, pxArt)
+    }
+    int nw = w * longEdge / h
+    if nw < 1 { nw = 1 }
+    return resizeAuto(src, nw, longEdge, pxArt)
 }
-// 等比装进 maxW × maxH 的框（只缩不放）
+
 export func scaleToFit(Image src, int maxW, int maxH, bool pxArt): Image {
-    return scale.scaleToFit(src, maxW, maxH, pxArt)
+    if src.w <= maxW and src.h <= maxH { return clone(src) }
+    int w = maxW
+    int h = src.h * maxW / src.w
+    if h > maxH {
+        h = maxH
+        w = src.w * maxH / src.h
+    }
+    if w < 1 { w = 1 }
+    if h < 1 { h = 1 }
+    return resizeAuto(src, w, h, pxArt)
 }
 
-// ==================== 绘制 / 合成（原地改 dst） ====================
+// ==================== 绘制 ====================
+export func blit(Image dst, Image src, int x, int y) {
+    dst.px = nv.blit_opaque(dst.px, dst.w, dst.h, src.px, src.w, src.h, x, y)
+}
 
-export func blit(Image dst, Image src, int x, int y) { draw.blit(dst, src, x, y) }
-export func blitAlpha(Image dst, Image src, int x, int y) { draw.blitAlpha(dst, src, x, y) }
+export func blitAlpha(Image dst, Image src, int x, int y) {
+    dst.px = nv.blit_alpha(dst.px, dst.w, dst.h, src.px, src.w, src.h, 0, 0, src.w, src.h, x, y)
+}
+
 export func fillCircle(Image img, int cx, int cy, int r, int cr, int cg, int cb, int ca) {
-    draw.fillCircle(img, cx, cy, r, cr, cg, cb, ca)
+    img.px = nv.fill_circle(img.px, img.w, img.h, cx, cy, r, cr, cg, cb, ca)
 }
+
+// 只画边框（与旧实现一致：内部不填充）
 export func drawRect(Image img, int x0, int y0, int x1, int y1, int cr, int cg, int cb, int ca) {
-    draw.drawRect(img, x0, y0, x1, y1, cr, cg, cb, ca)
+    img.px = nv.line(img.px, img.w, img.h, x0, y0, x1, y0, cr, cg, cb, ca)
+    img.px = nv.line(img.px, img.w, img.h, x0, y1, x1, y1, cr, cg, cb, ca)
+    img.px = nv.line(img.px, img.w, img.h, x0, y0, x0, y1, cr, cg, cb, ca)
+    img.px = nv.line(img.px, img.w, img.h, x1, y0, x1, y1, cr, cg, cb, ca)
 }
+
 export func line(Image img, int x0, int y0, int x1, int y1, int cr, int cg, int cb, int ca) {
-    draw.line(img, x0, y0, x1, y1, cr, cg, cb, ca)
+    img.px = nv.line(img.px, img.w, img.h, x0, y0, x1, y1, cr, cg, cb, ca)
 }
 
-// ==================== 颜色变换（返回新图） ====================
+export func toGray(Image src): Image {
+    return _img(src.w, src.h, nv.to_gray(src.px, src.w, src.h))
+}
 
-export func toGray(Image src): Image { return draw.toGray(src) }
-export func invert(Image src): Image { return draw.invert(src) }
+export func invert(Image src): Image {
+    return _img(src.w, src.h, nv.invert(src.px))
+}
 
 // ==================== 几何 ====================
-
 export func crop(Image src, int x, int y, int w, int h): Image {
-    return geom.crop(src, x, y, w, h)
+    if w <= 0 or h <= 0 { throw "crop: 宽高必须 > 0" }
+    return _img(w, h, nv.crop(src.px, src.w, src.h, x, y, w, h))
 }
-export func flipH(Image src): Image { return geom.flipH(src) }
-export func flipV(Image src): Image { return geom.flipV(src) }
-export func rotate90(Image src): Image { return geom.rotate90(src) }
-export func rotate180(Image src): Image { return geom.rotate180(src) }
-export func rotate270(Image src): Image { return geom.rotate270(src) }
 
-// ==================== PNG 编解码 ====================
+export func flipH(Image src): Image { return _img(src.w, src.h, nv.flip_h(src.px, src.w, src.h)) }
+export func flipV(Image src): Image { return _img(src.w, src.h, nv.flip_v(src.px, src.w, src.h)) }
+export func rotate90(Image src): Image { return _img(src.h, src.w, nv.rot90(src.px, src.w, src.h)) }
+export func rotate180(Image src): Image { return _img(src.w, src.h, nv.rot180(src.px, src.w, src.h)) }
+export func rotate270(Image src): Image { return _img(src.h, src.w, nv.rot270(src.px, src.w, src.h)) }
 
-export func decodePNG(string data): Result[Image] { return png.decodePNG(data) }
-// 自适应滤波（逐行在 None/Sub/Up/Average/Paeth 里挑最优）—— 文件更小，默认用它
-export func encodePNG(Image img): Result[string] { return png.encodePNG(img) }
-// 对照用：恒 filter=None（旧行为，文件更大）；只用于 A/B 测量或逐字节比对
-export func encodePNGNoFilter(Image img): Result[string] { return png.encodePNGNoFilter(img) }
-// 指定滤波（0=None 1=Sub 2=Up 3=Average 4=Paeth，-1=自适应）
-export func encodePNGWithFilter(Image img, int filter): Result[string] {
-    return png.encodePNGWithFilter(img, filter)
+// ==================== 编解码 ====================
+func _fromDecode(Dict d): Result[Image] {
+    if not d.get("ok", false) { return _errImg("不是可识别的图片格式（stb_image 无法解码）") }
+    return _okImg(_img(_int(d.get("w", 0)), _int(d.get("h", 0)), d.get("px", []) as Array[int]))
 }
-export func decodePNGFile(string path): Result[Image] { return png.decodePNGFile(path) }
-export func encodePNGFile(Image img, string path): Result[bool] { return png.encodePNGFile(img, path) }
+
+// 自动识别格式（PNG/JPEG/GIF/BMP/TGA/WebP/PSD/HDR）
+export func decodeAuto(string data): Result[Image] { return _fromDecode(nv.decode(data)) }
+export func decodeAutoFile(string path): Result[Image] {
+    if not files.exists(path) { return _errImg("文件不存在：" + path) }
+    return _fromDecode(nv.decode(_str(files.read(path))))
+}
+
+// 兼容旧名（原来只支持 PNG；现在任何 stb 支持的格式都行）
+export func decodePNG(string data): Result[Image] { return decodeAuto(data) }
+export func decodePNGFile(string path): Result[Image] { return decodeAutoFile(path) }
+
+export func encodePNG(Image img): Result[string] {
+    return res.ok(nv.encode_png(img.px, img.w, img.h))
+}
+export func encodePNGNoFilter(Image img): Result[string] { return encodePNG(img) }
+export func encodePNGWithFilter(Image img, int filter): Result[string] { return encodePNG(img) }
+export func encodeJPEG(Image img, int quality): Result[string] {
+    var q = quality
+    if q < 1 { q = 1 }
+    if q > 100 { q = 100 }
+    return res.ok(nv.encode_jpeg(img.px, img.w, img.h, q))
+}
+
+export func encodePNGFile(Image img, string path): Result[bool] {
+    var r = encodePNG(img)
+    if r.isErr() { return res.err[bool](res.ErrCode.IO, "编码失败") }
+    try {
+        files.write(path, r.val)
+        return res.ok(true)
+    } catch e {
+        return res.err[bool](res.ErrCode.IO, "写文件失败（父目录不存在？）：" + path + " —— " + _str(e.msg))
+    }
+}
+
+// 按扩展名保存（.jpg/.jpeg ⇒ JPEG 90，其它 ⇒ PNG）
+export func encodeAutoFile(Image img, string path): Result[bool] {
+    string low = strings.to_lower(path)
+    var r = encodePNG(img)
+    if strings.ends_with(low, ".jpg") or strings.ends_with(low, ".jpeg") {
+        r = encodeJPEG(img, 90)
+    }
+    if r.isErr() { return res.err[bool](res.ErrCode.IO, "编码失败") }
+    try {
+        files.write(path, r.val)
+        return res.ok(true)
+    } catch e {
+        return res.err[bool](res.ErrCode.IO, "写文件失败：" + _str(e.msg))
+    }
+}
+
+export func isNativeAvailable(): bool { return nv.available() }

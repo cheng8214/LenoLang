@@ -1,11 +1,14 @@
 [package]
 name = "LenoImage"
-version = "0.3.1"
-description = "纯 Leno 图像处理：像素读写 + 缩放 + 裁剪/翻转/旋转 + PNG 编解码（不依赖 SDL）"
+version = "0.4.0"
+description = "Leno 图像处理：像素读写 + 缩放/裁剪/翻转/旋转 + PNG/JPEG 编解码（原生 stb_image，支持 GIF/BMP/TGA 解码）"
 authors = ""
 license = "Apache-2.0"
 
 [modules]
 root = "lib"
 
-# 纯 Leno，无原生库
+# 原生层：stb_image（解码）+ stb_image_write（编码）+ 常用像素操作
+# 源码：LenoMoudleSrc/LenoImage/src；缺失时模块直接抛错（无纯 Leno 回退）
+[native-libs.image_native]
+win   = "lib/win/image_native.dll"
