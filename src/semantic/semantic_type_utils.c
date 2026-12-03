@@ -1679,6 +1679,15 @@ int semantic_check_face_method_args(Semantic* s, const char* face_name, const ch
                              method_name, pc, arity);
                     return 1;
                 }
+                // ★ 2026-12-03（压测）：**少传**此前零诊断 —— face 方法声明不支持默认值
+                //   ⇒ param_count 就是必填数。缺参会把 self / 错位槽当成实参传进去
+                //   （实测 `f.run()`（run(int x)）竟然返回接收者对象、静态却标成 int）。
+                if (pc >= 0 && arity < pc) {
+                    error_add_at_fmt(ERR_SEMANTIC, line, column,
+                             "方法 '%s' 参数不足: 至少需要 %d 个, 实际 %d",
+                             method_name, pc, arity);
+                    return 1;
+                }
                 TypeInfo*** pts = stmt->u.face_def.method_param_types;
                 if (!pts || !pts[j]) return 1;
                 for (int ai = 0; ai < arity; ai++) {
@@ -1765,6 +1774,13 @@ int semantic_check_face_method_args(Semantic* s, const char* face_name, const ch
             if (arity > fs->methods[fi].param_count) {
                 error_add_at_fmt(ERR_SEMANTIC, line, column,
                          "方法 '%s' 参数过多: 最多 %d 个, 实际 %d",
+                         method_name, fs->methods[fi].param_count, arity);
+                return 1;
+            }
+            // ★ 2026-12-03（压测）：跨模块 face 方法同样补「少传」（face 无默认值）。
+            if (arity < fs->methods[fi].param_count) {
+                error_add_at_fmt(ERR_SEMANTIC, line, column,
+                         "方法 '%s' 参数不足: 至少需要 %d 个, 实际 %d",
                          method_name, fs->methods[fi].param_count, arity);
                 return 1;
             }

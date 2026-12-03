@@ -1280,5 +1280,22 @@ main() {
         + "main() { S s = new S(); s.setd(); print(_str(s.x)) }\n")
     ce.expect_ok(m15methok, "跨模块方法省略带默认值的实参不得误报", "5")
 
-    print("test_diag_error_batteries passed（138 例）")
+    // ---- face 方法**少传实参**（2026-12-03 压测）----
+    //   `f.run()`（run(int x)）编译全绿，运行期缺的参数槽与 self 重叠 ⇒ 把接收者对象
+    //   当返回值（实测得 R{v=0}），静态却标成 int。face 声明不支持默认值 ⇒ 参数个数必须精确。
+    var m15facebad = dirs.join(m15dir, "m15_face_arity_bad.leno")
+    files.write(m15facebad,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { int v = 0; func run(int x): int { return x } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run())) }\n")
+    ce.expect_error(m15facebad, "face 方法少传实参要报错",
+        "方法 'run' 参数不足: 至少需要 1 个, 实际 0", 3)
+    var m15faceok = dirs.join(m15dir, "m15_face_arity_ok.leno")
+    files.write(m15faceok,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { int v = 0; func run(int x): int { return x + 1 } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
+    ce.expect_ok(m15faceok, "face 方法实参个数匹配时不得误报", "6")
+
+    print("test_diag_error_batteries passed（140 例）")
 }

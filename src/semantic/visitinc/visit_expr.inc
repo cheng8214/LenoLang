@@ -2086,6 +2086,12 @@
                         error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
                                  LENO_FMT_FACE_NO_METHOD,
                                  obj_type->struct_name, method_name);
+                    } else {
+                        // ★ 2026-12-03（压测）：face 方法少传/多传实参 —— face 不支持默认值
+                        //   ⇒ param_count 就是必填数（缺参会把接收者当返回值，静默错值）。
+                        semantic_check_face_method_args(s, obj_type->struct_name, method_name,
+                                                        &ast->u.call.args, ast->line, ast->column,
+                                                        obj_type);
                     }
                 }
                 // ★ 2026-12-02（压测发现）：**链式方法调用**（接收者是表达式，如
