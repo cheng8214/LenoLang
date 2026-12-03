@@ -1297,5 +1297,25 @@ main() {
         + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
     ce.expect_ok(m15faceok, "face 方法实参个数匹配时不得误报", "6")
 
-    print("test_diag_error_batteries passed（140 例）")
+    // ---- 限定名 new m.S() 方法少传必填实参（2026-12-04 压测）----
+    //   上面那组走 `use m.S` ⇒ 注册了占位符，占位符那条会查"不足"；
+    //   但只写 `new m.S()`（不 use）时没人注册占位符，落到"查导入模块符号表"的备用分支，
+    //   那里此前只查"过多"、不查"不足" ⇒ `s.set()` 编译全绿、运行期 v 是 null。
+    files.write(dirs.join(m15dir, "m15_qual_arity_mod.leno"),
+        "export struct Q {\n    int x = 0\n"
+        + "    func set(int v) { x = v }\n"
+        + "    func setd(int v = 5) { x = v }\n}\n")
+    var m15qualbad = dirs.join(m15dir, "m15_qual_arity_bad.leno")
+    files.write(m15qualbad,
+        "import \"m15_qual_arity_mod.leno\" as m\n"
+        + "main() { var s = new m.Q(); s.set(); print(_str(s.x)) }\n")
+    ce.expect_error(m15qualbad, "限定名 new m.Q() 的方法少传必填实参要报错",
+        "方法 'set' 参数不足: 至少需要 1 个, 实际 0", 2)
+    var m15qualok = dirs.join(m15dir, "m15_qual_arity_ok.leno")
+    files.write(m15qualok,
+        "import \"m15_qual_arity_mod.leno\" as m\n"
+        + "main() { var s = new m.Q(); s.setd(); print(_str(s.x)) }\n")
+    ce.expect_ok(m15qualok, "限定名 new m.Q() 省略带默认值实参不得误报", "5")
+
+    print("test_diag_error_batteries passed（142 例）")
 }

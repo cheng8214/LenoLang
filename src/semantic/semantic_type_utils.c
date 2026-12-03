@@ -1532,6 +1532,20 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                          method_name, m_param_count, arity);
                 return 1;
             }
+            // ★ 2026-12-04（压测）：无占位符这条分支此前只查"过多"，**不查"不足"** ⇒
+            //   `new m.S(); s.set()`（`set(int v)`）编译全绿，运行期 v 是 null。
+            //   占位符那条（`use m.S` → func_table 注册）已查；限定名 `new m.S()` 不注册
+            //   占位符、落到这里 ⇒ 两处漏一处。required = 参数总数 - 默认值个数。
+            {
+                int m_required = m_param_count - ssym->methods[k].default_count;
+                if (m_required < 0) m_required = 0;
+                if (arity < m_required) {
+                    error_add_at_fmt(ERR_SEMANTIC, line, column,
+                             "方法 '%s' 参数不足: 至少需要 %d 个, 实际 %d",
+                             method_name, m_required, arity);
+                    return 1;
+                }
+            }
 
             for (int i = 0; i < arity; i++) {
                 // ★ v52（M15 第二段）：有**完整**参数类型就按它判（能覆盖 `Array[SongRow]`
