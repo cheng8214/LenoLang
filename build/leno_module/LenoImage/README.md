@@ -25,10 +25,10 @@ img.encodeAutoFile(d.val, "out.png")      // 按扩展名：.jpg/.jpeg ⇒ JPEG�
 
 | 方向 | 格式 |
 |---|---|
-| 解码 `decodeAuto` / `decodePNG*` | **PNG / JPEG / GIF / BMP / TGA / PSD / HDR**（stb_image）+ **WebP**（运行时加载 libwebp） |
+| 解码 `decodeAuto` / `decodePNG*` | **PNG / JPEG / GIF / BMP / TGA / PSD / HDR**（stb_image）+ **WebP**（libwebp 解码静态编入） |
 | 编码 `encodePNG` / `encodeJPEG` | PNG、JPEG（质量 1–100） |
 | 动画 | `decodeGif` / `decodeGifFile` ⇒ `[{image, delay}]`（自写 GIF 解码：多帧/延迟/处置方式） |
-| ✅ WebP | 静态解码（`libwebp-7.dll` 随包分发；缺库 ⇒ 报"不支持 WebP"） |
+| ✅ WebP | 静态解码（libwebp 解码源码**编进 image_native.dll**，不需要外部 libwebp DLL） |
 
 ## API
 
@@ -52,8 +52,8 @@ img.encodeAutoFile(d.val, "out.png")      // 按扩展名：.jpg/.jpeg ⇒ JPEG�
 
 ## 原生层
 
-- 源码：`LenoMoudleSrc/LenoImage/src`（`image_native.c` + 官方 `stb_image.h` / `stb_image_write.h`）
-- 构建：`build_dll.bat` → `lib/win/image_native.dll`（~180 KB）
+- 源码：`LenoMoudleSrc/LenoImage/src`（`image_native.c` + `gif_decode.c` + `libwebp/` 解码子集 + 官方 stb 头）
+- 构建：`build_dll.bat` → `lib/win/image_native.dll`（~570 KB，含 libwebp 解码）
 - 缓冲口径：**BGRA8888**、紧凑（pitch = w*4），与 `Image.px` 一致
 - 库缺失 ⇒ 直接抛错（无纯 Leno 回退）；纯 Leno 实现归档在 `examples/image/pure_impl/` 作参考
 

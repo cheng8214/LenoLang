@@ -12,7 +12,3 @@ root = "lib"
 # 源码：LenoMoudleSrc/LenoImage/src；缺失时模块直接抛错（无纯 Leno 回退）
 [native-libs.image_native]
 win   = "lib/win/image_native.dll"
-
-# WebP：image_native 运行时 LoadLibrary("libwebp-7.dll")，随包分发才能用
-[native-libs.libwebp]
-win   = "lib/win/libwebp-7.dll"
