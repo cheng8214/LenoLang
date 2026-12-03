@@ -32,7 +32,30 @@
                         "要判『是不是这个 struct』请写 `is %s`；要真正区分实参，只能在构造时保证类型一致",
                         nm, nm, nm, nm);
                 }
-                if (src_is) type_free(src_is);
+                // ★ 2026-12-03（压测）：**`is` 恒为 false** 的定向警告。
+                //   `int x is string` / `A a is B`（两个不同 struct）此前零诊断，
+                //   运行期按类型标签比较 ⇒ 分支永远不执行（与 `==` 的恒假检查同族）。
+                //   face / any / 泛型 / 数值族 / 可空收窄（`int? is int`）一律跳过。
+                if (src_is) {
+                    TypeInfo* dst_is = ast->u.type_check.type;
+                    int always_false = sem_kinds_definitely_unequal(src_is, dst_is);
+                    if (!always_false && dst_is && src_is->kind == dst_is->kind &&
+                        (src_is->kind == TYPE_STRUCT || src_is->kind == TYPE_CSTRUCT) &&
+                        src_is->struct_name && dst_is->struct_name &&
+                        strcmp(src_is->struct_name, dst_is->struct_name) != 0) {
+                        always_false = 1;
+                    }
+                    if (always_false) {
+                        char s1[128], s2[128];
+                        snprintf(s1, sizeof(s1), "%s", type_to_string(src_is));
+                        snprintf(s2, sizeof(s2), "%s", type_to_string(dst_is));
+                        warning_add_at_fmt(WARN_IS_ALWAYS_FALSE, ast->line, ast->column,
+                            "`is` 的类型检查恒为 false：左值静态类型是 '%s'，目标类型是 '%s' —— "
+                            "运行期按类型标签比较，这个分支永远不会执行；是类型写错了，还是想先转换？",
+                            s1, s2);
+                    }
+                    type_free(src_is);
+                }
             }
             break;
 

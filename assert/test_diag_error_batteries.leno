@@ -1240,5 +1240,26 @@ main() {
         + "        default { print(\"d\") }\n    }\n}\n")
     ce.expect_ok(m15ptag_ok, "载荷 enum 的成员模式不得误报", "f:x")
 
-    print("test_diag_error_batteries passed（134 例）")
+    // ---- `is` 的类型检查恒为 false（2026-12-03 压测）----
+    //   `int x is string` / 两个不同 struct 之间 `is`：运行期按类型标签比较 ⇒ 分支永不执行，
+    //   此前零诊断。face / any / 泛型 / 数值族 / 可空收窄一律跳过。
+    var m15isfalse = dirs.join(m15dir, "m15_is_always_false.leno")
+    files.write(m15isfalse,
+        "main() {\n    int x = 1\n"
+        + "    if x is string => s { print(s) } else { print(\"no\") }\n}\n")
+    ce.expect_warning(m15isfalse, "int 值 is string 恒为 false 要警告",
+        "`is` 的类型检查恒为 false：左值静态类型是 'int'，目标类型是 'string'", 3)
+    var m15is_ok = dirs.join(m15dir, "m15_is_narrow_ok.leno")
+    files.write(m15is_ok,
+        "face Named { func name(): string }\n"
+        + "struct Dog impl Named { func name(): string { return \"d\" } }\n"
+        + "func f(any x): string { if x is string => s { return s } return \"no\" }\n"
+        + "main() {\n    Dog d = new Dog()\n    string out = \"\"\n"
+        + "    if d is Named => nm { out = out + nm.name() }\n"
+        + "    int? n = null\n"
+        + "    if n is int => v { out = out + _str(v) } else { out = out + \"null\" }\n"
+        + "    out = out + \":\" + f(\"hi\")\n    print(out)\n}\n")
+    ce.expect_ok(m15is_ok, "face / 可空收窄 / any 的 is 不得误报", "dnull:hi")
+
+    print("test_diag_error_batteries passed（136 例）")
 }

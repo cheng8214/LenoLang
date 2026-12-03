@@ -599,6 +599,7 @@ void warning_print_all(void) {
             case WARN_BITFIELD_OVERRANGE:    type_str = "位域截断"; break;
             case WARN_CALLBACK_EXTRA_PARAM:  type_str = "回调多余形参"; break;
             case WARN_PAYLOAD_ENUM_TAG_CASE: type_str = "载荷enum数字case"; break;
+            case WARN_IS_ALWAYS_FALSE:       type_str = "is恒为false"; break;
             // ★ 2026-11-14：补齐下面这批"有枚举、有调用点、却没有类别名"的警告 ——
             //   原来它们打印成 `warning: [] ...`（类别名静默为空），排查时少一半信息。
             case WARN_EMPTY_ENUM:            type_str = "空enum"; break;
