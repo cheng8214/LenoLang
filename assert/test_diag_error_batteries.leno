@@ -1110,5 +1110,23 @@ main() {
         + "    print(out)\n}\n")
     ce.expect_ok(m15swok, "int / float 主题的有效闭区间不得误报", "ab")
 
-    print("test_diag_error_batteries passed（119 例）")
+    // ---- cstruct **数组字段元素**写越界字面量（2026-12-03 压测）----
+    //   同族的标量字段 `t.a = 300` 早已编译期报错，但元素写的目标是
+    //   `AST_INDEX(obj=`buf.data`, index=0)` ⇒ 原检查整块跳过；实测 u8 写 300
+    //   静默存成 44（不报错、不告警）。现在两种接收者形态（malloc / malloc_array）都拦。
+    var m15csarr = dirs.join(m15dir, "m15_cstruct_arr_bad.leno")
+    files.write(m15csarr,
+        "cstruct Buffer { u8 data[10] }\nmain() {\n    var b = Buffer.malloc()\n"
+        + "    b.data[0] = 300\n    print(_str(b.data[0]))\n}\n")
+    ce.expect_error(m15csarr, "cstruct 数组字段元素写越界要报错",
+        "cstruct 数组字段 'data' 的元素写越界", 4)
+    var m15csarr_ok = dirs.join(m15dir, "m15_cstruct_arr_ok.leno")
+    files.write(m15csarr_ok,
+        "cstruct Buffer { u8 data[10] }\nmain() {\n    var b = Buffer.malloc()\n"
+        + "    b.data[0] = 200\n    b.data[0] += 1\n"
+        + "    var w = Buffer.malloc_array(1)\n    w[0].data[1] = 255\n"
+        + "    print(_str(b.data[0]) + \":\" + _str(w[0].data[1]))\n}\n")
+    ce.expect_ok(m15csarr_ok, "cstruct 数组字段元素边界内写入不得误报", "201:255")
+
+    print("test_diag_error_batteries passed（121 例）")
 }

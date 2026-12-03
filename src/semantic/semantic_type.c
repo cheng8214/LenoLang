@@ -3678,7 +3678,7 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
             //   ⚠ 元素是**嵌套 cstruct** 时交给下面原有逻辑（要带 struct_name，不能只给 kind）。
             {
                 TypeKind elem_kind = TYPE_UNKNOWN;
-                if (sem_cstruct_array_field(s, ast->u.index.obj, &elem_kind) > 0 &&
+                if (sem_cstruct_array_field(s, ast->u.index.obj, &elem_kind, NULL, NULL) > 0 &&
                     elem_kind != TYPE_UNKNOWN && elem_kind != TYPE_CSTRUCT &&
                     elem_kind != TYPE_FACE && elem_kind != TYPE_STRUCT) {
                     if (ast->cached_type) { type_free(ast->cached_type); ast->cached_type = NULL; }

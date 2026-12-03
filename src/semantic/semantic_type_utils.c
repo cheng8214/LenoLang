@@ -954,6 +954,22 @@ int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b) {
     return differ;
 }
 
+// cstruct 窄整数类型的合法范围（**唯一实现**，2026-12-03 压测）。
+//   `t.a = 300`（标量字段）与 `buf.data[0] = 300`（数组字段元素）两处写越界检查共用；
+//   只覆盖 8/16/32 位 —— i64/u64 的字面量不可能越过 long long 的范围（更宽的走 bigint），
+//   返回 0 = 不检查。tn 给源码里的类型名（"u8" 等），供报错直接使用。
+int sem_cstruct_int_range(TypeKind k, long long* lo, long long* hi, const char** tn) {
+    switch (k) {
+        case TYPE_I8:  *lo = -128;         *hi = 127;          *tn = "i8";  return 1;
+        case TYPE_U8:  *lo = 0;            *hi = 255;          *tn = "u8";  return 1;
+        case TYPE_I16: *lo = -32768;       *hi = 32767;        *tn = "i16"; return 1;
+        case TYPE_U16: *lo = 0;            *hi = 65535;        *tn = "u16"; return 1;
+        case TYPE_I32: *lo = -2147483648LL; *hi = 2147483647LL; *tn = "i32"; return 1;
+        case TYPE_U32: *lo = 0;            *hi = 4294967295LL; *tn = "u32"; return 1;
+        default: return 0;
+    }
+}
+
 // ============================================================================
 // 无比较器的 `sort()`：元素是"对象类"时必须是**编译错误**（2026-12-03 压测）
 // ----------------------------------------------------------------------------

@@ -40,7 +40,10 @@ TypeInfo* infer_field_type(Semantic* s, TypeInfo* obj_type, const char* field_na
 //   为什么需要：数组字段的**静态类型只有元素类型**（u8 → int），"是数组"这件事只在
 //   cstruct 定义里 ⇒ 否则 `b.data.len()` 报「int 没有方法 len」、`int v = b.data[i]`
 //   被判成 any。⚠ 必须查 **AST 定义**（运行期的 cstruct_def_find 在编译期是空的）。
-int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem);
+//   ★ 2026-12-03（压测）：out_raw / out_dim 可空 —— out_raw 给**原始窄 kind**
+//     （u8/i8/…，供"字面量写越界"检查），out_elem 是已映射成 Leno 类型的版本。
+int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem,
+                            TypeKind* out_raw, int* out_dim);
 // 「struct 有没有这个方法」的唯一判据（2026-10-28）：func_table 的 "Struct::method"（含跨模块
 //   占位符）+ struct 定义 AST 的 methods[]。给"成员方法当函数值取"那类检查用
 //   （`h.track_row_like` 在访问器与推断两条路上都要判，见 LenoDocsSrc/site/待修_编译与语义问题.html §3）
@@ -114,6 +117,11 @@ void semantic_register_extends_from_module(Semantic* s, const ModuleSymbolTable*
 void semantic_check_array_callback_params(Semantic* s, const char* method_name,
                                           TypeInfo* elem_type, AstList* call_args,
                                           int cb_index, int line, int column);
+
+// cstruct 窄整数类型（u8/i8/u16/i16/u32/i32）的合法范围（唯一实现，2026-12-03 压测）。
+//   标量字段写（`t.a = 300`）与数组字段元素写（`buf.data[0] = 300`）共用；
+//   返回 1 = 已填写 lo/hi/tn（tn 是 "u8" 这类源码类型名），0 = 该类型不检查。
+int sem_cstruct_int_range(TypeKind k, long long* lo, long long* hi, const char** tn);
 
 // 无比较器的 `sort()`：元素是对象类（struct/face/Array/Dict/函数/指针/bool…）时，
 //   运行期 value_compare_for_sort 对所有同类元素都判「相等」⇒ 数组原样不动。

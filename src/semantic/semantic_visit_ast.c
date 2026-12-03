@@ -1889,11 +1889,15 @@ static int sem_ast_has_call(Ast* a) {
 
 // cstruct 数组字段查询（定义见 semantic_internal.h）—— **唯一实现**：
 //   `.len()` 折叠与"数组字段下标推断"都调它，避免两处各写一份 AST 查找。
-int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem) {
+//   ★ 2026-12-03（压测）：多给 out_raw / out_dim —— 元素写越界检查需要**原始窄 kind**
+//     （u8/i8/…）；out_elem 是给类型推断用的、已被映射成 Leno 的 int ✗。
+int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem,
+                            TypeKind* out_raw, int* out_dim) {
     if (!s || !expr || !s->root) return 0;
 
     const char* fname = NULL;
     Ast* base = NULL;
+    TypeInfo* bt = NULL;      // ★ 2026-12-03：`buf.data` 形态（模块访问）直接查符号
     if (expr->kind == AST_INDEX && expr->u.index.index &&
         expr->u.index.index->kind == AST_STRING) {
         fname = expr->u.index.index->u.string.value;
@@ -1901,10 +1905,20 @@ int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem) {
     } else if (expr->kind == AST_FIELD_ACCESS) {
         fname = expr->u.field_access.field_name;
         base = expr->u.field_access.obj;
+    } else if (expr->kind == AST_MODULE_ACCESS) {
+        // parser 把 `裸变量.字段` 编成 MODULE_ACCESS（见 visit_var.inc 的说明）；
+        //   这里不再另外造 AST_VAR，直接按名字查接收者类型（只认 CSTRUCT，别的一律放弃）。
+        fname = expr->u.module_access.member_name;
+        const char* recv = expr->u.module_access.module_name;
+        Symbol* rsym = recv ? scope_resolve(s->current, recv) : NULL;
+        if (rsym && rsym->type) bt = type_copy(rsym->type);
+        if (!bt) return 0;
     }
-    if (!fname || !base) return 0;
-
-    TypeInfo* bt = infer_expr_type(s, base);
+    if (!fname) return 0;
+    if (!bt) {
+        if (!base) return 0;
+        bt = infer_expr_type(s, base);
+    }
     if (!bt || bt->kind != TYPE_CSTRUCT || !bt->struct_name) {
         if (bt) type_free(bt);
         return 0;
@@ -1929,12 +1943,16 @@ int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem) {
             if (!fn || strcmp(fn, fname) != 0) continue;
             dim = cdef_ast->u.cstruct_def.field_array_dims
                       ? cdef_ast->u.cstruct_def.field_array_dims[fi] : 0;
-            if (dim > 0 && out_elem) {
+            if (dim > 0) {
                 TypeInfo* ft = cdef_ast->u.cstruct_def.field_types
                                    ? cdef_ast->u.cstruct_def.field_types[fi] : NULL;
                 TypeKind k = ft ? ft->kind : TYPE_UNKNOWN;
-                TypeKind lk = c_layout_type_to_leno(k);
-                *out_elem = (lk != k) ? lk : k;   // C 标量 → Leno 类型；cstruct 保持原样
+                if (out_elem) {
+                    TypeKind lk = c_layout_type_to_leno(k);
+                    *out_elem = (lk != k) ? lk : k;   // C 标量 → Leno 类型；cstruct 保持原样
+                }
+                if (out_raw) *out_raw = k;            // 原始窄 kind（u8/i8/…）
+                if (out_dim) *out_dim = dim;
             }
             break;
         }

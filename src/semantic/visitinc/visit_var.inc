@@ -661,16 +661,8 @@
                                 if (neg) dv = -dv;
                                 long long lo = 0, hi = 0;
                                 const char* tn = NULL;
-                                switch (fk) {
-                                    case TYPE_I8:  lo = -128;          hi = 127;           tn = "i8";  break;
-                                    case TYPE_U8:  lo = 0;             hi = 255;           tn = "u8";  break;
-                                    case TYPE_I16: lo = -32768;        hi = 32767;         tn = "i16"; break;
-                                    case TYPE_U16: lo = 0;             hi = 65535;         tn = "u16"; break;
-                                    case TYPE_I32: lo = -2147483648LL; hi = 2147483647LL;  tn = "i32"; break;
-                                    case TYPE_U32: lo = 0;             hi = 4294967295LL;  tn = "u32"; break;
-                                    default: break;
-                                }
-                                if (tn && (dv < (double)lo || dv > (double)hi)) {
+                                if (sem_cstruct_int_range(fk, &lo, &hi, &tn) &&
+                                    (dv < (double)lo || dv > (double)hi)) {
                                     error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                                         "cstruct 字段写越界：'%s' 是 %s，只能存 %lld ~ %lld，"
                                         "这里写的是 %.17g —— 运行期会被**静默截断**成另一个值（不报错）；"
@@ -682,6 +674,55 @@
                         }
                     }
                     if (rt) type_free(rt);
+                }
+            }
+
+            // ★ 2026-12-03（压测）：**cstruct 数组字段的元素**写越界（`buf.data[0] = 300`）。
+            //   上面那支只认 `t.a = 300`（目标是 AST_MODULE_ACCESS）；元素写的目标是
+            //   `AST_INDEX(obj = `buf.data`, index = 0)` ⇒ 整块被跳过，实测 u8 数组写 300
+            //   静默存成 44（不报错、不告警）。这里复用 sem_cstruct_array_field 的查找，
+            //   它同时给出字段元素的**原始窄 kind**（out_raw）。
+            //   ⚠ 只查 `裸变量.数组字段[i] = 字面量`（obj 是 AST_MODULE_ACCESS）：
+            //     接收者是表达式（`w[0].data[i]`）时推断有副作用 ⇒ 宁漏勿误报（与上面同口径）。
+            if (left_count == 1 && ast->u.assign.targets && ast->u.assign.targets[0] &&
+                ast->u.assign.targets[0]->kind == AST_INDEX) {
+                Ast* tg2 = ast->u.assign.targets[0];
+                Ast* fobj = tg2->u.index.obj;
+                Ast* lit2 = ast->u.assign.value;
+                int neg2 = 0;
+                if (lit2 && lit2->kind == AST_UNARY && lit2->u.unary.op == TOK_MINUS &&
+                    lit2->u.unary.operand && lit2->u.unary.operand->kind == AST_NUM) {
+                    neg2 = 1;
+                    lit2 = lit2->u.unary.operand;
+                }
+                if (fobj && (fobj->kind == AST_MODULE_ACCESS || fobj->kind == AST_INDEX) &&
+                    lit2 && lit2->kind == AST_NUM) {
+                    TypeKind raw = TYPE_UNKNOWN;
+                    int dim = 0;
+                    if (sem_cstruct_array_field(s, fobj, NULL, &raw, &dim) > 0) {
+                        long long lo = 0, hi = 0;
+                        const char* tn = NULL;
+                        if (sem_cstruct_int_range(raw, &lo, &hi, &tn)) {
+                            double dv = lit2->u.num.value;
+                            if (neg2) dv = -dv;
+                            if (dv < (double)lo || dv > (double)hi) {
+                                const char* fn2 = "?";
+                                if (fobj->kind == AST_MODULE_ACCESS) {
+                                    if (fobj->u.module_access.member_name)
+                                        fn2 = fobj->u.module_access.member_name;
+                                } else if (fobj->kind == AST_INDEX && fobj->u.index.index &&
+                                           fobj->u.index.index->kind == AST_STRING &&
+                                           fobj->u.index.index->u.string.value) {
+                                    fn2 = fobj->u.index.index->u.string.value;
+                                }
+                                error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                    "cstruct 数组字段 '%s' 的元素写越界：元素是 %s，只能存 %lld ~ %lld，"
+                                    "这里写的是 %.17g —— 运行期会被**静默截断**成另一个值（不报错）；"
+                                    "请自己夹紧（min/max）或改用更宽的字段类型",
+                                    fn2, tn, lo, hi, dv);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -864,7 +905,7 @@
                                 // ⚠ cstruct 的**数组字段**（`u8 data[16]`）静态类型只有元素类型（int），
                                 //   但 VM 有"字段视图"的写路径（实测 test_cstruct_array_field 的
                                 //   `w[0].data[2] = 200`）⇒ 不能按"int 不可下标"拦。
-                                if (sem_cstruct_array_field(s, target->u.index.obj, NULL) <= 0) {
+                                if (sem_cstruct_array_field(s, target->u.index.obj, NULL, NULL, NULL) <= 0) {
                                     error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                                         "类型 '%s' 不支持下标赋值（只有 Array / Dict / struct / cstruct / Ptr 可写下标）",
                                         type_to_string(wobj_t));

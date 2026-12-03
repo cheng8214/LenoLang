@@ -531,7 +531,7 @@
                         "要替换字符请构造新字符串（如 strings.slice 拼接 / strings.replace）");
                 } else if ((ok == TYPE_INT || ok == TYPE_FLOAT || ok == TYPE_BIGINT ||
                             ok == TYPE_BOOL || ok == TYPE_FUNCTION) &&
-                           sem_cstruct_array_field(s, ast->u.index_assign.obj, NULL) <= 0) {
+                           sem_cstruct_array_field(s, ast->u.index_assign.obj, NULL, NULL, NULL) <= 0) {
                     error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                         "类型 '%s' 不支持下标赋值（只有 Array / Dict / struct / cstruct / Ptr 可写下标）",
                         type_to_string(obj_type));
@@ -953,7 +953,7 @@
                         }
                         if (fname && base && !sem_ast_has_call(robj)) {
                             // 维度查询走**唯一实现**（同时用于下面"数组字段下标"的推断）
-                            int dim = sem_cstruct_array_field(s, robj, NULL);
+                            int dim = sem_cstruct_array_field(s, robj, NULL, NULL, NULL);
                             if (dim > 0) {
                                 if (receiver_type) { type_free(receiver_type); receiver_type = NULL; }
                                 // 折叠成整数字面量（与"struct 关联常量折叠"同一手法）
