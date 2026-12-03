@@ -30,13 +30,19 @@ import "Result" as res
 use res.Result
 use inf.Inflated
 
-// 解压一律走原生库（zlib 1.3.1）：2026-12-03 起不再保留纯 Leno 回退
+// 解压优先走原生库（zlib 1.3.1，快）；**失败时**用纯 Leno 解码器复跑一次拿分类错误。
+//   ★ 2026-12-04（修复）：2026-12-03 改成"一律原生、不保留回退"后，原生 zlib 失败只抛一句
+//     笼统的"数据损坏或 wbits 不对" ⇒ 丢失了"魔数 / 压缩方法 / 保留位 / ISIZE / LEN-NLEN"
+//     这些可读原因（LenoWeb 的 test_gzip ⑦ 就断它们）。纯 Leno 版按 RFC 逐项校验、文案齐全，
+//     故把它作为**错误诊断**回退：原生成功照旧走原生；只有原生失败才复跑，正常大文件不受影响。
 func _inflateNative(string raw, int wbits): Result[Inflated] {
     try {
         var d = _str(nz.decompress(raw, wbits, 0))
         return inf.okInflated(d, raw.byte_len(), d.byte_len())
     } catch e {
-        return inf.errInflated(_str(e.msg))
+        if (wbits == 31) { return inf.gunzip(raw) }
+        if (wbits == 15) { return inf.inflateZlib(raw) }
+        return inf.inflateRaw(raw)
     }
 }
 

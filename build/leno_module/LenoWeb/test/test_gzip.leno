@@ -16,6 +16,7 @@
 import "web_gzip" as gz
 import "Web" as web
 import "_testkit" as tk
+import "Compress" as comp
 import strings
 import "Result" as res
 use res.Result
@@ -73,7 +74,11 @@ func _withHeaderFields(string g): string {
     for 0:nm.byte_len()-1 to i { out.add(nm.byte(i)) }
     out.add(0)                // FNAME 结束
     out.add(104); out.add(105); out.add(0)   // FCOMMENT = "hi"
-    out.add(0); out.add(0)    // FHCRC（本实现只跳过，不校验）
+    // FHCRC = 头部（含 FEXTRA/FNAME/FCOMMENT、不含 FHCRC 本身）的 CRC32 低 16 位，小端两字节。
+    // 2026-12-04：gunzip 走原生 zlib，zlib **会校验** FHCRC，写死 0,0 是非法值会被拒；
+    //   按 RFC1952 填真实 CRC 才是合法 gzip（旧纯 Leno 实现"只跳过不校验"才蒙混过关）。
+    int hcrc = comp.crc32Bytes(out) & 0xFFFF
+    out.add(hcrc & 0xFF); out.add((hcrc >> 8) & 0xFF)
     for 10:bs.len()-1 to i { out.add(bs[i]) }
     return strings.from_bytes(out)
 }
