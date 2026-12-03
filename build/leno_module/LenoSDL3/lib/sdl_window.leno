@@ -1485,7 +1485,10 @@ export struct Window {
         Edit ed = edt.createEdit(opts)
         ed.set_window(handle)
         ed.set_window_size(_w, _h)
-        if ed.is_context_menu_enabled() { menu.registerContextMenu(ed.get_context_menu()) }   // 上下文菜单登记，由窗口第二遍按窗口隔离绘制
+        if ed.is_context_menu_enabled() {
+            var cm = ed.get_context_menu()
+            if cm is MenuBar => m { menu.registerContextMenu(m) }
+        }   // 上下文菜单登记，由窗口第二遍按窗口隔离绘制
         widgets.add(ed as Widget)
         widgetZ.add(opts.get("z", 0.0))
         return ed
@@ -2035,7 +2038,10 @@ export struct Window {
         t.set_window_handle(handle)
         widgets.add(t as Widget)
         widgetZ.add(opts.get("z", 0.0))
-        if t.is_context_menu_enabled() { menu.registerContextMenu(t.get_context_menu()) }   // 上下文菜单登记，由窗口第二遍按窗口隔离绘制
+        if t.is_context_menu_enabled() {
+            var cm = t.get_context_menu()
+            if cm is MenuBar => m { menu.registerContextMenu(m) }
+        }   // 上下文菜单登记，由窗口第二遍按窗口隔离绘制
         return t
     }
 
@@ -2196,7 +2202,10 @@ export struct Window {
         TreeView t = tvlib.createTreeView(opts)
         t.set_window(_w, _h)
         t.set_window_handle(handle)
-        if t.is_context_menu_enabled() { menu.registerContextMenu(t.get_context_menu()) }   // 右键上下文菜单登记，由窗口第二遍按窗口隔离绘制
+        if t.is_context_menu_enabled() {
+            var cm = t.get_context_menu()
+            if cm is MenuBar => m { menu.registerContextMenu(m) }
+        }   // 右键上下文菜单登记，由窗口第二遍按窗口隔离绘制
         widgets.add(t as Widget)
         widgetZ.add(opts.get("z", 0.0))
         return t

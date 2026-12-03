@@ -253,7 +253,7 @@ export struct Tray {
             m._isSub = false
             _rootMenu = m
         }
-        return _rootMenu
+        return _rootMenu ?? new TrayMenu()
     }
 
     func setIcon(Ptr[u8] surface) {

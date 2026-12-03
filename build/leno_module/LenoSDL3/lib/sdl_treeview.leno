@@ -741,7 +741,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
         _hwnd = hwnd
         ctxMenu?.setWindowHandle(hwnd)
     }
-    func get_context_menu(): MenuBar { return ctxMenu }
+    func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_handle(): int { return ctxHandle }
     func set_context_menu_enabled(bool en) { ctxMenuEnabled = en }
     func is_context_menu_enabled(): bool { return ctxMenuEnabled }

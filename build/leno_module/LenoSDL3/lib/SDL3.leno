@@ -235,7 +235,11 @@ export func createLineChart(Dict opts): LineChart { return cht.createLineChart(o
 export func createPieChart(Dict opts): PieChart { return cht.createPieChart(opts) }
 // ★ 2026-10-31：托盘只有两个键（图标路径 + 悬停提示）
 @optkeys(["icon", "tooltip"])
-export func createTray(Dict opts): Tray        { return tray.createTray(opts) }
+export func createTray(Dict opts): Tray {
+    // 失败时给一个 _ptr=null 的空壳（`rawPtr()` 为 null），调用方按"无托盘"降级 ——
+    // 不抛错：托盘不可用不该阻断整个应用启动（Aria 等就是这么判的）
+    return tray.createTray(opts) ?? new Tray()
+}
 @optkeys(["alpha", "bg_color:color", "border:bool", "border_alpha:int", "border_color:color", "cursor", "enabled:bool", "h:num",
           "image_mode", "image_path:string", "image_tint", "overlay_hover_only:bool", "overlay_path:string",
           "overlay_scale:float", "overlay_size:float", "radius:num", "rotation:float", "spin:float", "tip:string", "visible:bool", "w:num",

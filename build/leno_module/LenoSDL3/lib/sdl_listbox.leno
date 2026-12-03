@@ -202,12 +202,14 @@ export struct ListBox impl Widget, Themeable, Tickable {
         var its = opts.get("items", [])
         if its is Array[string] { items = its } else { items = [] }
         sel_clear()
-        var sel = opts.get("selected", -1)
-        if sel is Array[int] {
-            for sel.len() to i { sel_add(sel[i]) }
-        } else {
-            int s = _int(sel)
-            if s >= 0 { sel_add(s) }
+        var sel = opts.get("selected")
+        if sel != null {
+            if sel is Array[int] => arr {
+                for arr.len() to i { sel_add(arr[i]) }
+            } else {
+                int s = _int(sel)
+                if s >= 0 { sel_add(s) }
+            }
         }
 
         // 颜色：opts 未传则保持默认值
@@ -266,7 +268,7 @@ export struct ListBox impl Widget, Themeable, Tickable {
     func clear_context_items() {
         if ctxMenu != null and ctxMenuH >= 0 { ctxMenu.clearContextItems(ctxMenuH) }
     }
-    func get_context_menu(): MenuBar { return ctxMenu }
+    func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_menu_handle(): int { return ctxMenuH }
     func get_context_menu_row(): int { return ctxRow }
     func is_context_menu_open(): bool { return ctxMenu != null and ctxMenu.isOpen() }

@@ -189,9 +189,10 @@ export struct Button impl Widget, Themeable {
         if opts.get("text_color") is Color => t { txtColor = t }
         if opts.get("border_color") is Color => t { bdrColor = t }
         // 文字水平对齐（默认**居中** = 历史行为 ✓；支持 "left"/"center"/"right" 或 int 常量）
-        var av = opts.get("align", ALIGN_CENTER)
-        if av is string {
-            string avs = av
+        var av = opts.get("align")
+        if av == null {
+            textAlign = ALIGN_CENTER
+        } else if av is string => avs {
             if avs == "left" { textAlign = ALIGN_LEFT }
             else if avs == "right" { textAlign = ALIGN_RIGHT }
             else { textAlign = ALIGN_CENTER }

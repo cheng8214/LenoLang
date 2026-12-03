@@ -255,8 +255,8 @@ export struct Font {
             return measLastW, measLastH
         }
         string key = $"{mpt}\x01{text}"
-        Dict midx = measIdx
-        if midx == null { midx = {}; measIdx = midx }
+        if measIdx == null { measIdx = {} }
+        Dict midx = measIdx ?? {}
         if midx.has(key) {
             int ci = _int(midx[key])
             measLastKey = key; measLastText = text; measLastMpt = mpt
@@ -347,8 +347,8 @@ export struct Font {
         }
         // 取到局部量再判空：直接写 `chWCache.has(...)` 会触发「空值链式访问」警告
         // （分析器不跟踪"上一行刚初始化过"这件事）
-        Dict cache = chWCache
-        if cache == null { cache = {}; chWCache = cache }
+        if chWCache == null { chWCache = {} }
+        Dict cache = chWCache ?? {}
         if cache.has(cp) { return _float(cache[cp]) }
         var[float, float](w, _h) = measureString(strings.from_codepoint(cp))
         cache[cp] = w
@@ -386,8 +386,8 @@ export struct Font {
         }
         string key = $"{usePt}\x01{r}\x01{g}\x01{b}\x01{text}"
         // 非 MRU：O(1) 字典定位（原来是 1024 槽线性扫描 + 逐条字符串比较）
-        Dict tidx = texIdx
-        if tidx == null { tidx = {}; texIdx = tidx }
+        if texIdx == null { texIdx = {} }
+        Dict tidx = texIdx ?? {}
         if tidx.has(key) {
             int ti2 = _int(tidx[key])
             if ti2 >= 0 and ti2 < texCache.len() {

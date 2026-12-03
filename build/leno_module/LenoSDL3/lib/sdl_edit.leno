@@ -473,7 +473,7 @@ _drawBorder = opts.get("border", true)
         ctxMenu?.setWindowSize(ww, hh)
     }
     // 返回内嵌上下文菜单（MenuBar），应用可经 addContextItem 等扩展菜单项
-    func get_context_menu(): MenuBar { return ctxMenu }
+    func get_context_menu(): MenuBar? { return ctxMenu }
     // 返回内嵌上下文菜单句柄（addContextMenu 返回的索引），用于扩展菜单项
     func get_context_menu_handle(): int { return ctxMenuH }
     // 启用/禁用右击上下文菜单
@@ -904,7 +904,7 @@ _drawBorder = opts.get("border", true)
         //   行内容没变 ⇒ 宽度必然没变，用字典记下来即可；只有真正新出现的行才测。
         //   失效点：字体/字号变化（见 invalidate_font_caches 里的 lineWCache = null）。
         if lineWCache == null { lineWCache = {} }
-        Dict cache = lineWCache
+        Dict cache = lineWCache ?? {}
         lineW = []
         maxLineW = 0.0
         for lines.len() to li {

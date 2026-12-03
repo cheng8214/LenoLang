@@ -180,8 +180,7 @@ export struct ScrollView impl Widget, Themeable, Tickable {
     // 委托给 sdl_layout 的统一函数，确保所有容器类型都能正确传递
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.
-        Widget c = _content
-        if c is Widget { lay.passWindowHandle(c, hwnd) }
+        if _content is Widget => c { lay.passWindowHandle(c, hwnd) }
     }
 
     // 设置内容控件（单一）。content_w/h 未指定时自动测算内容尺寸

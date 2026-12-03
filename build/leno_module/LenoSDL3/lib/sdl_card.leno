@@ -468,7 +468,7 @@ export struct Card impl Widget, Themeable, Tickable {
     func clearContextItems() {
         if ctxMenu != null and ctxMenuH >= 0 { ctxMenu.clearContextItems(ctxMenuH) }
     }
-    func get_context_menu(): MenuBar { return ctxMenu }
+    func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_menu_handle(): int { return ctxMenuH }
     func is_context_menu_open(): bool { return ctxMenu != null and ctxMenu.isOpen() }
     // 回调：`id` = 被点菜单项的 id（哪张卡由应用自己的闭包记着 ⇒ 不必回传行号 ✓）

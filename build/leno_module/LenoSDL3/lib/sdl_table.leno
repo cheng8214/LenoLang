@@ -1467,7 +1467,7 @@ export struct Table impl Widget, Themeable, Tickable {
         if ctxMenu != null and ctxMenuH >= 0 { ctxMenu.setContextItemEnabled(ctxMenuH, id, en) }
     }
     // 返回内嵌上下文菜单（MenuBar），应用可经 addContextItem 等进一步扩展或挂子菜单
-    func get_context_menu(): MenuBar { return ctxMenu }
+    func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_menu_handle(): int { return ctxMenuH }
     // 右击时记录的行/列（在 on_context_select 回调内可读，定位操作目标）
     func get_context_menu_row(): int { return ctxRow }
