@@ -23,7 +23,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import maths          // clamp / min（分割比例夹取，2026-11-01）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
 import "sdl_panel.leno" as pnl; use pnl.Panel
@@ -34,7 +34,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Splitter impl Widget, Themeable {
+export struct Splitter impl Widget, Themeable, Tickable {
     // ==================== 关联常量 ====================
     const HORIZONTAL = 0   // 左右分割（分割条竖向，左右拖拽）
     const VERTICAL   = 1   // 上下分割（分割条横向，上下拖拽）
@@ -202,6 +202,17 @@ export struct Splitter impl Widget, Themeable {
     }
 
     // ==================== 交互 ====================
+    // ★ 2026-12-04（用户实测反哺）：**转发每帧推进**给两侧子控件。
+    //   缺了这一条，放在 Splitter 里的 Table / TreeView **滚轮完全不动** ——
+    //   滚轮的 tick 由窗口沿 Tickable 链推进，而 Splitter 当时只 impl Widget/Themeable
+    //   ⇒ 链条在这里断开，子控件的 ScrollPhys 永远不被积分（不报错、只是不滚）。
+    func tick(float dt): bool {
+        bool m = false
+        var f = _first;  if f is Tickable => t { if t.tick(dt) { m = true } }
+        var s = _second; if s is Tickable => t { if t.tick(dt) { m = true } }
+        return m
+    }
+
     func process(Event ev) {
         if not _loaded or not enabled or not visible { return }
         // ⚠ 别在这里改 `hover`：它在本控件里的语义是「**悬停在分割条上**」（拖拽高亮靠它），

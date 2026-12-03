@@ -6,7 +6,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SDL_Rect
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.HBox; use lay.VBox; use lay.AnchorBox
 import "sdl_table.leno" as tbl; use tbl.Table
@@ -15,7 +15,13 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct GroupBox impl Widget, Themeable {
+export struct GroupBox impl Widget, Themeable, Tickable {
+    // ★ 2026-12-04：转发 tick（同 Splitter）—— 组里的列表/表格滚轮才动
+    func tick(float dt): bool {
+        bool m = false
+        for children to ch { if ch is Tickable => t { if t.tick(dt) { m = true } } }
+        return m
+    }
     float x = 0.0, y = 0.0, w = 300.0, h = 200.0
     pri string title = "Group"
     float _fontSize = 14.0

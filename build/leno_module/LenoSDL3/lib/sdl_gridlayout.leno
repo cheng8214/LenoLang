@@ -25,7 +25,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import maths          // 内边界负值归零（2026-11-01：maths.max 取代手写 if）
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
 import "sdl_table.leno" as tbl; use tbl.Table
@@ -34,7 +34,13 @@ import "sdl_panel.leno" as pnl; use pnl.Panel
 import "sdl_theme.leno" as theme; use theme.Theme
 
 
-export struct GridLayout impl Widget {
+export struct GridLayout impl Widget, Tickable {
+    // ★ 2026-12-04：转发 tick（同 Splitter）—— 否则格子里的 Table/TreeView 滚轮不动
+    func tick(float dt): bool {
+        bool m = false
+        for _c to ch { if ch is Tickable => t { if t.tick(dt) { m = true } } }
+        return m
+    }
     float x = 0.0, y = 0.0, w = 400.0, h = 300.0
     pri int cols = 2               // 列数
     // ★ 2026-10-25：`min_col_width > 0` ⇒ 列数**按宽度自适应**（见 relayout）；
