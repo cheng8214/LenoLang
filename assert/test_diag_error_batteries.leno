@@ -1004,5 +1004,33 @@ main() {
         + "    print(_str(b) + \":\" + _str(c))\n}\n")
     ce.expect_ok(m15inok, "类型匹配的 in（数组元素 / 字典键）不得误报", "true:true")
 
-    print("test_diag_error_batteries passed（108 例）")
+    // ---- 载荷 enum 的数组跨模块（2026-12-03 压测，`.lenosymc` v56）----
+    //   两个独立的坑：
+    //   ① 热缓存路径：type_info 的 TYPE_ENUM 段**不写 struct_name** ⇒ 缓存命中后
+    //     `Array[Msg]` 的元素是"无名 enum"，与载荷 enum 降级出的 `struct Msg` 判不兼容
+    //     ⇒ **冷编译通过、热编译报**「期望 Array[int], 实际 Array[struct Msg]」✗
+    //   ② 载荷 enum 被当成纯 int 枚举 ⇒ `Array[int]` 传 `Array[Msg]` 错误放行
+    //     （运行期 `ms[i].done` 才炸）；同文件一直报，只是跨模块没报 ⇒ 两副面孔
+    files.write(dirs.join(m15dir, "m15_penum_mod.leno"),
+        "export enum Msg {\n    progress(int done, int total)\n    finished(string p)\n}\n\n"
+        + "export func takeMsgs(Array[Msg] ms): int { return ms.len() }\n")
+    var penum_ok = dirs.join(m15dir, "m15_penum_ok.leno")
+    files.write(penum_ok,
+        "import \"m15_penum_mod.leno\" as m\nuse m.Msg\n\n"
+        + "main() {\n"
+        + "    Array[Msg] ms = [Msg.progress(1, 2)]\n"
+        + "    print(\"R=\" + _str(m.takeMsgs(ms)))\n}\n")
+    ce.expect_ok(penum_ok, "载荷 enum 数组跨模块不得误报（冷缓存）", "R=1")
+    // 同一条**再跑一次**：这次命中 `.lenocache`（热路径）—— ① 就在这里暴露
+    ce.expect_ok(penum_ok, "载荷 enum 数组跨模块不得误报（热缓存路径）", "R=1")
+    var penum_bad = dirs.join(m15dir, "m15_penum_bad.leno")
+    files.write(penum_bad,
+        "import \"m15_penum_mod.leno\" as m\n\n"
+        + "main() {\n"
+        + "    Array[int] ms = [1]\n"
+        + "    print(_str(m.takeMsgs(ms)))\n}\n")
+    ce.expect_error(penum_bad, "载荷 enum 是 struct 不是 int：Array[int] 传 Array[Msg] 要报",
+        "第 1 个参数类型不匹配", 5)
+
+    print("test_diag_error_batteries passed（111 例）")
 }

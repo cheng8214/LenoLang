@@ -439,6 +439,24 @@ static TypeInfo* ast_resolved_copy_deep(ModuleSymbolTable* table, TypeInfo* ti, 
     return cp;
 }
 
+// 这个名字是不是**带载荷**的 enum（`enum Msg { progress(int a) }`）？
+//   ★ 2026-12-03（压测发现）：载荷 enum 在运行期是**同名 struct**（成员降级成字段），
+//   与"纯 int 枚举（成员 = int 常量）"的类型口径不同：
+//     · 纯 int enum  ⇒ TYPE_ENUM，`Array[Color]` 接受 `Array[int]`（1206 的"枚举 = int"）
+//     · 载荷 enum    ⇒ 必须当 TYPE_STRUCT 看，否则 `Array[Msg]` 会错误放行 `Array[int]`
+//       而实参侧是 `struct Msg` ⇒ 冷编译报错、热编译/跨模块不报（口径两副面孔）
+//   判据 = 符号表里该 enum 任一成员有载荷参数（member_param_count > 0）✓
+//   查不到符号（外部/未知）⇒ 0（按普通 enum，宁漏不误报）
+static int ast_enum_is_payload(ModuleSymbolTable* table, const char* name) {
+    if (!table || !name) return 0;
+    ModuleEnumSymbol* es = module_symbol_table_find_enum(table, name);
+    if (!es || !es->member_param_counts) return 0;
+    for (int i = 0; i < es->member_count; i++) {
+        if (es->member_param_counts[i] > 0) return 1;
+    }
+    return 0;
+}
+
 // 取"按本模块声明修正后"的 TypeKind（不改动入参 ✓）
 //   为什么要它：TypeInfo 是 AST 的（不能改，也不该改 —— 同一份 AST 可能被多次读）；
 //   而符号表要的是修正后的 kind ⇒ 只读地算一个出来 ✓（逻辑与 ast_fix_agg_kind 同源 ✓）
@@ -447,7 +465,11 @@ static TypeKind ast_kind_of(ModuleSymbolTable* table, TypeInfo* ti) {
     if (ti->kind == TYPE_STRUCT && ti->struct_name) {
         if (module_symbol_table_find_clib(table, ti->struct_name)) return TYPE_CLIB;
         if (module_symbol_table_find_face(table, ti->struct_name)) return TYPE_FACE;
-        if (module_symbol_table_find_enum(table, ti->struct_name)) return TYPE_ENUM;   // ★ 枚举名
+        if (module_symbol_table_find_enum(table, ti->struct_name)) {
+            // ★ 载荷 enum ⇒ 当 struct 看（见 ast_enum_is_payload 的说明）
+            if (ast_enum_is_payload(table, ti->struct_name)) return TYPE_STRUCT;
+            return TYPE_ENUM;   // ★ 纯 int 枚举名
+        }
         ModuleStructSymbol* s = module_symbol_table_find_struct(table, ti->struct_name);
         if (s && s->is_cstruct) return TYPE_CSTRUCT;
         return ast_alias_unwrap(table, ti->kind, ti->struct_name, 0);   // ★ 别名展开
@@ -801,7 +823,13 @@ static void ast_fix_agg_kind(ModuleSymbolTable* table, TypeInfo* t) {
     } else if (module_symbol_table_find_face(table, t->struct_name)) {
         t->kind = TYPE_FACE;
     } else if (module_symbol_table_find_enum(table, t->struct_name)) {
-        t->kind = TYPE_ENUM;   // ★ 枚举名（parser 只给 TYPE_STRUCT ⇒ 这里归一，与 ast_kind_of 同源）
+        // ★ 2026-12-03：**载荷 enum 保持 TYPE_STRUCT**（运行期就是同名 struct）。
+        //   改成 TYPE_ENUM 会让"枚举 = int"的兼容规则放行 `Array[int]` ⇒ 实参
+        //   `Array[struct Msg]` 与它判不同形状（冷编译报、跨模块不报，口径两副面孔）✗
+        //   —— 纯 int 枚举仍归一成 TYPE_ENUM（与 ast_kind_of 同源）✓
+        if (!ast_enum_is_payload(table, t->struct_name)) {
+            t->kind = TYPE_ENUM;
+        }
     } else if (module_symbol_table_find_struct(table, t->struct_name) &&
                module_symbol_table_find_struct(table, t->struct_name)->is_cstruct) {
         t->kind = TYPE_CSTRUCT;

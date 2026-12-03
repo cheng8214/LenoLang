@@ -6,7 +6,14 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000037  // v55 (2026-12-02): struct/extend 方法段追加
+#define LENOSYMC_VERSION 0x00000038  // v56 (2026-12-03): type_info 的 **TYPE_ENUM 段**补上
+                                     //   `struct_name + 泛型实参`（此前落进 default ⇒ 只写
+                                     //   kind/nullable/frozen，**名字丢失**）。后果：缓存命中后
+                                     //   `Array[Msg]` 形参的元素变成"无名 enum"，与载荷 enum
+                                     //   降级出来的 `struct Msg`（实参侧）判不兼容 ⇒ 冷编译通过、
+                                     //   热编译报「期望 Array[int], 实际 Array[struct Msg]」✗
+                                     //   旧缓存缺这一段 ⇒ 必须整体失效重扫。
+                                     // v55 (2026-12-02): struct/extend 方法段追加
                                      //   「方法自己的类型形参个数 + 逐个名字」（声明顺序）——
                                      //   跨模块 `u.idf[SongRow](...)` 的显式实参要按名代入
                                      //   形参里的 `U` 才判得了（此前只存 param_generic_names，
@@ -192,6 +199,13 @@ break;
         case TYPE_CSTRUCT:
         case TYPE_CLIB:
         case TYPE_CFUNC:
+        // ★ 2026-12-03（v55，压测发现）：**enum 名也要写**。此前 TYPE_ENUM 落进 default
+        //   ⇒ 只写 kind/nullable/frozen、**不写 struct_name** ⇒ 缓存命中后是"无名 enum"：
+        //   `Array[Msg]` 形参的热路径元素变成无名 ENUM，与载荷 enum 降级出来的
+        //   `struct Msg`（实参侧）判不兼容 ⇒ 冷编译通过、热编译报
+        //   「期望 Array[int], 实际 Array[struct Msg]」（实测：载荷 enum 数组跨模块）✗
+        //   泛型实参（载荷 enum `Res[int]`）沿用同一段读写 ✓
+        case TYPE_ENUM:
             sym_cache_write_string(f, ti->struct_name);
             // 泛型参数
             if (ti->generic_count > 0) {
@@ -264,7 +278,8 @@ break;
         case TYPE_FACE:
         case TYPE_CSTRUCT:
         case TYPE_CLIB:
-        case TYPE_CFUNC: {
+        case TYPE_CFUNC:
+        case TYPE_ENUM: {   // v55：与写端同序（enum 名 + 泛型实参）
             ti->struct_name = sym_cache_read_string(f);
             uint8_t has_ga;
             if (fread(&has_ga, 1, 1, f) != 1) break;
