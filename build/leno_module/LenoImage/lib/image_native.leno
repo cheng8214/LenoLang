@@ -35,6 +35,16 @@ clib image_native {
                  i32 r, i32 g, i32 b, i32 a)
     void im_to_gray(str8 src, i32 w, i32 h, Ptr dst)
     void im_invert(str8 src, i32 n4, Ptr dst)
+
+    // GIF 多帧（自己实现的解码器，见 LenoMoudleSrc/LenoImage/src/gif_decode.c）
+    Ptr gif_open(str8 data, i32 n, Ptr out_w, Ptr out_h, Ptr out_count)
+    Ptr gif_frame(Ptr g, i32 idx, Ptr out_delay)
+    void gif_free(Ptr p)
+    void gif_close(Ptr g)
+
+    // WebP：运行时加载 libwebp（stb 不支持）
+    i32 im_is_webp(str8 data, i32 n)
+    Ptr im_decode_webp(str8 data, i32 n, Ptr out_w, Ptr out_h)
 }
 
 image_native g_lib = null
@@ -110,6 +120,9 @@ export func decode(string data): Dict {
     Ptr wp = ffi.malloc(8)
     Ptr hp = ffi.malloc(8)
     Ptr px = _load().im_decode(data, data.byte_len(), wp, hp)
+    if px == null and _load().im_is_webp(data, data.byte_len()) == 1 {
+        px = _load().im_decode_webp(data, data.byte_len(), wp, hp)
+    }
     if px == null {
         ffi.free(wp); ffi.free(hp)
         return {ok: false, w: 0, h: 0, px: []}
@@ -259,4 +272,37 @@ export func invert(Array[int] px): Array[int] {
     Ptr out = _out_buf(n)
     _load().im_invert(strings.from_bytes(px), n / 4, out)
     return _take(out, n)
+}
+
+// ==================== GIF 多帧 ====================
+// 返回 {ok, w, h, frames:[{px, delay}]}；delay 单位毫秒
+export func decode_gif(string data): Dict {
+    _need()
+    Ptr wp = ffi.malloc(8)
+    Ptr hp = ffi.malloc(8)
+    Ptr cp = ffi.malloc(8)
+    Ptr g = _load().gif_open(data, data.byte_len(), wp, hp, cp)
+    if g == null {
+        ffi.free(wp); ffi.free(hp); ffi.free(cp)
+        return {ok: false, w: 0, h: 0, frames: []}
+    }
+    int w = _int(ffi.read_int(wp, 0))
+    int h = _int(ffi.read_int(hp, 0))
+    int count = _int(ffi.read_int(cp, 0))
+    ffi.free(wp); ffi.free(hp); ffi.free(cp)
+
+    Array[Dict] frames = []
+    Ptr dp = ffi.malloc(8)
+    for 0:count - 1 to i {
+        Ptr px = _load().gif_frame(g, i, dp)
+        if px != null {
+            int delay = _int(ffi.read_int(dp, 0))
+            var raw = _str(ffi.read_bytes(px, 0, w * h * 4))
+            _load().gif_free(px)
+            frames.add({px: strings.to_bytes(raw), delay: delay})
+        }
+    }
+    ffi.free(dp)
+    _load().gif_close(g)
+    return {ok: true, w: w, h: h, frames: frames}
 }

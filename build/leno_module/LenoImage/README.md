@@ -25,9 +25,10 @@ img.encodeAutoFile(d.val, "out.png")      // 按扩展名：.jpg/.jpeg ⇒ JPEG�
 
 | 方向 | 格式 |
 |---|---|
-| 解码 `decodeAuto` / `decodePNG*` | **PNG / JPEG / GIF / BMP / TGA / PSD / HDR**（stb_image） |
+| 解码 `decodeAuto` / `decodePNG*` | **PNG / JPEG / GIF / BMP / TGA / PSD / HDR**（stb_image）+ **WebP**（运行时加载 libwebp） |
 | 编码 `encodePNG` / `encodeJPEG` | PNG、JPEG（质量 1–100） |
-| ❌ 不支持 | **WebP**（stb_image 没有 WebP 解码；要支持需接 libwebp） |
+| 动画 | `decodeGif` / `decodeGifFile` ⇒ `[{image, delay}]`（自写 GIF 解码：多帧/延迟/处置方式） |
+| ✅ WebP | 静态解码（`libwebp-7.dll` 随包分发；缺库 ⇒ 报"不支持 WebP"） |
 
 ## API
 
@@ -37,6 +38,7 @@ img.encodeAutoFile(d.val, "out.png")      // 按扩展名：.jpg/.jpeg ⇒ JPEG�
 - 几何：`crop` / `flipH` / `flipV` / `rotate90/180/270`
 - 绘制：`blit` / `blitAlpha` / `drawRect`（只画边框）/ `fillCircle` / `line` / `toGray` / `invert`
 - 编解码：`decodeAuto` / `decodeAutoFile` / `encodePNG` / `encodePNGFile` / `encodeJPEG` / `encodeAutoFile`
+- 动画：`decodeGif` / `decodeGifFile`（多帧 + 每帧延迟 ms）
 - 诊断：`isNativeAvailable()`
 
 ## 性能（1024×768，Windows x64）
