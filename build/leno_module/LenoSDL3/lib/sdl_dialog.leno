@@ -8,6 +8,7 @@ import "sdl_label.leno" as lbl; use lbl.Label
 import "sdl_button.leno" as btn; use btn.Button
 import "sdl_theme.leno" as theme; use theme.(Theme, Color)
 import "sdl_titlebar.leno" as tbar; use tbar.(TitleBar, createTitleBar)   // 公共 msgBox 要挂自绘标题栏 ✓
+import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog          // ★ 2026-12-02：窗口内浮层版确认框
 
 // 模态对话框：默认不在任务栏显示（SDL_WINDOW_UTILITY），
 // 创建时隐藏（HIDDEN），首帧渲染完后自动 show，消除闪现。
@@ -327,4 +328,43 @@ export func msgBox(string title, Array[string] lines, string okText, string canc
         // 外框底色/描边（公共件 ✓，理由见 dialogFramePaint 的注释：不能用与页面同色的 bg ✗）
         (Renderer r) => dialogFramePaint(r, w, DIALOG_TB_H + contentH)
     )
+}
+
+// ==================== 浮层版确认框（★ 2026-12-02）====================
+// 与上面的 `msgBox` 同一套参数/回调语义，区别只有一个：**画在父窗口里**（OverlayDialog），不开第二个 OS 窗口。
+//   为什么要有：
+//     · 独立窗口会多一条任务栏/Alt-Tab 项；Android 上根本拿不到第二个顶层窗口（框架只能降级 ✗）
+//     · 单窗口应用的观感更整；点遮罩 / ESC = 取消，与 OS 模态一致 ✓
+//   ⚠ 参数/回调用法**逐字同 msgBox**（回调式，不要写成 `if msgBoxIn(...)` ✗）
+//   ⚠ 每次调用新建一个浮层（框架的模态是**按窗口的栈** ⇒ 浮层里再弹确认框天然支持 ✓）；
+//     调用频率本来就低（删除/清空这类），不必做池化
+export func msgBoxIn(Window parent, string title, Array[string] lines, string okText, string cancelText,
+                     bool danger, func():void onOk) {
+    if okText == "" { okText = "确定" }
+    bool ask = cancelText != ""
+    int w = 460
+    int contentH = 110 + lines.len() * 26
+    OverlayDialog ov = ovd.createOverlayDialog({w: w, h: contentH + 40, title: title, title_size: 14, scrim: 60})
+    VBox root = lay.createVBox({x: 0, y: 0, w: w - 36, h: contentH, pad_x: 2, pad_y: 4, spacing: 6})
+    for lines.len() to i {
+        float fs = 13.0
+        if i == 0 { fs = 15.0 }                      // 第 1 行 = 结论行（略大 ✓ 与 msgBox 同口径）
+        root.add(dialogLabel(lines[i], fs, 0, 1), {grow: 0, shrink: 0, align: 1})
+    }
+    root.add(dialogSpacer(), {grow: 1, shrink: 1, align: 0})
+    Button okBtn = btn.createButton({w: 150, h: 34, text: okText, type: (if danger then "danger" else "primary")})
+    okBtn.on_click(func() {
+        ov.hide()
+        if onOk != null { onOk() }
+    })
+    Array[Button] btns = [okBtn]
+    if ask {
+        Button cancelBtn = btn.createButton({w: 130, h: 34, text: cancelText, type: "dark"})
+        cancelBtn.on_click(func() { ov.close() })
+        btns.add(cancelBtn)
+    }
+    root.add(dialogButtonRow(btns, 16), {grow: 0, shrink: 0, align: 3})
+    ov.set_body(root)
+    parent.addOverlayDialog(ov)
+    ov.show()
 }

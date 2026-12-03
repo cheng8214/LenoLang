@@ -460,6 +460,8 @@ export func dialogFramePaint(Renderer r, int w, int h) { dlg.dialogFramePaint(r,
 //   ★ 回调式：onOk 在用户点主按钮之后触发（**不要**写成 `if msgBox(...) {}` —— 主循环已跑时
 //     runModal 立即返回 ⇒ 那样恒判 false、点确认毫无反应 ✗，这是实测踩过的坑 ✓）
 export func msgBox(string title, Array[string] lines, string okText, string cancelText, bool danger, func():void onOk) { dlg.msgBox(title, lines, okText, cancelText, danger, onOk) }
+// ★ 2026-12-02：浮层版确认框 —— 画在 `parent` 窗口里（不开第二个 OS 窗口；参数/回调同 msgBox）
+export func msgBoxIn(Window parent, string title, Array[string] lines, string okText, string cancelText, bool danger, func():void onOk) { dlg.msgBoxIn(parent, title, lines, okText, cancelText, danger, onOk) }
 
 // ==================== 颜色选择对话框（★ 2026-11-16）====================
 // 为什么要补：整库此前**没有**任何颜色选择控件，而系统色板（Win32 ChooseColor /
