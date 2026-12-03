@@ -20,6 +20,7 @@
 import "sdl_core.leno" as core
 use core.sdl3
 import "sdl_image.leno" as img
+import "Image" as limg
 import "sdl_renderer.leno" as rnd
 use rnd.Renderer
 
@@ -153,32 +154,33 @@ export func load(Ptr[u8] renderer, string path, bool loop): Anim {
     a.loop = loop
     if renderer == null { return a }
 
-    a.raw = img.loadAnimation(path)
-    if a.raw == null {
-        // 失败原因交给 SDL_image（文件不存在 / 格式不支持 / 库版本旧没有该导出）
-        print("[anim] 加载失败 " + path + "：" + core.lib().SDL_GetError() + "\n")
-        return a
-    }
-
-    int n = img.animCount(a.raw)
-    if n <= 0 {
-        print("[anim] 帧数为 0（" + path + "）：animation 指针 " + _str(a.raw) + "\n")
-        img.freeAnimation(a.raw)
-        a.raw = null
-        return a
-    }
-    a.w = img.animWidth(a.raw)
-    a.h = img.animHeight(a.raw)
-
-    for n to i {
-        Ptr[u8] surf = img.animFrame(a.raw, i)
-        if surf == null { continue }
-        Ptr[u8] tex = core.lib().SDL_CreateTextureFromSurface(renderer, surf)
-        if tex != null {
-            a.frames.add(tex)
-            a.delays.add(img.animDelay(a.raw, i))
+    // 1) GIF 多帧：走 LenoImage 的 decodeGif（不再依赖 SDL3_image 的 IMG_LoadAnimation）
+    var gr = limg.decodeGifFile(path)
+    if gr.isOk() {
+        var list = gr.val
+        for list to it {
+            var e = it as Dict
+            var im = e.get("image") as limg.Image
+            Ptr[u8] tex = img.textureFromPixels(renderer, im.w, im.h, im.px)
+            if tex != null {
+                a.frames.add(tex)
+                a.delays.add(_int(e.get("delay", 100)))
+                a.w = im.w
+                a.h = im.h
+            }
         }
+        a.ok = a.frames.len() > 0
+        if a.ok { return a }
     }
-    a.ok = a.frames.len() > 0
+
+    // 2) 非 GIF（PNG/JPG/WebP 静态图，或抽帧后的单张）：当作 1 帧
+    Ptr[u8] tex = img.loadTextureAuto(renderer, path)
+    if tex != null {
+        a.frames.add(tex)
+        a.delays.add(100)
+        a.ok = true
+    } else {
+        print("[anim] 加载失败 " + path + "：" + core.lib().SDL_GetError() + "\n")
+    }
     return a
 }

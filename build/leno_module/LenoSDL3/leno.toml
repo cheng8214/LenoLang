@@ -3,6 +3,9 @@ name = "LenoSDL3"
 version = "0.1.1"
 description = "Leno SDL3 绑定模块 - 窗口、渲染器、事件、绘图"
 
+[requires]
+LenoImage = ">=0.4.1"
+
 [modules]
 root = "lib"
 

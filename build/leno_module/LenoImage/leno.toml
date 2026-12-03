@@ -1,6 +1,6 @@
 [package]
 name = "LenoImage"
-version = "0.4.0"
+version = "0.4.1"
 description = "Leno 图像处理：像素读写 + 缩放/裁剪/翻转/旋转 + PNG/JPEG 编解码（原生 stb_image，支持 GIF/BMP/TGA 解码）"
 authors = ""
 license = "Apache-2.0"

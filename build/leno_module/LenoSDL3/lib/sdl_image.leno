@@ -4,6 +4,8 @@
 import ffi
 import dirs
 import files
+import strings
+import "Image" as limg
 import "sdl_core.leno" as core
 use core.(sdl3, ScaleMode, BlendMode)
 
@@ -239,4 +241,33 @@ export func animFrame(Ptr[u8] anim, int i): Ptr[u8] {
     Ptr frames = ffi.read_ptr(anim, IMG_ANIM_OFF_FRAMES)
     if frames == null { return null }
     return ffi.read_ptr(frames, i * 8)      // 指针数组步长 = sizeof(void*) = 8（64 位）
+}
+
+
+// ==================== 像素直传（不再依赖 IMG_Load*）====================
+// LenoImage 的 px 是 BGRA8888 紧凑缓冲，正好等于 SDL_PIXELFORMAT_ARGB8888 的内存布局。
+export func textureFromPixels(Ptr[u8] renderer, int w, int h, Array[int] px): Ptr[u8] {
+    sdl3 _lib = core.lib()
+    int n = w * h * 4
+    if px.len() != n { throw "textureFromPixels: 像素长度 " + _str(px.len()) + " 期望 " + _str(n) }
+    Ptr[u8] buf = ffi.malloc(n)
+    ffi.write_bytes(buf, 0, strings.from_bytes(px))
+    Ptr[u8] surf = _lib.SDL_CreateSurfaceFrom(w, h, core.PIXELFORMAT_ARGB8888, buf, w * 4)
+    if surf == null { ffi.free(buf); return null }
+    Ptr[u8] tex = _lib.SDL_CreateTextureFromSurface(renderer, surf)
+    _lib.SDL_DestroySurface(surf)
+    ffi.free(buf)
+    if tex != null {
+        _lib.SDL_SetTextureScaleMode(tex, ScaleMode.LINEAR)
+        _lib.SDL_SetTextureBlendMode(tex, BlendMode.BLEND)
+    }
+    return tex
+}
+
+// 用 LenoImage 解码（PNG/JPG/GIF/BMP/TGA/WebP）→ 纹理；失败回退 IMG_LoadTexture（删 DLL 前保留）
+export func loadTextureAuto(Ptr[u8] renderer, string path): Ptr[u8] {
+    var r = limg.decodeAutoFile(path)
+    if r.isErr() { return loadTexture(renderer, path) }
+    var im = r.val
+    return textureFromPixels(renderer, im.w, im.h, im.px)
 }
