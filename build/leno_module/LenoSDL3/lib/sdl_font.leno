@@ -38,6 +38,10 @@ export clib sdl3_ttf {
     void TTF_SetFontSize(Ptr[u8] font, f32 ptsize)
     void TTF_SetFontWrapAlignment(Ptr[u8] font, i32 align)
     bool TTF_GetGlyphMetrics(Ptr[u8] font, u32 glyph, Ptr[i32] minx, Ptr[i32] maxx, Ptr[i32] miny, Ptr[i32] maxy, Ptr[i32] advance)
+    // ★ 2026-12-02：缺字回退（主字体没有的字形改用 fallback 字体）
+    //   实测：msyh.ttc 没有谚文（사）与 emoji（🎵）⇒ 界面上是 □□□
+    bool TTF_AddFallbackFont(Ptr[u8] font, Ptr[u8] fallback)
+    void TTF_RemoveFallbackFont(Ptr[u8] font, Ptr[u8] fallback)
 }
 
 // ==================== DLL 加载 ====================
@@ -104,6 +108,12 @@ export struct Font {
     Ptr[u8] handle; bool ok = false; int height = 0; int ascent = 0; int descent = 0; float _pt = 0.0
     int refCount = 0           // 引用计数：acquireFont/acquireFontAuto 获取时 +1，releaseFont 归零才真正 close 并从池摘除
     string _fontPath = ""       // 缓存池查询用
+    // ★ 2026-12-02：缺字回退字体句柄（与主字体同字号；close 时一起释放）
+    //   为什么需要：雅黑有中文/假名，但**没有谚文、emoji** ⇒ 搜索结果的韩文歌名、歌词里的
+    //   🎵 会显示成 □□□（用户实测反馈 ✓）。SDL_ttf 的 fallback 链在高 3.x 里可用
+    //   （TTF_AddFallbackFont ✓），字形与 TTF_GetStringSize 的测宽都会自动带上 ✓
+    pri Array[Ptr[u8]] fbFonts = []
+    pri bool fbTried = false
     pri float aaScale = 0.0   // SSAA 倍数：>0 时 measureString 按「2x 测量再除 scale」计算，
                            // 与 Renderer.drawText 的 SSAA 绘制宽度（tex.width/scale）完全一致
 
@@ -162,8 +172,35 @@ export struct Font {
             ascent  = ttfLib().TTF_GetFontAscent(handle)
             descent = ttfLib().TTF_GetFontDescent(handle)
             _pt     = ptsize
+            _attach_fallbacks(path)
         }
         return ok
+    }
+
+    // 挂平台默认回退字体（主字体缺字时用）—— ★ 2026-12-02
+    //   候选按"最常见缺字"排：韩文 → emoji → 符号；文件不存在就跳过（不报错）
+    //   ⚠ 回退字体**由本 Font 持有**（fbFonts），close() 时一起关 ⇐ 不能交给调用方释放 ✗
+    pri func _attach_fallbacks(string primary) {
+        if fbTried { return }
+        fbTried = true
+        Array[string] cands = []
+        if _os() == "windows" {
+            string dir = win_font_dir()
+            cands = [dir + "/malgun.ttf", dir + "/seguiemj.ttf", dir + "/seguisym.ttf"]
+        } eif _os() == "android" {
+            cands = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoColorEmoji.ttf"]
+        } else {
+            cands = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                     "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+                     "/usr/share/fonts/noto/NotoColorEmoji.ttf"]
+        }
+        for cands to p {
+            if p == primary { continue }
+            if not files.exists(p) { continue }
+            Ptr[u8] h = ttfLib().TTF_OpenFont(p, _pt)
+            if h == null { continue }
+            if ttfLib().TTF_AddFallbackFont(handle, h) { fbFonts.add(h) } else { ttfLib().TTF_CloseFont(h) }
+        }
     }
 
     func close() {
@@ -179,6 +216,11 @@ export struct Font {
             texLastText = ""; texLastPt = -1.0
             chWCache = null; chWAscii = []
             ttfLib().TTF_CloseFont(handle); handle = null; ok = false
+            // 回退字体由本 Font 持有 ⇒ 主字体关掉后一起关（见 _attach_fallbacks）
+            for fbFonts.len() to i {
+                if fbFonts[i] != null { ttfLib().TTF_CloseFont(fbFonts[i]) }
+            }
+            fbFonts = []
         }
     }
 
