@@ -1098,6 +1098,17 @@
                                                  type_kind_to_string(expected_kind),
                                                  type_kind_to_string(impl_ret2));
                                     }
+                                    // ★ 2026-12-04（压测）：跨模块 face 同样要判**可空性**（见同文件那条）。
+                                    if (!impl_ret2_unknown && expected_kind != TYPE_ANY && type_match2 &&
+                                        !fdef->methods[j].return_type->nullable &&
+                                        ast->u.struct_def.methods[k]->u.func.return_type->nullable) {
+                                        error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                                 "struct '%s' 的方法 '%s' 返回类型与 face '%s' 的可空性不匹配: "
+                                                 "face 要求非空 '%s'，实现却返回可空 '%s?'（通过 face 调用可能拿到 null）",
+                                                 ast->u.struct_def.name, mname, face_name,
+                                                 type_kind_to_string(expected_kind),
+                                                 type_kind_to_string(impl_ret2));
+                                    }
                                 }
                                 if (fdef->methods[j].param_count >= 0 && ast->u.struct_def.methods[k]->u.func.pcnt >= 0) {
                                     int expected_params = fdef->methods[j].param_count;

@@ -1317,5 +1317,22 @@ main() {
         + "main() { var s = new m.Q(); s.setd(); print(_str(s.x)) }\n")
     ce.expect_ok(m15qualok, "限定名 new m.Q() 省略带默认值实参不得误报", "5")
 
-    print("test_diag_error_batteries passed（142 例）")
+    // ---- face 返回类型**可空性**不符（2026-12-04 压测）----
+    //   face 声明非空 `int`、实现却返回 `int?` 时此前零诊断（只比 TypeKind，不比 nullable）。
+    //   调用方通过 face 类型当非空用，实现真返回 null 就静默流进去。只拦这一个方向。
+    var m15faceNulBad = dirs.join(m15dir, "m15_face_nullable_bad.leno")
+    files.write(m15faceNulBad,
+        "face Runner { func run(int x): int }\n"
+        + "struct R impl Runner { func run(int x): int? { return x } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(1))) }\n")
+    ce.expect_error(m15faceNulBad, "face 要求非空返回而实现返回可空要报错",
+        "返回类型与 face 'Runner' 的可空性不匹配", 2)
+    var m15faceNulOk = dirs.join(m15dir, "m15_face_nullable_ok.leno")
+    files.write(m15faceNulOk,
+        "face Runner { func run(int x): int? }\n"
+        + "struct R impl Runner { func run(int x): int { return x + 1 } }\n"
+        + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
+    ce.expect_ok(m15faceNulOk, "face 可空返回、实现非空不得误报", "6")
+
+    print("test_diag_error_batteries passed（144 例）")
 }
