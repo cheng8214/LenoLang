@@ -309,7 +309,10 @@ void semantic_register_struct_from_module(Semantic* s, const ModuleStructSymbol*
             //   供 sem_method_own_type_params 排除（影子判定/类型实参个数校验都靠它）。
             placeholder->u.func.type_params_from_struct = 1;
         }
-        placeholder->u.func.default_count = 0;
+        // ★ 2026-12-03（压测）：struct 方法的默认值个数也要带过来 —— 此前硬编码 0，
+        //   导致跨模块"参数不足"检查无法启用（`s.set()` 缺必填参数会静默把 null 传进去）。
+        //   v36 起符号表本来就记了 default_count（module_ast_exports 从方法 AST 填）。
+        placeholder->u.func.default_count = ssym->methods[mi].default_count;
         // ★ C2：把扫描器记下的 async 标记带到占位 AST 上 —— gen_method_call 就是靠
         //   `mdef->u.func.is_async` 决定发 OP_ASYNC_CALL 的（跨模块 struct 的 async 方法
         //   否则会退化成同步 CALL；虽然有运行期兜底，静态发出更明确）。
@@ -1258,8 +1261,10 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
 //   而同文件同写法**会**报「set 第 1 个参数类型不匹配: 期望 int, 实际 string」。
 // 数据来源 = semantic_register_struct_from_module 注册的**方法占位符**（key = "Struct::method"）：
 //   pcnt = 1 + 参数数、param_types[0] = self、param_types[1+i] = 第 i 个参数 ⇒ 跨模块也拿得到。
-// 只查"参数过多"与"逐参类型"，**不查参数不足**：占位符的 default_count 固定为 0
-//   （扫描器不记方法默认值）⇒ 查少了会对"带默认值的方法"误报。
+// 查"参数过多 / **不足**"与"逐参类型"。不足的判据用占位符的 default_count
+//   （v36 起扫描器会记方法默认值，见 semantic_type_utils.c 的 placeholders 构造）：
+//   required = 参数总数 - 默认值个数。此前因 default_count 曾在占位符上固定为 0
+//   而整块跳过，导致 `s.set()`（跨模块、缺必填参数）编译全绿、运行期形参是 null。
 // 泛型参数（TYPE_GENERIC_PARAM，未约束）与 any 一律跳过 ⇒ 不误报。
 // 返回：1 = 找到占位符并已按它检查；0 = 没有占位符（无从检查）。
 // ★ 2026-12-02（M15 同款收尾）：把方法形参类型里与**接收者泛型实参**对应的类型形参代入。
@@ -1413,6 +1418,19 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                  "方法 '%s' 参数过多: 最多 %d 个, 实际 %d",
                  method_name, param_count, arity);
         return 1;
+    }
+    // ★ 2026-12-03（压测）：跨模块方法**少传必填实参**此前零诊断（占位符不查不足）：
+    //   `s.set()`（`set(int v)`）编译全绿，运行期形参 v 是 null（`x = v` 静默写 null）。
+    //   required = 参数总数 - 默认值个数（v36 起占位符已带 default_count）。
+    {
+        int required = param_count - ph->u.func.default_count;
+        if (required < 0) required = 0;
+        if (arity < required) {
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                     "方法 '%s' 参数不足: 至少需要 %d 个, 实际 %d",
+                     method_name, required, arity);
+            return 1;
+        }
     }
 
     for (int i = 0; i < arity; i++) {

@@ -727,7 +727,7 @@ main() {
     ct.LRU[int] flru = new ct.LRU[int](cap = 8)
     flru.put("a", 1)
     flru.put("b", 2)
-    flru.get("a")
+    flru.get("a", 0)
     var flruKeys = flru.keys()
     int flruBad = 0
     int flruI = 0

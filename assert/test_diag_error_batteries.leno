@@ -1261,5 +1261,24 @@ main() {
         + "    out = out + \":\" + f(\"hi\")\n    print(out)\n}\n")
     ce.expect_ok(m15is_ok, "face / 可空收窄 / any 的 is 不得误报", "dnull:hi")
 
-    print("test_diag_error_batteries passed（136 例）")
+    // ---- 跨模块方法**少传必填实参**（2026-12-03 压测）----
+    //   占位符此前不查参数不足（default_count 硬编码 0）⇒ `s.set()`（`set(int v)`）编译全绿，
+    //   运行期形参 v 是 null。现在 required = 参数数 - default_count，带默认值的方法照常可省。
+    files.write(dirs.join(m15dir, "m15_meth_arity_mod.leno"),
+        "export struct S {\n    int x = 0\n"
+        + "    func set(int v) { x = v }\n"
+        + "    func setd(int v = 5) { x = v }\n}\n")
+    var m15methbad = dirs.join(m15dir, "m15_meth_arity_bad.leno")
+    files.write(m15methbad,
+        "import \"m15_meth_arity_mod.leno\" as m\nuse m.S\n"
+        + "main() { S s = new S(); s.set(); print(_str(s.x)) }\n")
+    ce.expect_error(m15methbad, "跨模块方法少传必填实参要报错",
+        "方法 'set' 参数不足: 至少需要 1 个, 实际 0", 3)
+    var m15methok = dirs.join(m15dir, "m15_meth_arity_ok.leno")
+    files.write(m15methok,
+        "import \"m15_meth_arity_mod.leno\" as m\nuse m.S\n"
+        + "main() { S s = new S(); s.setd(); print(_str(s.x)) }\n")
+    ce.expect_ok(m15methok, "跨模块方法省略带默认值的实参不得误报", "5")
+
+    print("test_diag_error_batteries passed（138 例）")
 }
