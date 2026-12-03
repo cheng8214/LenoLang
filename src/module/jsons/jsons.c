@@ -1366,8 +1366,15 @@ static void json_encode_dict(StringBuilder* sb, ObjDict* dict, int indent, bool 
     }
     
     int count = 0;
-    int total = dict->count;
-    
+    // ★ 2026-12-04（压测）：键可能落在 ObjDict 的**数组部分**（小非负整数键 0..N），
+    //   那部分**不计入** `dict->count`（后者只数哈希部分）。此前 total 取 dict->count ⇒
+    //   整数键字典 `count < total` 恒假 ⇒ 连逗号都不写，产出 `{"0":"z""1":"y"}` 这种
+    //   **非法 JSON**（自己 decode 回来是 null，静默丢数据）。改为按 order 里实际非空键计数。
+    int total = 0;
+    for (int oi = 0; oi < dict->order_count; oi++) {
+        if (!val_is_null(dict->order[oi])) total++;
+    }
+
     for (int i = 0; i < dict->order_count; i++) {
         Value order_key = dict->order[i];
         if (val_is_null(order_key)) continue;
