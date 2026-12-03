@@ -302,6 +302,11 @@ typedef enum {
                                 //   `1 == "1"` 编译通过，运行期按类型标记比较 ⇒ **恒 false**
                                 //   （`1 != "1"` 恒 true），不报错。两侧类型都确知且不兼容
                                 //   （数值互比除外）时提示 —— 这类比较几乎必然是写错了类型。
+    WARN_PAYLOAD_ENUM_TAG_CASE, // **载荷 enum 的 switch case 写成纯数字**（2026-12-03 加）：
+                                //   降级后 case 会跟隐藏的 `tag` 比较 —— `case 0` 命中第 0 个
+                                //   成员（`Msg.progress`），**成员声明顺序一变就静默走错分支**。
+                                //   正确写法是成员模式 `case Msg.progress(d, t)`。用警告提示
+                                //   （有人可能有意按 tag 做底层匹配）。
     WARN_CALLBACK_EXTRA_PARAM,  // **Array 回调声明了多余形参**（2026-12-03 加）：
                                 //   map/filter 只传 (元素, 索引)、sort 传 (a, b)、reduce 传
                                 //   (累加器, 元素, 索引)；多出来的形参运行期恒为 null ——

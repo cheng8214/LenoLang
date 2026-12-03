@@ -1220,5 +1220,25 @@ main() {
         + "    print(_str(b[0]) + \":\" + _str(b[1]))\n}\n")
     ce.expect_ok(m15mapnull_ok, "map 回调有返回值时不得误报", "2:4")
 
-    print("test_diag_error_batteries passed（132 例）")
+    // ---- 载荷 enum 的 switch case 写成纯数字 ⇒ 按隐藏 tag 匹配（2026-12-03 压测）----
+    //   `case 0` 会命中第 0 个成员；成员声明顺序一变就静默走错分支，源码里看不出 0 是谁。
+    var m15ptag = dirs.join(m15dir, "m15_payload_tag_case.leno")
+    files.write(m15ptag,
+        "enum Msg { progress(int d, int t); finished(string p) }\nmain() {\n"
+        + "    var m = Msg.progress(7, 8)\n"
+        + "    switch m { case 0 { print(\"tag0\") } case 1 { print(\"tag1\") }"
+        + " default { print(\"d\") } }\n}\n")
+    ce.expect_warning(m15ptag, "载荷 enum 的纯数字 case 要警告（按隐藏 tag 匹配）",
+        "载荷 enum 'Msg' 的 case 写成了纯数字", 4)
+    var m15ptag_ok = dirs.join(m15dir, "m15_payload_pattern_ok.leno")
+    files.write(m15ptag_ok,
+        "enum Msg { progress(int d, int t); finished(string p) }\nmain() {\n"
+        + "    var m = Msg.finished(\"x\")\n"
+        + "    switch m {\n"
+        + "        case Msg.progress(d, t) { print(\"p\") }\n"
+        + "        case Msg.finished(p) { print(\"f:\" + p) }\n"
+        + "        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_ok(m15ptag_ok, "载荷 enum 的成员模式不得误报", "f:x")
+
+    print("test_diag_error_batteries passed（134 例）")
 }

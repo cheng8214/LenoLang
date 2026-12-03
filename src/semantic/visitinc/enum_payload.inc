@@ -691,7 +691,31 @@ static int sem_enum_payload_desugar_switch(Semantic* s, Ast* sw) {
                 break;
             }
         }
-        if (!pat) continue;
+        if (!pat) {
+            // ★ 2026-12-03（压测）：载荷 enum 的 case 写纯数字 ⇒ 跟**隐藏 tag** 比。
+            //   `case 0` 会命中第 0 个成员（如 `Msg.progress`）—— 成员声明顺序一变
+            //   就静默走错分支，而源码里完全看不出"0 是哪个成员"。
+            for (int j = 0; j < vl->count; j++) {
+                Ast* cv = vl->items[j];
+                int is_int_lit = 0;
+                if (cv && cv->kind == AST_NUM && !cv->u.num.is_float && !cv->u.num.is_bigint) {
+                    is_int_lit = 1;
+                } else if (cv && cv->kind == AST_UNARY && cv->u.unary.op == TOK_MINUS &&
+                           cv->u.unary.operand && cv->u.unary.operand->kind == AST_NUM &&
+                           !cv->u.unary.operand->u.num.is_float &&
+                           !cv->u.unary.operand->u.num.is_bigint) {
+                    is_int_lit = 1;
+                }
+                if (is_int_lit) {
+                    warning_add_at_fmt(WARN_PAYLOAD_ENUM_TAG_CASE, cv->line, cv->column,
+                        "载荷 enum '%s' 的 case 写成了纯数字 —— 运行期按**隐藏 tag** 匹配"
+                        "（成员声明顺序一变就静默走错分支）；请写成员模式，如 `case %s.%s(…)`",
+                        v.name ? v.name : "?", v.name ? v.name : "?",
+                        (v.member_names && v.member_names[0]) ? v.member_names[0] : "成员");
+                }
+            }
+            continue;
+        }
 
         if (vl->count > 1) {
             error_add_at_fmt(ERR_SEMANTIC, pat->line, pat->column,
