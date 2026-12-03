@@ -115,6 +115,11 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
                                           TypeInfo* elem_type, AstList* call_args,
                                           int cb_index, int line, int column);
 
+// 无比较器的 `sort()`：元素是对象类（struct/face/Array/Dict/函数/指针/bool…）时，
+//   运行期 value_compare_for_sort 对所有同类元素都判「相等」⇒ 数组原样不动。
+//   静态报错（2026-12-03 压测）；只有数字/字符串/enum（运行期 int）有内置顺序。
+void semantic_check_bare_sort(Semantic* s, TypeInfo* elem_type, int line, int column);
+
 // 「函数类型的**值**被调用」的实参校验（唯一实现，2026-12-02 压测）。
 //   label 由调用方拼好（如 `函数值 'g'` / `函数类型字段 'cb'`）。
 void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const char* label,

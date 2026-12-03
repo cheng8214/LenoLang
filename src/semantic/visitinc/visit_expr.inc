@@ -1480,6 +1480,13 @@
                                                                      ast->line, ast->column);
                                     // 处理数组方法
                                     if (receiver_type && receiver_type->kind == TYPE_ARRAY) {
+                                        // ★ 2026-12-03（压测）：无比较器的 sort() 对对象元素静默无操作
+                                        //   （运行期同类元素全判相等 ⇒ 数组原样不动）
+                                        if (strcmp(method_name, "sort") == 0 && actual_arity == 0 &&
+                                            receiver_type->element_type) {
+                                            semantic_check_bare_sort(s, receiver_type->element_type,
+                                                                     ast->line, ast->column);
+                                        }
                                         // 对于数组方法，从 receiver_type 获取元素类型（如果有的话）
                                         TypeKind array_elem_kind = TYPE_ANY;
                                         if (receiver_type->element_type) {

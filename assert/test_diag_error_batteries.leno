@@ -804,6 +804,26 @@ main() {
     ce.expect_error(m15cbfilter, "filter 回调必须返回 bool（返回 int 会被静默当 false）",
         "方法 'filter' 的回调必须返回 bool，实际返回 int", 3)
 
+    // ---- 无比较器的 sort() 对对象元素静默无操作（2026-12-03 压测）----
+    //   value_compare_for_sort 对同类对象全判相等 ⇒ struct/Array/bool 等数组 sort() 后
+    //   原样不动，编译却零诊断。数字/字符串/enum（运行期 int）才走内置顺序。
+    var m15sortbare = dirs.join(m15dir, "m15_sort_bare_bad.leno")
+    files.write(m15sortbare,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[P] a = [new P(x=2), new P(x=1)]\n"
+        + "    a.sort()\n    print(_str(a[0].x))\n}\n")
+    ce.expect_error(m15sortbare, "无比较器的 sort() 不能给 struct 元素排序",
+        "sort() 不带比较器无法给 struct P 元素排序", 4)
+    var m15sortok = dirs.join(m15dir, "m15_sort_bare_ok.leno")
+    files.write(m15sortok,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[int] a = [2, 1]\n    a.sort()\n"
+        + "    Array[string] b = [\"b\", \"a\"]\n    b.sort()\n"
+        + "    Array[P] c = [new P(x=2), new P(x=1)]\n"
+        + "    c.sort(func(P x, P y) { return x.x - y.x })\n"
+        + "    print(\"S=\" + _str(a[0]) + \":\" + b[0] + \":\" + _str(c[0].x))\n}\n")
+    ce.expect_ok(m15sortok, "数字/字符串 sort() 与 struct 带比较器不得误报", "S=1:a:1")
+
     // ---- 函数类型**字段**的调用：实参也要按签名校验（2026-12-02 压测）----
     //   此前只推返回类型、实参一个都不比 ⇒ `s.cb("hello")` 编过，运行期把 string
     //   塞进 `func(int):int` 的回调（静默错值）；`s.cb(1, 2)` 多传也照收。
@@ -1066,5 +1086,5 @@ main() {
         + "main() {\n    print(m.show(new Dog()))\n}\n")
     ce.expect_ok(gcon_ok, "跨模块泛型函数约束：实现该 face 的实参不得误报", "doggo")
 
-    print("test_diag_error_batteries passed（114 例）")
+    print("test_diag_error_batteries passed（116 例）")
 }

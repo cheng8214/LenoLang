@@ -955,6 +955,46 @@ int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b) {
 }
 
 // ============================================================================
+// 无比较器的 `sort()`：元素是"对象类"时必须是**编译错误**（2026-12-03 压测）
+// ----------------------------------------------------------------------------
+// arrays.c 的 value_compare_for_sort 只对「数字 / 字符串 / 跨类型（按类型 tag）」给出顺序；
+// 同类对象（struct / face / Array / Dict / 函数 / 指针 / bool）落到最后的 `return 0`
+// ⇒ **所有比较都判相等，数组原样不动**。实测：
+//   `Array[P] a=[3,1,2]; a.sort()` → 仍是 3,1,2（不报错、也不排序）；
+//   `Array[Array[int]]` / `Array[bool]` 同样。
+// 这类"静默无操作"没有任何合理用途（要排序就得给比较器）⇒ 静态拦下，
+// 与"比较器返回 bool 会被静默当相等"（已改成运行时错误）同一口径。
+// 判据用白名单太宽（枚举运行期是 int、C 数值也是数字），这里只列**确定无法排序**的
+// 对象类 kind；any / 泛型 / unknown 一律放行（宁漏不误报）。
+void semantic_check_bare_sort(Semantic* s, TypeInfo* elem_type, int line, int column) {
+    (void)s;
+    if (!elem_type) return;
+    switch (elem_type->kind) {
+        case TYPE_STRUCT:
+        case TYPE_FACE:
+        case TYPE_ARRAY:
+        case TYPE_DICT:
+        case TYPE_FUNCTION:
+        case TYPE_PTR:
+        case TYPE_PTR_GENERIC:
+        case TYPE_BOOL:
+        case TYPE_CSTRUCT:
+        case TYPE_STR8:
+        case TYPE_STR16:
+            break;
+        default:
+            return;
+    }
+    char elem_buf[128];
+    snprintf(elem_buf, sizeof(elem_buf), "%s", type_to_string(elem_type));
+    error_add_at_fmt(ERR_TYPE_MISMATCH, line, column,
+        "sort() 不带比较器无法给 %s 元素排序 —— 运行期对所有同类元素都判「相等」，"
+        "数组会原样不动（静默无操作）；请传比较器：`a.sort(func(x, y) { return ... })`"
+        "（形参写具体类型，返回负数/0/正数）",
+        elem_buf);
+}
+
+// ============================================================================
 // Array 风格回调（map / filter / sort / reduce）的**回调签名**校验（唯一实现）
 // ----------------------------------------------------------------------------
 // 为什么需要：这些内建方法的回调形参在原生表里只登记成裸 `TYPE_FUNCTION`（没有签名）

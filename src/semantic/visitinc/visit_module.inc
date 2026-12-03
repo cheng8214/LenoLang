@@ -547,7 +547,14 @@
                             if (arg_type) type_free(arg_type);
                         }
                     }
-                    
+
+                    // ★ 2026-12-03（压测）：模块形态 `arrays.sort(xs)` 同样没有比较器，
+                    //   对象元素在运行期全判相等 ⇒ 数组原样不动（静默无操作）。
+                    if (strcmp(ast->u.module_call.method_name, "sort") == 0 &&
+                        actual_arity == 1 && array_elem_type) {
+                        semantic_check_bare_sort(s, array_elem_type, ast->line, ast->column);
+                    }
+
                     for (int i = 0; i < actual_arity; i++) {
                         TypeKind expected_type = native_get_module_method_param_type(actual_module, ast->u.module_call.method_name, i);
                         Ast* arg = ast->u.module_call.args.items[i];
@@ -1817,6 +1824,14 @@
 
                         // 检查参数类型（仅当参数数量匹配或可变参数时；可变参数的 arity 是 NATIVE_ARITY_VARARG）
                         if (obj_type_name && (expected_arity == NATIVE_ARITY_VARARG || actual_arity == expected_arity)) {
+                            // ★ 2026-12-03（压测）：无比较器的 sort() 对对象元素静默无操作
+                            //   （语句位置入口；表达式位置见 visit_expr.inc）
+                            if (strcmp(method_name, "sort") == 0 && actual_arity == 0 &&
+                                obj_sym->type && obj_sym->type->kind == TYPE_ARRAY &&
+                                obj_sym->type->element_type) {
+                                semantic_check_bare_sort(s, obj_sym->type->element_type,
+                                                         ast->line, ast->column);
+                            }
                             for (int i = 0; i < actual_arity; i++) {
                                 TypeKind expected_param_type = native_get_instance_method_param_type(obj_type_name, method_name, i);
                                 TypeInfo* arg_type = infer_expr_type(s, ast->u.module_call.args.items[i]);
