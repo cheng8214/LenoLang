@@ -79,6 +79,13 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
             }
             free(table->funcs[i].type_param_names);
         }
+        // v56: 泛型约束名（与 type_param_names 按下标对齐）
+        if (table->funcs[i].type_param_constraints) {
+            for (int tpi = 0; tpi < table->funcs[i].type_param_count; tpi++) {
+                free(table->funcs[i].type_param_constraints[tpi]);
+            }
+            free(table->funcs[i].type_param_constraints);
+        }
         if (table->funcs[i].return_type_info) {
             type_free(table->funcs[i].return_type_info);
         }

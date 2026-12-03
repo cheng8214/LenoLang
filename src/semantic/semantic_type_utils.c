@@ -2795,6 +2795,51 @@ void semantic_check_struct_type_arg_constraint(const char* struct_name, const ch
     }
 }
 
+// ★ 2026-12-03（压测，v57）：校验**一组已推断好的泛型实参**是否满足约束（跨模块调用点用）。
+//   与函数体内那条（visit_expr.inc 的同文件调用）同口径：具体类型约束比 kind（int 接受 bigint）；
+//   face 约束要求实参是**显式 impl** 该 face 的 struct；any/infer/泛型参数/face 值不猜。
+//   concrete[i] 对应 constraints[i]（下标 = 声明顺序）；缺项 / NULL ⇒ 跳过该位（宁漏不误报）。
+void semantic_check_inferred_type_arg_constraints(Semantic* s, char** constraints,
+                                                  int count, TypeInfo** concrete,
+                                                  int line, int column) {
+    (void)s;
+    if (!constraints || count <= 0) return;
+    for (int i = 0; i < count; i++) {
+        const char* constraint = constraints[i];
+        if (!constraint || !constraint[0]) continue;
+        TypeInfo* inferred = concrete ? concrete[i] : NULL;
+        if (!inferred) continue;
+        if (inferred->kind == TYPE_ANY || inferred->kind == TYPE_INFER ||
+            inferred->kind == TYPE_POISON) continue;
+        TypeKind ck = semantic_constraint_builtin_kind(constraint);
+        if (ck != TYPE_UNKNOWN) {
+            int ok = (inferred->kind == ck) ||
+                     (ck == TYPE_INT && inferred->kind == TYPE_BIGINT);
+            if (!ok) {
+                error_add_at_fmt(ERR_SEMANTIC, line, column,
+                    "类型 '%s' 不满足约束 '%s'（该泛型参数被约束为具体类型）",
+                    type_kind_to_string(inferred->kind), constraint);
+            }
+            continue;
+        }
+        if (inferred->kind == TYPE_FACE || inferred->kind == TYPE_GENERIC_PARAM) continue;
+        ObjFaceDef* fdef = face_def_find(constraint);
+        if (!fdef) continue;   // 约束名不是已知 face（拼错由别处报）⇒ 不猜
+        if (inferred->kind != TYPE_STRUCT || !inferred->struct_name) {
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                "类型 '%s' 不满足约束 '%s': 需要实现 face '%s'",
+                type_kind_to_string(inferred->kind), constraint, constraint);
+            continue;
+        }
+        ObjStructDef* sdef = struct_def_find(inferred->struct_name);
+        if (sdef && !struct_implements_face(sdef, fdef)) {
+            error_add_at_fmt(ERR_SEMANTIC, line, column,
+                "类型 '%s' 不满足约束 '%s': 需要实现 face '%s'",
+                inferred->struct_name, constraint, constraint);
+        }
+    }
+}
+
 // ============================================================================
 // 遍历中修改容器（WARN_ITER_MUTATE，2026-11-15）
 // ----------------------------------------------------------------------------

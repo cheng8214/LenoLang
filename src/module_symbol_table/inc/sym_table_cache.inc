@@ -6,7 +6,12 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000038  // v56 (2026-12-03): type_info 的 **TYPE_ENUM 段**补上
+#define LENOSYMC_VERSION 0x00000039  // v57 (2026-12-03): 模块函数段在 `param_type_infos`
+                                     //   之后追加「泛型约束名（逐位；NULL 写空串）」——
+                                     //   跨模块 `m.show(new Rock())`（show[T: Named]）此前
+                                     //   不校验约束、运行期才炸「不存在方法 name」✗。旧缓存
+                                     //   读到函数段末尾会缺这段 ⇒ 必须整体失效重扫。
+                                     // v56 (2026-12-03): type_info 的 **TYPE_ENUM 段**补上
                                      //   `struct_name + 泛型实参`（此前落进 default ⇒ 只写
                                      //   kind/nullable/frozen，**名字丢失**）。后果：缓存命中后
                                      //   `Array[Msg]` 形参的元素变成"无名 enum"，与载荷 enum
@@ -417,6 +422,12 @@ if (has_pin) {
 for (uint32_t k = 0; k < pc; k++) {
 sym_cache_write_type_info(f, table->funcs[i].param_type_infos[k]);
 }
+}
+// v56（2026-12-03）：泛型约束名（逐位；NULL 写空串）—— 跨模块 `show[T: Named]` 的
+//   调用点要靠它校验类型实参是否实现该 face（此前函数侧没存约束 ⇒ 静默放过）
+for (uint32_t k = 0; k < tpc; k++) {
+sym_cache_write_string(f, table->funcs[i].type_param_constraints
+                          ? table->funcs[i].type_param_constraints[k] : NULL);
 }
 }
 
@@ -1021,6 +1032,17 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
     for (uint32_t k = 0; k < pc2; k++) {
     table->funcs[i].param_type_infos[k] = sym_cache_read_type_info(f);
     }
+    }
+    }
+    // v56：泛型约束名（空串 = 无约束）—— 与写端顺序一致（param_type_infos 之后）
+    table->funcs[i].type_param_constraints = tpc > 0 ? (char**)calloc(tpc, sizeof(char*)) : NULL;
+    for (uint32_t k = 0; k < tpc; k++) {
+    char* cons = sym_cache_read_string(f);
+    if (cons && cons[0] != '\0') {
+    if (table->funcs[i].type_param_constraints) table->funcs[i].type_param_constraints[k] = cons;
+    else free(cons);
+    } else if (cons) {
+    free(cons);
     }
     }
     table->func_count++;

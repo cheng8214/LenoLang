@@ -376,6 +376,11 @@ TypeKind semantic_constraint_builtin_kind(const char* name);
 void semantic_check_struct_type_arg_constraint(const char* struct_name, const char* param_name,
                                                const char* constraint, TypeInfo* arg,
                                                int line, int column);
+// ★ 2026-12-03（v57）：校验一组**已推断的泛型实参**是否满足约束（跨模块函数调用点用）。
+//   concrete[i] 对应 constraints[i]（声明顺序）；缺项/NULL/any/泛型 ⇒ 跳过该位（宁漏不误报）。
+void semantic_check_inferred_type_arg_constraints(Semantic* s, char** constraints,
+                                                  int count, TypeInfo** concrete,
+                                                  int line, int column);
 void semantic_record_generic_requirement(Semantic* s, const char* param_name, TypeKind expected,
                                          int line, const char* callee);
 //   `owner_struct`：需求属于 struct 方法时传 struct 名、否则传 NULL（与记录侧对称 ✓）

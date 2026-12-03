@@ -20,6 +20,7 @@ void module_symbol_table_add_func(ModuleSymbolTable* table, const char* name, Ty
     // v31：类型形参名由 scan_func.inc 在 add 之后填（同 param_types 的做法）
     //   —— 这里**必须**显式置空：table->funcs 是 realloc 扩容的，新槽位是垃圾值。
     func->type_param_names = NULL;
+    func->type_param_constraints = NULL;   // v57：泛型约束名（由 AST 填充器 set 上来）
     func->param_text = param_text ? strdup(param_text) : NULL;
     func->param_count = param_count;
     func->default_count = default_count;
@@ -238,6 +239,22 @@ void module_symbol_table_set_struct_constraints(ModuleSymbolTable* table, const 
         names[i] = (constraints && constraints[i]) ? strdup(constraints[i]) : NULL;
     }
     st->type_param_constraints = names;   // 旧数组不释放（与 impl/const 的覆盖路径同口径）
+}
+
+// ★ 2026-12-03（v56）：设置模块**函数**的泛型约束名数组（与 type_param_names 按下标对齐，
+//   NULL 项 = 无约束）。供跨模块 `m.show(new Rock())` 校验 `show[T: Named]` 的约束 ——
+//   此前只有 struct 侧有约束、函数侧没有 ⇒ 跨模块静默放过、运行期才炸 ✗
+void module_symbol_table_set_func_constraints(ModuleSymbolTable* table, const char* name,
+                                              int count, char** constraints) {
+    if (!table || !name || count < 0) return;
+    ModuleFuncSymbol* fn = module_symbol_table_find_func(table, name);
+    if (!fn) return;
+    char** names = (char**)calloc((size_t)(count > 0 ? count : 1), sizeof(char*));
+    if (!names) return;
+    for (int i = 0; i < count; i++) {
+        names[i] = (constraints && constraints[i]) ? strdup(constraints[i]) : NULL;
+    }
+    fn->type_param_constraints = names;   // 旧数组不释放（与 struct 版同口径）
 }
 
 // 设置 struct 的关联常量（S10：AST 填充器的建表路径用 —— add_struct 不带 const 形参）

@@ -1032,5 +1032,27 @@ main() {
     ce.expect_error(penum_bad, "载荷 enum 是 struct 不是 int：Array[int] 传 Array[Msg] 要报",
         "第 1 个参数类型不匹配", 5)
 
-    print("test_diag_error_batteries passed（111 例）")
+    // ---- 跨模块泛型**函数**的约束也要校验（2026-12-03 压测，.lenosymc v57）----
+    //   同文件 `show(new Rock())`（show[T: Named]）会报，跨模块此前静默通过、运行期才炸
+    //   「不存在方法 name」。修法：函数符号表携带 type_param_constraints（v57 序列化），
+    //   跨模块调用点从实参推断单类型参数并校验。
+    files.write(dirs.join(m15dir, "m15_gcon_mod.leno"),
+        "export face Named {\n    func name(): string\n}\n"
+        + "export struct Dog impl Named {\n    int x = 0\n"
+        + "    func name(): string { return \"doggo\" }\n}\n"
+        + "export struct Rock {\n    int w = 0\n}\n"
+        + "export func show[T: Named](T x): string {\n    return x.name()\n}\n")
+    var gcon_bad = dirs.join(m15dir, "m15_gcon_bad.leno")
+    files.write(gcon_bad,
+        "import \"m15_gcon_mod.leno\" as m\nuse m.Dog\nuse m.Rock\n\n"
+        + "main() {\n    print(m.show(new Rock()))\n}\n")
+    ce.expect_error(gcon_bad, "跨模块泛型函数约束：Rock 未实现 Named 要报",
+        "类型 'Rock' 不满足约束 'Named'", 6)
+    var gcon_ok = dirs.join(m15dir, "m15_gcon_ok.leno")
+    files.write(gcon_ok,
+        "import \"m15_gcon_mod.leno\" as m\nuse m.Dog\n\n"
+        + "main() {\n    print(m.show(new Dog()))\n}\n")
+    ce.expect_ok(gcon_ok, "跨模块泛型函数约束：实现该 face 的实参不得误报", "doggo")
+
+    print("test_diag_error_batteries passed（113 例）")
 }

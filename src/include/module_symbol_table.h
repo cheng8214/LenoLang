@@ -17,6 +17,10 @@ typedef struct {
     //   struct **方法**侧早有这套（`ModuleStructMethod::return_generic_param_names`），
     //   模块**函数**侧一直缺 —— 这里是把它补齐。
     char** type_param_names;
+    // ★ 2026-12-03（压测，.lenosymc v56）：与 type_param_names **按下标对齐**的泛型约束名
+    //   （如 ["Named", NULL]；NULL/空串 = 无约束）。此前 struct 侧有、函数侧没有 ⇒ 跨模块
+    //   `m.show(new Rock())`（show[T: Named]）不校验约束、运行期才炸「不存在方法 name」✗
+    char** type_param_constraints;
     char* param_text;           // 原始参数文本（如 "Dict opts" 或 "string name, int age"）
     int param_count;            // 参数总数量
     int default_count;          // 有默认值的参数数量
@@ -363,6 +367,9 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
 // ★ 2026-11-07：设置泛型 struct 的约束名数组（与 type_param_names 按下标对齐；NULL 项 = 无约束）
 void module_symbol_table_set_struct_constraints(ModuleSymbolTable* table, const char* name,
                                                 int count, char** constraints);
+// ★ 2026-12-03：设置模块**函数**的泛型约束名数组（与 type_param_names 按下标对齐；NULL 项 = 无约束）
+void module_symbol_table_set_func_constraints(ModuleSymbolTable* table, const char* name,
+                                              int count, char** constraints);
 // 登记一条跨模块 extend（2026-11-02）：目标类型 + 方法签名（内部深拷贝，调用方可立即释放临时数组）
 ModuleExtendSymbol* module_symbol_table_add_extend(ModuleSymbolTable* table,
                                                    const char* module_name,

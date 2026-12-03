@@ -645,6 +645,12 @@ static void ast_fill_one_func(ModuleSymbolTable* table, Ast* fn) {
         if (rti) type_free(rti);   // add_func 内部 type_copy（见 sym_table_add.inc:17）✓
         sym = module_symbol_table_find_func(table, fn->u.func.name);
         if (!sym) return;
+        // ★ 2026-12-03（v56）：泛型约束名 —— 跨模块 `m.show(new Rock())`（show[T: Named]）
+        //   的调用点要靠符号表校验实参是否实现该 face（此前函数侧没存 ⇒ 静默放过）。
+        if (fn->u.func.type_param_count > 0 && fn->u.func.type_param_constraints) {
+            module_symbol_table_set_func_constraints(table, fn->u.func.name,
+                fn->u.func.type_param_count, fn->u.func.type_param_constraints);
+        }
         // ---- 注解 @optkeys（2026-10-31）：拼成逗号串写进符号表 ----
         //   为什么在这里做：跨模块调用（`SDL3.createHBox({...})`）时**调用方拿不到这份 AST**
         //   ⇒ 只有符号表能把"这个构造函数接受哪些键"带过去 ✓（模块内调用走 AST 的 annos，不查这儿）

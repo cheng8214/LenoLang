@@ -753,6 +753,49 @@
                             //   聚合类型（struct/face/cstruct/clib，名字取自 param_struct_names）；
                             //   C 布局（i32/f64/str8…）、泛型、无名字的聚合、含 '.' 的限定名一律跳过
                             //   —— 宁漏不误报。两侧都是聚合时额外保守（kind 或名字不齐就跳过）。
+                            // ★ 2026-12-03（压测，v57）：**泛型约束**校验（跨模块）——
+                            //   同文件 `show(new Rock())`（show[T: Named]）会报，跨模块此前
+                            //   静默通过、运行期才炸「不存在方法 name」。
+                            //   类型实参来源：显式 `m.show[Dog](…)` 取 generic_type_args；
+                            //   未显式给时**仅单类型参数**从实参推断（裸泛型形参位取实参类型；
+                            //   结构化 `Array[T]` 位用占位符判据），多类型参数不猜（宁漏不误报）。
+                            if (func_sym->type_param_constraints && func_sym->type_param_count > 0) {
+                                int tpc_n = func_sym->type_param_count;
+                                TypeInfo** conc = (TypeInfo**)calloc((size_t)tpc_n, sizeof(TypeInfo*));
+                                if (conc) {
+                                    if (ast->u.module_call.generic_type_args) {
+                                        for (int gi = 0; gi < tpc_n &&
+                                                        gi < ast->u.module_call.generic_type_count; gi++) {
+                                            if (ast->u.module_call.generic_type_args[gi]) {
+                                                conc[gi] = type_copy(ast->u.module_call.generic_type_args[gi]);
+                                            }
+                                        }
+                                    }
+                                    if (tpc_n == 1 && !conc[0]) {
+                                        for (int pi = 0; pi < (int)ast->u.module_call.args.count; pi++) {
+                                            TypeKind pk = (func_sym->param_types && pi < func_sym->param_count)
+                                                              ? func_sym->param_types[pi] : TYPE_ANY;
+                                            int is_generic_slot = (pk == TYPE_GENERIC_PARAM);
+                                            if (!is_generic_slot && func_sym->param_type_infos &&
+                                                pi < func_sym->param_count &&
+                                                func_sym->param_type_infos[pi] &&
+                                                semantic_type_has_placeholder_param(func_sym->param_type_infos[pi])) {
+                                                is_generic_slot = 1;
+                                            }
+                                            if (!is_generic_slot) continue;
+                                            TypeInfo* at = infer_expr_type(s, ast->u.module_call.args.items[pi]);
+                                            if (at) { conc[0] = at; break; }   // 所有权转移给 conc[0]
+                                        }
+                                    }
+                                    semantic_check_inferred_type_arg_constraints(
+                                        s, func_sym->type_param_constraints, tpc_n, conc,
+                                        ast->line, ast->column);
+                                    for (int gi = 0; gi < tpc_n; gi++) {
+                                        if (conc[gi]) type_free(conc[gi]);
+                                    }
+                                    free(conc);
+                                }
+                            }
                             if ((func_sym->param_types || func_sym->param_type_infos) && actual_cnt > 0) {
                                 int judge_cnt = actual_cnt;
                                 if (judge_cnt > (int)ast->u.module_call.args.count) {
