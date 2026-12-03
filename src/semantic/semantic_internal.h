@@ -133,6 +133,10 @@ int sem_cstruct_int_range(TypeKind k, long long* lo, long long* hi, const char**
 //   静态报错（2026-12-03 压测）；只有数字/字符串/enum（运行期 int）有内置顺序。
 void semantic_check_bare_sort(Semantic* s, TypeInfo* elem_type, int line, int column);
 
+// `Array.sum()` 的元素类型必须是数字（唯一实现，2026-12-03 压测）。
+//   运行期 arr_sum 只接受 int/bigint/float，其它会抛「sum 只能用于数字数组」⇒ 编译期先拦。
+void semantic_check_array_sum(Semantic* s, TypeInfo* elem_type, int line, int column);
+
 // 「函数类型的**值**被调用」的实参校验（唯一实现，2026-12-02 压测）。
 //   label 由调用方拼好（如 `函数值 'g'` / `函数类型字段 'cb'`）。
 void semantic_check_callable_value_args(Semantic* s, TypeInfo* fn_type, const char* label,

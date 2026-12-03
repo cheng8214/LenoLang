@@ -1150,5 +1150,21 @@ main() {
         + "    print(a.join(\",\") + \"|\" + b.join(\";\"))\n}\n")
     ce.expect_ok(m15join, "join 的对象元素与 _str 同口径（不再是 [object]）", "P{x=7}|[1, 2]")
 
-    print("test_diag_error_batteries passed（124 例）")
+    // ---- Array.sum() 只接受数字元素（2026-12-03 压测）----
+    //   arr_sum 运行期只认 int/bigint/float；struct/bool/string 会抛
+    //   「sum 只能用于数字数组」—— 编译期此前零诊断。
+    var m15sum = dirs.join(m15dir, "m15_sum_nonnum_bad.leno")
+    files.write(m15sum,
+        "struct P { int x = 0 }\nmain() {\n"
+        + "    Array[P] a = [new P(x=1)]\n    print(_str(a.sum()))\n}\n")
+    ce.expect_error(m15sum, "Array[struct].sum() 要报错（运行期必抛）",
+        "Array.sum() 只能用于数字数组，但元素类型是 struct P", 4)
+    var m15sum_ok = dirs.join(m15dir, "m15_sum_num_ok.leno")
+    files.write(m15sum_ok,
+        "enum E { A = 1; B = 2 }\nmain() {\n    Array[int] a = [1, 2]\n"
+        + "    Array[float] b = [1.5]\n    Array[E] e = [E.A, E.B]\n"
+        + "    print(_str(a.sum()) + \":\" + _str(b.sum()) + \":\" + _str(e.sum()))\n}\n")
+    ce.expect_ok(m15sum_ok, "数字 / enum 数组 sum() 不得误报", "3.0:1.5:3.0")
+
+    print("test_diag_error_batteries passed（126 例）")
 }

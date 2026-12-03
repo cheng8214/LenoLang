@@ -970,6 +970,42 @@ int sem_cstruct_int_range(TypeKind k, long long* lo, long long* hi, const char**
     }
 }
 
+// `Array.sum()` 的元素类型必须是数字（2026-12-03 压测）。
+//   arr_sum 只接受 int / bigint / float；struct / string / bool / Array / Dict 等
+//   会在运行期抛「sum 只能用于数字数组（第 N 个元素不是数字）」⇒ 编译期先拦下。
+//   数值容器（int/float/bigint/enum 与所有 C 数值）、any / 泛型一律放行（宁漏不误报）。
+void semantic_check_array_sum(Semantic* s, TypeInfo* elem_type, int line, int column) {
+    (void)s;
+    if (!elem_type) return;
+    switch (elem_type->kind) {
+        case TYPE_ANY:
+        case TYPE_GENERIC_PARAM:
+        case TYPE_UNKNOWN:
+        case TYPE_POISON:
+        case TYPE_INFER:
+        case TYPE_INT:
+        case TYPE_FLOAT:
+        case TYPE_BIGINT:
+        case TYPE_ENUM:
+        case TYPE_I8: case TYPE_U8: case TYPE_I16: case TYPE_U16:
+        case TYPE_I32: case TYPE_U32: case TYPE_I64: case TYPE_U64:
+        case TYPE_F32: case TYPE_F64:
+        case TYPE_C_INT: case TYPE_C_UINT:
+        case TYPE_C_LONG: case TYPE_C_ULONG:
+        case TYPE_C_LONGLONG: case TYPE_C_ULONGLONG:
+        case TYPE_C_SIZE: case TYPE_C_SSIZE:
+            return;
+        default:
+            break;
+    }
+    char elem_buf[128];
+    snprintf(elem_buf, sizeof(elem_buf), "%s", type_to_string(elem_type));
+    error_add_at_fmt(ERR_TYPE_MISMATCH, line, column,
+        "Array.sum() 只能用于数字数组，但元素类型是 %s —— 运行期会对第一个非数字元素"
+        "抛「sum 只能用于数字数组」；请先 map 成数字，或用 reduce 自己实现",
+        elem_buf);
+}
+
 // ============================================================================
 // 无比较器的 `sort()`：元素是"对象类"时必须是**编译错误**（2026-12-03 压测）
 // ----------------------------------------------------------------------------

@@ -1487,6 +1487,12 @@
                                             semantic_check_bare_sort(s, receiver_type->element_type,
                                                                      ast->line, ast->column);
                                         }
+                                        // ★ 2026-12-03（压测）：sum() 只接受数字元素
+                                        if (strcmp(method_name, "sum") == 0 && actual_arity == 0 &&
+                                            receiver_type->element_type) {
+                                            semantic_check_array_sum(s, receiver_type->element_type,
+                                                                     ast->line, ast->column);
+                                        }
                                         // 对于数组方法，从 receiver_type 获取元素类型（如果有的话）
                                         TypeKind array_elem_kind = TYPE_ANY;
                                         if (receiver_type->element_type) {

@@ -554,6 +554,11 @@
                         actual_arity == 1 && array_elem_type) {
                         semantic_check_bare_sort(s, array_elem_type, ast->line, ast->column);
                     }
+                    // ★ 2026-12-03（压测）：模块形态 arrays.sum(xs) 同样只接受数字元素
+                    if (strcmp(ast->u.module_call.method_name, "sum") == 0 &&
+                        actual_arity == 1 && array_elem_type) {
+                        semantic_check_array_sum(s, array_elem_type, ast->line, ast->column);
+                    }
 
                     for (int i = 0; i < actual_arity; i++) {
                         TypeKind expected_type = native_get_module_method_param_type(actual_module, ast->u.module_call.method_name, i);
@@ -1830,6 +1835,13 @@
                                 obj_sym->type && obj_sym->type->kind == TYPE_ARRAY &&
                                 obj_sym->type->element_type) {
                                 semantic_check_bare_sort(s, obj_sym->type->element_type,
+                                                         ast->line, ast->column);
+                            }
+                            // ★ 2026-12-03（压测）：sum() 只接受数字元素（语句位置入口）
+                            if (strcmp(method_name, "sum") == 0 && actual_arity == 0 &&
+                                obj_sym->type && obj_sym->type->kind == TYPE_ARRAY &&
+                                obj_sym->type->element_type) {
+                                semantic_check_array_sum(s, obj_sym->type->element_type,
                                                          ast->line, ast->column);
                             }
                             for (int i = 0; i < actual_arity; i++) {
