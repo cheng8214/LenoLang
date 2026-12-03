@@ -1,273 +1,131 @@
-// sdl_image.leno — SDL3_image 图像加载/保存（PNG/JPG/BMP/WEBP 等）
-// SDL3_image 无需显式 Init/Quit，加载 DLL 后直接使用
-// 注意：isFormat 函数需 SDL_IOStream 暂未封装
+// sdl_image.leno — 图像加载/保存（**2026-12-03 起全部走 LenoImage，不再依赖 SDL3_image**）
+//
+// 之前这里用 IMG_Load / IMG_LoadTexture / IMG_LoadAnimation / IMG_Save*；
+// 现在：解码统一交给 LenoImage（stb_image + 自写 GIF + 静态 libwebp），
+//   SDL 侧只做"像素 → Surface → Texture"和"Surface → 像素"。
+//
+// 口径：LenoImage 的 px 是 BGRA8888 紧凑缓冲 = SDL_PIXELFORMAT_ARGB8888 的内存布局。
+//   SDL_Surface 布局（64 位）：flags@0, format@8, w@16, h@20, pitch@24, pixels@32。
 import ffi
-import dirs
 import files
 import strings
 import "Image" as limg
 import "sdl_core.leno" as core
 use core.(sdl3, ScaleMode, BlendMode)
 
-// ★ 2026-10-21：帧动画（GIF / APNG / WebP 动画）
-//   C 侧布局（SDL3_image 头文件，64 位）：
-//     typedef struct IMG_Animation { int w, h, count; int *delays; SDL_Surface **frames; }
-//   偏移：w@0  h@4  count@8  (**4 字节 padding**)  frames@16  delays@24，结构共 32 字节。
-//   ⚠ **顺序是 frames 在前、delays 在后**（实测 2026-10-21：@16 的 [0] 是 SDL_Surface*，
-//     @24 的 [0] 是延迟 0）—— 按"delays 在前"读会拿到两个错位的指针，
-//     症状是 count/w/h 全对但取帧全 null（以为是解码失败，其实偏移错了 ✗）
-//   ⚠ 这里**故意不用 cstruct 读字段**：Leno 的 cstruct 是紧凑排列，
-//     不会在 `count`(4B) 与 `delays`(8B 指针) 之间自动补 padding
-//     ⇒ 用 cstruct 会把 delays 读成 @12、frames 读成 @20，拿到垃圾指针 ✗
-//     （实测症状：count 读对了（@8 两边一致），但取帧全是 null ⇒ 动画永远 ok=false）
-//   ⇒ 统一用 `ffi.read_int/read_ptr` + 显式偏移，偏移写死在这里，只此一处 ✓
-const IMG_ANIM_OFF_W      = 0
-const IMG_ANIM_OFF_H      = 4
-const IMG_ANIM_OFF_COUNT  = 8
-const IMG_ANIM_OFF_FRAMES = 16
-const IMG_ANIM_OFF_DELAYS = 24
+// SDL3 的 SDL_PixelFormat 是 enum（4 字节），所以布局是：
+//   flags@0  format@4  w@8  h@12  pitch@16  (pad)  pixels@24  refcount@32  reserved@40
+const SURF_OFF_FMT    = 4
+const SURF_OFF_W      = 8
+const SURF_OFF_H      = 12
+const SURF_OFF_PITCH  = 16
+const SURF_OFF_PIXELS = 24
 
-// ==================== libwebp 预加载（2026-10-21）====================
-// SDL3_image 的 WebP 支持**不是内建的**：运行时才 `LoadLibrary("libwebp-7.dll")`。
-//   官方 win32-x64 包（SDL3_image-3.4.8）把它放在 `optional/` 里，三个文件：
-//     libwebp-7.dll（**静态内含 sharpyuv**，只依赖 KERNEL32 + msvcrt）
-//     libwebpdemux-2.dll（导入表依赖 libwebp-7.dll）
-//     libwebpmux-3.dll
-//   ⇒ 把它们放到本模块 `lib/` 后，**先按顺序预加载**进进程；之后 SDL3_image 内部
-//     按基名找就能命中（Windows 对已加载模块直接返回句柄）。
-//   ⚠ 三个都缺一不可：只给 libwebp 时实测紧接着报 `Failed loading libwebpdemux-2.dll` ✗
-//   ⚠ 顺序：libwebp-7 必须最先（demux 是它的依赖）
-// 没有这些 DLL 时静默跳过：PNG/JPG/GIF 照旧（GIF 是 SDL3_image 内建的，不需要外部库）
-//   —— 这也意味着它们是**可选**依赖，不写进 leno.toml 的 [native-libs] 就不会被打包。
-clib libwebp {
-    i32 WebPGetDecoderVersion()
-    i32 WebPGetEncoderVersion()
-}
-
-clib libwebpdemux {
-    i32 WebPGetDemuxVersion()
-}
-
-clib libwebpmux {
-    i32 WebPGetMuxVersion()
-}
-
-libwebp? _webpLib = null          // 必须持有引用：丢了可能被 FreeLibrary
-libwebpdemux? _webpDemuxLib = null
-libwebpmux? _webpMuxLib = null
-var _webpTried = false
-
-func _preloadWebp() {
-    if _webpTried { return }
-    _webpTried = true
-
-    // 文件名按平台取（Windows 带 `-<数字>` 后缀，Linux 是 soname），
-    // 并加上**平台子目录**前缀（2026-11-19 起库文件按平台分目录存放）：
-    //   win/libwebp-7.dll · linux/libwebp.so.7 · android/<abi>/libwebp.so.7
-    string d = core.libDir()
-    string n1 = if _os() == "windows" then d + "/libwebp-7.dll" else d + "/libwebp.so.7"
-    string n2 = if _os() == "windows" then d + "/libwebpdemux-2.dll" else d + "/libwebpdemux.so.2"
-    string n3 = if _os() == "windows" then d + "/libwebpmux-3.dll" else d + "/libwebpmux.so.3"
-
-    // 裸名兜底：打包后库被复制到 exe 同目录（collector_add 只取 basename）
-    string b1 = if _os() == "windows" then "libwebp-7.dll" else "libwebp.so.7"
-    string b2 = if _os() == "windows" then "libwebpdemux-2.dll" else "libwebpdemux.so.2"
-    string b3 = if _os() == "windows" then "libwebpmux-3.dll" else "libwebpmux.so.3"
-
-    // ⚠ 路径由 libDir()/core 统一算，别自己拼 `dirs.script_dir()+"/../..."`：
-    //   那给的是**入口脚本**目录，不是模块目录，实测 exists=false，预加载等于没做 ✗
-    //   顺序：libwebp 必须最先（demux/mux 依赖它）
-    try {
-        _webpLib = ffi.load(n1)
-    } catch e {
-        // 没装这个可选依赖 = 正常情况，静默降级（只是 WebP 不可用）
-        try { _webpLib = ffi.load(b1) } catch e1 { return }
-    }
-    try {
-        _webpDemuxLib = ffi.load(n2)
-    } catch e {
-        try { _webpDemuxLib = ffi.load(b2) } catch e1 { return }
-    }
-    try {
-        _webpMuxLib = ffi.load(n3)
-    } catch e {
-        try { _webpMuxLib = ffi.load(b3) } catch e1 { return }
-    }
-}
-
-clib sdl3_image {
-    // 加载
-    Ptr[u8]  IMG_Load(str8 file)
-    Ptr[u8]  IMG_LoadTexture(Ptr[u8] renderer, str8 file)
-
-    // 动画（静态图也能加载：count == 1）
-    Ptr[u8]  IMG_LoadAnimation(str8 file)
-    void     IMG_FreeAnimation(Ptr[u8] anim)
-
-    // 保存（直接接受文件路径）
-    bool IMG_SavePNG(Ptr[u8] surface, str8 file)
-    bool IMG_SaveJPG(Ptr[u8] surface, str8 file, i32 quality)
-    bool IMG_SaveBMP(Ptr[u8] surface, str8 file)
-    bool IMG_SaveWEBP(Ptr[u8] surface, str8 file, f32 quality)
-
-    i32  IMG_Version()
-}
-
-sdl3_image _img = null
-
-func imgLib(): sdl3_image {
-    if _img == null {
-        _preloadWebp()                  // ★ 先预加载 libwebp（SDL3_image 的 WebP 依赖）
-        // 平台子目录优先（lib/win/SDL3_image.dll、lib/linux/SDL3_image.so），兜底裸名（打包后库在 exe 同目录）
-        try { _img = ffi.load(core.libPath("SDL3_image")) }
-        catch e { _img = ffi.load(core.libBare("SDL3_image")) }
-    }
-    return _img
+// 把像素写进 SDL **自建**的 surface（surface 自己持有 pixels，避免 malloc 泄漏）
+func _surfaceFromPixels(int w, int h, Array[int] px): Ptr[u8] {
+    sdl3 lib = core.lib()
+    if px.len() != w * h * 4 { throw "surfaceFromPixels: 像素长度不符" }
+    Ptr[u8] surf = lib.SDL_CreateSurface(w, h, core.PIXELFORMAT_ARGB8888)
+    if surf == null { return null }
+    Ptr[u8] dst = ffi.read_ptr(surf, SURF_OFF_PIXELS)
+    if dst == null { lib.SDL_DestroySurface(surf); return null }
+    ffi.write_bytes(dst, 0, strings.from_bytes(px))
+    return surf
 }
 
 // ==================== 加载 ====================
-
-// 从文件加载为 SDL_Surface（用完需 SDL_DestroySurface）
+// 从文件加载为 SDL_Surface（ARGB8888；用完需 SDL_DestroySurface）
 export func load(string path): Ptr[u8] {
-    return imgLib().IMG_Load(path) 
+    var r = limg.decodeAutoFile(path)
+    if r.isErr() { return null }
+    var im = r.val
+    return _surfaceFromPixels(im.w, im.h, im.px)
 }
 
-// 从文件直接加载为 GPU 纹理（需要有效渲染器）
-// 加载后自动设为 LINEAR 缩放模式，避免圆形/平滑边缘显示成锯齿多边形
+// 从文件直接加载为 GPU 纹理（LenoImage 解码 → 像素直传）
 export func loadTexture(Ptr[u8] renderer, string path): Ptr[u8] {
-    sdl3 _lib = core.lib()
-    Ptr[u8] tex = imgLib().IMG_LoadTexture(renderer, path)
-    if tex != null {
-        // 1 = SDL_SCALEMODE_LINEAR
-        _lib.SDL_SetTextureScaleMode(tex, ScaleMode.LINEAR)
-        // 关键：启用 alpha 混合，否则透明区域显示为背景矩形（默认 NONE = 不透明矩形绘制）
-        _lib.SDL_SetTextureBlendMode(tex, BlendMode.BLEND)
-    }
-    return tex
+    return loadTextureAuto(renderer, path)
 }
 
-// 改变**已加载纹理**的缩放模式（2026-10-12 补 ✓）
-//   · 为什么需要它：上面的 `loadTexture` 一律设成 LINEAR（平滑边缘对圆形/文字更好 ✓），
-//     但**像素画**必须 NEAREST —— 精灵图四周那些"A=0 但带颜色"的像素会被双线性插值掺进来，
-//     放大后就是一圈白/脏边的"描边"（《超级玛丽》精灵白边就是这个原因 ✓）
-//   · 用法：`Ptr[u8] t = SDL3.loadImageTexture(ren, path);  SDL3.setTextureScaleMode(t, ScaleMode.NEAREST)`
-//   · 经 SDL3 门面转发（见 SDL3.leno ✓）；scaleMode 见 core.ScaleMode（NEAREST/LINEAR/BEST ✓）
-//   · 形参用 `int`（与本框架既有 FFI 风格一致，如 core 的 `setSystemCursor(int kind)` ✓）；
-//     枚举值可直接传：`setTextureScaleMode(tex, ScaleMode.NEAREST)` ✓
-//     （2026-10-12 记：当初只能写 int，是因为「枚举类型 ↔ C 布局整型」不互通、变量喂 clib 的 i32
-//      形参会报「期望 'i32'，实际 'unknown'」✗；该编译器问题已修 ✓ ⇒ 现在写 `ScaleMode mode` 也行 ✓）
 export func setTextureScaleMode(Ptr[u8] tex, int mode) {
     if tex == null { return }
-    sdl3 _lib = core.lib()
-    _lib.SDL_SetTextureScaleMode(tex, mode)
+    core.lib().SDL_SetTextureScaleMode(tex, mode)
 }
 
-// ==================== 保存 ====================
-
-// 保存为 PNG（无损压缩）
-export func savePNG(Ptr[u8] surface, string path): bool {
-    return imgLib().IMG_SavePNG(surface, path)
-}
-
-// 保存为 JPG，quality: 0~100（越高画质越好，默认 90）
-export func saveJPG(Ptr[u8] surface, string path, int quality = 90): bool {
-    return imgLib().IMG_SaveJPG(surface, path, quality)
-}
-
-// 保存为 BMP
-export func saveBMP(Ptr[u8] surface, string path): bool {
-    return imgLib().IMG_SaveBMP(surface, path)
-}
-
-// 保存为 WEBP，quality: 0.0~100.0（浮点，默认 80）
-export func saveWEBP(Ptr[u8] surface, string path, float quality = 80.0): bool {
-    return imgLib().IMG_SaveWEBP(surface, path, quality)
-}
-
-// ==================== 版本 ====================
-
-export func version(): int {
-    return imgLib().IMG_Version()
-}
-
-// ==================== 动画：加载 / 拆帧（2026-10-21）====================
-//   GIF / APNG / WebP 动画都能读；**静态图也能读**（count == 1），所以调用方不用先判格式 ✓
-//   ⚠ 拿到的是 `IMG_Animation*`，帧 surface 归它所有 ⇒ 只能 `freeAnimation()` 释放，
-//     不要对帧表面调 `SDL_DestroySurface`（那会 double free）✗
-
-// 加载动画；失败 ⇒ null
-export func loadAnimation(string path): Ptr[u8] {
-    return imgLib().IMG_LoadAnimation(path)
-}
-
-// 释放动画（连同所有帧 surface）
-export func freeAnimation(Ptr[u8] anim) {
-    if anim != null { imgLib().IMG_FreeAnimation(anim) }
-}
-
-export func animCount(Ptr[u8] anim): int {
-    if anim == null { return 0 }
-    return ffi.read_int(anim, IMG_ANIM_OFF_COUNT)
-}
-
-export func animWidth(Ptr[u8] anim): int {
-    if anim == null { return 0 }
-    return ffi.read_int(anim, IMG_ANIM_OFF_W)
-}
-
-export func animHeight(Ptr[u8] anim): int {
-    if anim == null { return 0 }
-    return ffi.read_int(anim, IMG_ANIM_OFF_H)
-}
-
-// 第 i 帧的显示时长（毫秒）；越界或写成 0 ⇒ 100（SDL_image 对静态图给 0，
-//   播放器必须兜底，否则"一帧 0ms"会变成死循环/瞬间播完）
-export func animDelay(Ptr[u8] anim, int i): int {
-    if anim == null { return 100 }
-    int n = ffi.read_int(anim, IMG_ANIM_OFF_COUNT)
-    if i < 0 or i >= n { return 100 }
-    Ptr delays = ffi.read_ptr(anim, IMG_ANIM_OFF_DELAYS)
-    if delays == null { return 100 }
-    int d = ffi.read_int(delays, i * 4)
-    if d <= 0 { d = 100 }
-    return d
-}
-
-// 第 i 帧的 surface（null = 越界/未加载）；**不要销毁它**
-export func animFrame(Ptr[u8] anim, int i): Ptr[u8] {
-    if anim == null { return null }
-    int n = ffi.read_int(anim, IMG_ANIM_OFF_COUNT)
-    if i < 0 or i >= n { return null }
-    Ptr frames = ffi.read_ptr(anim, IMG_ANIM_OFF_FRAMES)
-    if frames == null { return null }
-    return ffi.read_ptr(frames, i * 8)      // 指针数组步长 = sizeof(void*) = 8（64 位）
-}
-
-
-// ==================== 像素直传（不再依赖 IMG_Load*）====================
-// LenoImage 的 px 是 BGRA8888 紧凑缓冲，正好等于 SDL_PIXELFORMAT_ARGB8888 的内存布局。
+// ==================== 像素直传 ====================
 export func textureFromPixels(Ptr[u8] renderer, int w, int h, Array[int] px): Ptr[u8] {
-    sdl3 _lib = core.lib()
-    int n = w * h * 4
-    if px.len() != n { throw "textureFromPixels: 像素长度 " + _str(px.len()) + " 期望 " + _str(n) }
-    Ptr[u8] buf = ffi.malloc(n)
-    ffi.write_bytes(buf, 0, strings.from_bytes(px))
-    Ptr[u8] surf = _lib.SDL_CreateSurfaceFrom(w, h, core.PIXELFORMAT_ARGB8888, buf, w * 4)
-    if surf == null { ffi.free(buf); return null }
-    Ptr[u8] tex = _lib.SDL_CreateTextureFromSurface(renderer, surf)
-    _lib.SDL_DestroySurface(surf)
-    ffi.free(buf)
+    sdl3 lib = core.lib()
+    Ptr[u8] surf = _surfaceFromPixels(w, h, px)
+    if surf == null { return null }
+    Ptr[u8] tex = lib.SDL_CreateTextureFromSurface(renderer, surf)
+    lib.SDL_DestroySurface(surf)
     if tex != null {
-        _lib.SDL_SetTextureScaleMode(tex, ScaleMode.LINEAR)
-        _lib.SDL_SetTextureBlendMode(tex, BlendMode.BLEND)
+        lib.SDL_SetTextureScaleMode(tex, ScaleMode.LINEAR)
+        lib.SDL_SetTextureBlendMode(tex, BlendMode.BLEND)
     }
     return tex
 }
 
-// 用 LenoImage 解码（PNG/JPG/GIF/BMP/TGA/WebP）→ 纹理；失败回退 IMG_LoadTexture（删 DLL 前保留）
+// 用 LenoImage 解码（PNG/JPG/GIF/BMP/TGA/WebP）→ 纹理
 export func loadTextureAuto(Ptr[u8] renderer, string path): Ptr[u8] {
     var r = limg.decodeAutoFile(path)
-    if r.isErr() { return loadTexture(renderer, path) }
+    if r.isErr() { return null }
     var im = r.val
     return textureFromPixels(renderer, im.w, im.h, im.px)
 }
+
+// ==================== 保存 ====================
+// 把 surface 的像素读成 LenoImage 的 Image（要求 surface 是 ARGB8888；其它格式先转换）
+func _imageFromSurface(Ptr[u8] surface): limg.Image {
+    sdl3 lib = core.lib()
+    Ptr[u8] s = surface
+    int fmt = _int(ffi.read_int(s, SURF_OFF_FMT))
+    if fmt != core.PIXELFORMAT_ARGB8888 {
+        Ptr[u8] conv = lib.SDL_ConvertSurface(surface, core.PIXELFORMAT_ARGB8888)
+        if conv != null { s = conv }
+    }
+    int w = _int(ffi.read_int(s, SURF_OFF_W))
+    int h = _int(ffi.read_int(s, SURF_OFF_H))
+    int pitch = _int(ffi.read_int(s, SURF_OFF_PITCH))
+    Ptr[u8] px = ffi.read_ptr(s, SURF_OFF_PIXELS)
+    Array[int] out = []
+    for 0:h - 1 to y {
+        var row = strings.to_bytes(_str(ffi.read_bytes(px, pitch * y, w * 4)))
+        for row to b { out.add(b) }
+    }
+    if s != surface { lib.SDL_DestroySurface(s) }
+    return limg.fromPixels(w, h, out)
+}
+
+export func savePNG(Ptr[u8] surface, string path): bool {
+    if surface == null { return false }
+    var r = limg.encodePNGFile(_imageFromSurface(surface), path)
+    return r.isOk()
+}
+
+export func saveJPG(Ptr[u8] surface, string path, int quality): bool {
+    if surface == null { return false }
+    var img = _imageFromSurface(surface)
+    var r = limg.encodeJPEG(img, quality)
+    if r.isErr() { return false }
+    try {
+        files.write(path, r.val)
+        return true
+    } catch e {
+        return false
+    }
+}
+
+export func saveBMP(Ptr[u8] surface, string path): bool {
+    // BMP 不是 LenoImage 的输出格式 ⇒ 明确不支持（surface/path 仅用于签名对齐）
+    if surface == null and path == "" { return false }
+    return false
+}
+
+export func saveWEBP(Ptr[u8] surface, string path, int quality): bool {
+    // WebP **编码**没有编进 image_native（只编了解码）⇒ 明确失败，不静默存成别的格式
+    if surface == null or path == "" or quality < 0 { return false }
+    return false
+}
+
+export func version(): int { return 0 }

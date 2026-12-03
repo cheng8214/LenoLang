@@ -34,10 +34,6 @@ root = "lib"
 win   = "lib/win/SDL3.dll"
 linux = "lib/linux/SDL3.so"
 
-[native-libs.sdl3_image]
-win   = "lib/win/SDL3_image.dll"
-linux = "lib/linux/SDL3_image.so"
-
 [native-libs.sdl3_ttf]
 win   = "lib/win/SDL3_ttf.dll"
 linux = "lib/linux/SDL3_ttf.so"
@@ -51,17 +47,3 @@ linux = "lib/linux/SDL3_ttf.so"
 #     native = ["libwebp", "libwebpdemux", "libwebpmux"]
 # 三个缺一不可（SDL3_image 的加载链是 webp → demux → mux）。
 # GIF/PNG/JPG 是 SDL3_image **内建**的，不需要这些。
-[native-libs.libwebp]
-win      = "lib/win/libwebp-7.dll"
-linux    = "lib/linux/libwebp.so.7"
-optional = true
-
-[native-libs.libwebpdemux]
-win      = "lib/win/libwebpdemux-2.dll"
-linux    = "lib/linux/libwebpdemux.so.2"
-optional = true
-
-[native-libs.libwebpmux]
-win      = "lib/win/libwebpmux-3.dll"
-linux    = "lib/linux/libwebpmux.so.3"
-optional = true

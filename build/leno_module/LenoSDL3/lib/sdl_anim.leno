@@ -93,10 +93,8 @@ export struct Anim {
     // 把第 i 帧**原始帧**存成 PNG（调试/自检用：确认解码出来的内容对不对）
     //   走的是 animation 里的 surface（不是纹理），所以能在没有渲染器的地方用
     func saveFrame(int i, string path): bool {
-        if raw == null { return false }
-        Ptr[u8] surf = img.animFrame(raw, i)
-        if surf == null { return false }
-        return img.savePNG(surf, path)
+        // 2026-12-03：改为“解码即上传纹理”，不再保留 surface 帧 ⇒ 调试导出不再支持
+        return false
     }
 
     // 释放纹理 + 原始 animation（重复调用安全）
@@ -106,10 +104,7 @@ export struct Anim {
         }
         frames = []
         delays = []
-        if raw != null {
-            img.freeAnimation(raw)
-            raw = null
-        }
+        raw = null
         ok = false
     }
 }
