@@ -1100,6 +1100,18 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
         return;
     }
 
+    // ★ 2026-12-03（压测）：map 的回调必须**有返回值**。
+    //   无 return 时回调返回类型是 null ⇒ 返回规格回落成「与接收者同元素类型」，
+    //   于是 `Array[int] b = a.map(func(int x) { print(x) })` 编译全绿，
+    //   运行期 b 的每个元素都是 null（类型谎报）。
+    if (strcmp(method_name, "map") == 0 && fn->return_type &&
+        fn->return_type->kind == TYPE_NULL) {
+        error_add_at_fmt(ERR_TYPE_MISMATCH, line, column,
+            "方法 'map' 的回调必须返回非 null 的值，但当前返回类型是 null"
+            "（没有 return，或只返回了 null）—— 运行期每个元素都是 null；"
+            "要遍历副作用请改用 for 循环，要过滤请用 filter");
+    }
+
     // ★ 2026-12-03（压测）：filter 的回调必须返回 bool。
     //   arr_filter 的命中判据是 `val_is_bool(pred) && val_as_bool(pred)`（arrays.c）
     //   ⇒ 回调 `return 1` / `return "x"` 时运行期**静默当 false**，结果恒为空数组；
