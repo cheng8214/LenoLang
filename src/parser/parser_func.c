@@ -3672,7 +3672,21 @@ Ast* parse_cstruct_stmt(Parser* p) {
                 type_free(field_type);
                 break;
             }
-            bit_width = (int)p->lex.current.num_val;
+            // ★ 2026-12-04（压测）：显式 `: 0` 或超出可表示范围的宽度此前被当作"非位域"
+            //   （field_bit_widths 里 0 = 普通字段）⇒ `u32 a:0; u32 b:3` 被静默排成两个 u32 单元
+            //   （size 变 8，正确应为 4），且 `:0` 字段能像普通字段一样读写。宽度必须 >= 1；
+            //   上界先卡 64（没有任何整数存储单元超过 64 位，也避免 (int)double 截断成 0 的 UB），
+            //   具体"超当前存储单元宽度"仍由语义层按类型给出更精确的报错。
+            double bwv = p->lex.current.num_val;
+            if (bwv < 1.0 || bwv > 64.0) {
+                error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                                 "位域宽度必须是 1..64 的整数（如 `u32 flags : 3`）—— "
+                                 "0 或超出存储单元宽度的写法不合法");
+                free(field_name);
+                type_free(field_type);
+                break;
+            }
+            bit_width = (int)bwv;
             lexer_next(&p->lex);   // 消费数字
         }
 

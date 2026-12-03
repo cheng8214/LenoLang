@@ -1334,5 +1334,18 @@ main() {
         + "main() { Runner r = new R(); print(_str(r.run(5))) }\n")
     ce.expect_ok(m15faceNulOk, "face 可空返回、实现非空不得误报", "6")
 
-    print("test_diag_error_batteries passed（144 例）")
+    // ---- cstruct 位域显式宽度 0 / 越界（2026-12-04 压测）----
+    //   `:0` 与"非位域"在 field_bit_widths 里都存 0，无法区分 ⇒ `u32 a:0; u32 b:3`
+    //   被静默排成两个 u32 单元（size 变 8，正确应为 4），`:0` 字段还能当普通字段读写。
+    var m15bfzero = dirs.join(m15dir, "m15_bitfield_zero.leno")
+    files.write(m15bfzero, "cstruct B { u32 a : 0; u32 b : 3 }\nmain() { print(_str(B.size())) }\n")
+    ce.expect_error(m15bfzero, "位域宽度写 0 要报错",
+        "位域宽度必须是 1..64 的整数", 1)
+    var m15bfok = dirs.join(m15dir, "m15_bitfield_ok.leno")
+    files.write(m15bfok,
+        "cstruct B { u32 a : 1; u32 b : 2; u32 c : 3 }\n"
+        + "main() { var f = B.malloc(); f.a = 1; f.b = 2; f.c = 5; print(_str(f.a) + _str(f.b) + _str(f.c)); f.free() }\n")
+    ce.expect_ok(m15bfok, "合法位域宽度 1..64 不得误报", "125")
+
+    print("test_diag_error_batteries passed（146 例）")
 }
