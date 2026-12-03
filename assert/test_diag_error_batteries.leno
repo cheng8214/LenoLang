@@ -1185,5 +1185,23 @@ main() {
         + "    print(_str(b.len()) + \":\" + _str(c) + \":\" + _str(d[0]))\n}\n")
     ce.expect_ok(m15cbextra_ok, "回调形参个数恰好匹配时不得误报", "3:6:1")
 
-    print("test_diag_error_batteries passed（128 例）")
+    // ---- reduce 回调的返回类型要能流回累加器（2026-12-03 压测）----
+    //   `reduce(func(int acc, int x) { return "s" }, 0)` 编译全绿，运行期第二回合
+    //   把 string 当 int 累加器传回（`_int(acc)` 才炸）。
+    var m15redret = dirs.join(m15dir, "m15_reduce_ret_bad.leno")
+    files.write(m15redret,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var r = a.reduce(func(int acc, int x) { return \"s\" }, 0)\n"
+        + "    print(r)\n}\n")
+    ce.expect_error(m15redret, "reduce 回调返回类型与累加器不兼容要报错",
+        "方法 'reduce' 的回调返回类型 string 要能赋给累加器形参 int", 3)
+    var m15redret_ok = dirs.join(m15dir, "m15_reduce_ret_ok.leno")
+    files.write(m15redret_ok,
+        "main() {\n    Array[int] a = [1, 2, 3]\n"
+        + "    int s = a.reduce(func(int acc, int x) { return acc + x }, 0)\n"
+        + "    float f = a.reduce(func(float acc, int x) { return acc + _float(x) }, 0)\n"
+        + "    print(_str(s) + \":\" + _str(f))\n}\n")
+    ce.expect_ok(m15redret_ok, "int / float 累加器的合法 reduce 不得误报", "6:6.0")
+
+    print("test_diag_error_batteries passed（130 例）")
 }

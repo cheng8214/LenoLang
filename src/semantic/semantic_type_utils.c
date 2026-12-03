@@ -1168,6 +1168,28 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
                     acc_expected, declared_acc, method_name, NULL, NULL));
         }
         if (need_free && acc_expected) type_free(acc_expected);
+
+        // ★ 2026-12-03（压测）：回调的**返回类型**必须能流回累加器形参 —— 下一次迭代
+        //   会把这个返回值当 acc 传回来。此前只查"形参能收初始值"，返回类型完全不看：
+        //   `a.reduce(func(int acc, int x) { return "s" }, 0)` 编译全绿，
+        //   运行期第二次调用把 string 塞进 int 形参（`_int(acc)` 才炸）✗。
+        //   face / enum / any / 泛型判不清的一律跳过（宁漏不误报）。
+        TypeInfo* rt = fn->return_type;
+        TypeInfo* acc_decl = fn->param_count > 0 ? fn->param_types[0] : NULL;
+        if (rt && acc_decl &&
+            rt->kind != TYPE_ANY && rt->kind != TYPE_GENERIC_PARAM &&
+            rt->kind != TYPE_UNKNOWN && rt->kind != TYPE_POISON &&
+            rt->kind != TYPE_FACE && rt->kind != TYPE_ENUM &&
+            acc_decl->kind != TYPE_ANY && acc_decl->kind != TYPE_GENERIC_PARAM &&
+            acc_decl->kind != TYPE_UNKNOWN && acc_decl->kind != TYPE_POISON &&
+            acc_decl->kind != TYPE_FACE && acc_decl->kind != TYPE_ENUM &&
+            !type_is_compatible(acc_decl, rt)) {
+            error_add_at_fmt(ERR_TYPE_MISMATCH, line, column, "%s",
+                format_type_error_text(
+                    "方法 'reduce' 的回调返回类型 %s2 要能赋给累加器形参 %s1 —— "
+                    "下一次迭代会把这个返回值当累加器传回来",
+                    acc_decl, rt, NULL, NULL, NULL));
+        }
     }
 
     for (int k = 0; k < elem_n; k++) {
