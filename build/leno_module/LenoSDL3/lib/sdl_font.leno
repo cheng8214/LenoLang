@@ -739,8 +739,20 @@ export func linux_font_find(): string {
     return ""
 }
 
+// ★ 2026-12-02：**全局 UI 字号缩放**（用户反馈：笔记本 / 小屏幕上字太大或太小）
+//   控件仍按各自的 `font_size` 请求，这里统一乘一个系数 ⇒ 一处生效、不必改几十个控件 ✗
+//   范围钳在 0.8–1.2：>1.2 时固定行高/按钮高会裁字（布局里那些 h 是写死的 ✓）
+export var UI_FONT_SCALE = 1.0
+
+export func set_ui_font_scale(float s) {
+    if s < 0.8 { s = 0.8 }
+    if s > 1.2 { s = 1.2 }
+    UI_FONT_SCALE = s
+}
+
 // 加载字体（自动尝试平台默认中文字体回退）
-export func createFontAuto(float ptsize): Font {
+export func createFontAuto(float reqsize): Font {
+    float ptsize = reqsize * UI_FONT_SCALE      // ★ 缩放只影响字形，布局宽高仍按控件自己的数 ✓
     // 应用指定的 UI 字体优先（见 setUiFont）；打不开就继续走平台回退链 ✓
     if _uiFontPath != "" {
         Font f0 = createFont(_uiFontPath, ptsize)

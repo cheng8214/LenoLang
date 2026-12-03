@@ -666,6 +666,8 @@ export func createFontAuto(float s): Font    { return fnt.createFontAuto(s) }
 export func acquireFont(string p, float s): Font    { return fnt.acquireFont(p, s) }
 export func acquireFontAuto(float s): Font         { return fnt.acquireFontAuto(s) }
 export func releaseFont(Font f)                     { fnt.releaseFont(f) }
+// ★ 2026-12-02：全局 UI 字号缩放（0.8–1.2；控件按各自 font_size 请求，这里统一乘系数）
+export func setUIFontScale(float s)                 { fnt.set_ui_font_scale(s) }
 // 按 face index 加载 ttc 里的第 n 个字面（0 = 第一个）
 // 全局 UI 字体覆盖：应用可换成雅黑 Light / 等线 / 自带 ttf ✓
 export func setUiFont(string p) { fnt.setUiFont(p) }
