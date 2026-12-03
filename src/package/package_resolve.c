@@ -29,8 +29,15 @@
  * 搜索路径列表
  * ============================================================================ */
 
-static char search_paths[MAX_SEARCH_PATHS][MAX_PATH_LEN];
+/* ★ 2026-12-03：固定数组改成**动态扩容**。
+ *   之前 MAX_SEARCH_PATHS=32，内置模块到 31 个就快触顶；新建的 LenoZlib 直接被静默丢弃，
+ *   症状是 `import "Zlib"` 报「未知的原生模块 'Zlib'」—— 和"模块没装"完全一样，排查极贵。
+ *   现在：按需翻倍；同一路径只登记一次；保留一个 4096 的硬上限防跑飞（真触到会打印警告）。 */
+static char (*search_paths)[MAX_PATH_LEN] = NULL;
 static int search_path_count = 0;
+static int search_path_cap = 0;
+
+#define SEARCH_PATH_HARD_CAP 4096
 
 /* T19 选项 2：**当前导入方所在目录**（含结尾分隔符）。裸文件名 import **先**查这里。
  * 为什么需要：搜索路径按包名字母序枚举 ⇒ 包 A 内部的 import "x.leno" 会被字母序靠前的
@@ -60,29 +67,45 @@ void package_set_importer_dir(const char* file_path) {
 }
 
 int package_search_path_add(const char* path) {
-    if (!path) return -1;
-    if (search_path_count >= MAX_SEARCH_PATHS) {
-        /* 触顶曾经完全静默 ⇒ 排后面的包"看起来像没装"（报「未知的原生模块 'X'」）。
-         * 这里至少留一句可见的警告，方便判断是路径上限而不是模块缺失。 */
-        fprintf(stderr, "[warn] 模块搜索路径已满（%d），忽略：%s\n",
-                MAX_SEARCH_PATHS, path);
-        return -1;
-    }
+    if (!path || !path[0]) return -1;
 
     size_t len = strlen(path);
     if (len >= MAX_PATH_LEN) len = MAX_PATH_LEN - 1;
 
-    memcpy(search_paths[search_path_count], path, len);
-    search_paths[search_path_count][len] = '\0';
-
-    /* 统一路径分隔符 */
+    char normalized[MAX_PATH_LEN];
+    memcpy(normalized, path, len);
+    normalized[len] = '\0';
 #ifdef _WIN32
-    for (int i = 0; search_paths[search_path_count][i]; i++) {
-        if (search_paths[search_path_count][i] == '/')
-            search_paths[search_path_count][i] = '\\';
+    for (size_t i = 0; normalized[i]; i++) {
+        if (normalized[i] == '/') normalized[i] = '\\';
     }
 #endif
 
+    /* 去重：内置目录与缓存目录经常重叠，重复登记只会拖慢查找 */
+    for (int i = 0; i < search_path_count; i++) {
+        if (strcmp(search_paths[i], normalized) == 0) return 0;
+    }
+
+    if (search_path_count >= SEARCH_PATH_HARD_CAP) {
+        fprintf(stderr, "[warn] 模块搜索路径超过硬上限（%d），忽略：%s\n",
+                SEARCH_PATH_HARD_CAP, normalized);
+        return -1;
+    }
+
+    if (search_path_count == search_path_cap) {
+        int newcap = search_path_cap > 0 ? search_path_cap * 2 : 16;
+        char (*grown)[MAX_PATH_LEN] =
+            (char(*)[MAX_PATH_LEN])realloc(search_paths, (size_t)newcap * MAX_PATH_LEN);
+        if (!grown) {
+            fprintf(stderr, "[warn] 模块搜索路径扩容失败（%d -> %d）：%s\n",
+                    search_path_cap, newcap, normalized);
+            return -1;
+        }
+        search_paths = grown;
+        search_path_cap = newcap;
+    }
+
+    memcpy(search_paths[search_path_count], normalized, strlen(normalized) + 1);
     search_path_count++;
     return 0;
 }
