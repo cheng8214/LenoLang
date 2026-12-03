@@ -60,7 +60,14 @@ void package_set_importer_dir(const char* file_path) {
 }
 
 int package_search_path_add(const char* path) {
-    if (search_path_count >= MAX_SEARCH_PATHS || !path) return -1;
+    if (!path) return -1;
+    if (search_path_count >= MAX_SEARCH_PATHS) {
+        /* 触顶曾经完全静默 ⇒ 排后面的包"看起来像没装"（报「未知的原生模块 'X'」）。
+         * 这里至少留一句可见的警告，方便判断是路径上限而不是模块缺失。 */
+        fprintf(stderr, "[warn] 模块搜索路径已满（%d），忽略：%s\n",
+                MAX_SEARCH_PATHS, path);
+        return -1;
+    }
 
     size_t len = strlen(path);
     if (len >= MAX_PATH_LEN) len = MAX_PATH_LEN - 1;

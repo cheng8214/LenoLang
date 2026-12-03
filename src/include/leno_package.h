@@ -253,7 +253,11 @@ void lockfile_free(PkgLockFile* lock);
  * 模块搜索路径
  * ============================================================================ */
 
-#define MAX_SEARCH_PATHS 32
+/* 32 → 128（2026-12-03）：内置模块已到 31 个（build/leno_module/<包>/lib 各占一条），
+ *   再装新模块/加全局缓存路径就会触顶；触顶时 package_search_path_add 静默返回 -1 ⇒
+ *   排在后面的包**找不到**（症状是「未知的原生模块 'X'」，与"模块没装"看起来一样）。
+ *   这里放大到 128，并在 add 处加了溢出警告（见 package_resolve.c）。 */
+#define MAX_SEARCH_PATHS 128
 
 /**
  * 根据源文件路径向上查找 leno.toml，返回项目根目录的绝对路径。

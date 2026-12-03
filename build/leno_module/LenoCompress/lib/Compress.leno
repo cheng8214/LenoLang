@@ -24,20 +24,30 @@
 //   int c = z.crc32("123456789")   // 3421780262
 import "compress_inflate.leno" as inf
 import "compress_crc.leno" as crc
-import "compress_deflate.leno" as dfl
+import "Zlib" as nz
+import strings
 import "Result" as res
 use res.Result
 use inf.Inflated
 
-// ==================== 解压 ====================
-// gzip（RFC1952）：头 + DEFLATE + trailer（ISIZE 校验；不做 CRC32）
-export func gunzip(string raw): Result[Inflated] { return inf.gunzip(raw) }
+// 解压一律走原生库（zlib 1.3.1）：2026-12-03 起不再保留纯 Leno 回退
+func _inflateNative(string raw, int wbits): Result[Inflated] {
+    try {
+        var d = _str(nz.decompress(raw, wbits, 0))
+        return inf.okInflated(d, raw.byte_len(), d.byte_len())
+    } catch e {
+        return inf.errInflated(_str(e.msg))
+    }
+}
 
-// zlib（RFC1950）：2 字节头 + DEFLATE + 4 字节 adler32（不校验 adler32）
-export func inflateZlib(string raw): Result[Inflated] { return inf.inflateZlib(raw) }
+// gzip（RFC1952）：头 + DEFLATE + trailer（ISIZE 校验）
+export func gunzip(string raw): Result[Inflated] { return _inflateNative(raw, 31) }
 
-// 裸 DEFLATE 流（RFC1951，无头无尾）—— zip 条目 / PNG IDAT 都是这个
-export func inflateRaw(string raw): Result[Inflated] { return inf.inflateRaw(raw) }
+// zlib（RFC1950）
+export func inflateZlib(string raw): Result[Inflated] { return _inflateNative(raw, 15) }
+
+// 裸 DEFLATE 流（RFC1951）
+export func inflateRaw(string raw): Result[Inflated] { return _inflateNative(raw, -15) }
 
 // 魔数判断
 export func isGzip(string raw): bool { return inf.isGzip(raw) }
@@ -46,18 +56,18 @@ export func isGzip(string raw): bool { return inf.isGzip(raw) }
 export func rfcTableCheck(): string { return inf.rfcTableCheck() }
 
 // ==================== 压缩 ====================
-// 裸 DEFLATE（fixed Huffman + LZ77；zip 条目/XLSX 用）
-export func deflateRaw(string s): string { return dfl.deflate_raw(s) }
-export func deflateLevel(string s, int level): string { return dfl.deflate_level(s, level) }
+// 裸 DEFLATE（zip 条目/XLSX 用）：原生 zlib
+export func deflateRaw(string s): string { return _str(nz.deflateRaw(s, 6)) }
+export func deflateLevel(string s, int level): string { return _str(nz.deflateRaw(s, level)) }
 
 // gzip（RFC1952）：头 + DEFLATE + CRC32/ISIZE
-export func gzip(string s): string { return dfl.gzip(s) }
+export func gzip(string s): string { return _str(nz.gzip(s, 6)) }
 
 // zlib（RFC1950）：头 + DEFLATE + adler32
-export func zlib(string s): string { return dfl.zlib(s) }
+export func zlib(string s): string { return _str(nz.zlibWrap(s, 6)) }
 
 // ==================== 校验和 ====================
-export func crc32(string s): int { return crc.crc32(s) }
-export func crc32Bytes(Array[int] bs): int { return crc.crc32_bytes(bs) }
+export func crc32(string s): int { return _int(nz.crc32(s, 0)) }
+export func crc32Bytes(Array[int] bs): int { return _int(nz.crc32(strings.from_bytes(bs), 0)) }
 export func crcTableEntry(int i): int { return crc.table_entry(i) }
 export func adler32(string s): int { return crc.adler32(s) }

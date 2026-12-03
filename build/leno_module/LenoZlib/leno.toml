@@ -1,0 +1,12 @@
+[package]
+name = "LenoZlib"
+version = "1.0.0"
+description = "Leno zlib 模块：deflate/inflate（raw/zlib/gzip）+ CRC32，原生实现（zlib 1.3.1），供 LenoCompress/LenoZip/LenoXLSX 共用"
+authors = ""
+license = "Zlib"
+
+[modules]
+root = "lib"
+
+[native-libs.zlib_native]
+win   = "lib/win/zlib_native.dll"

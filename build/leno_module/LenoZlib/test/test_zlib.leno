@@ -1,0 +1,29 @@
+// LenoZlib 基础校验：往返 + CRC + 与 Python zlib 的固定向量互通
+//   跑：build\leno.exe build\leno_module\LenoZlib\test\test_zlib.leno build\leno_module\LenoZlib\test
+import strings
+import "Zlib" as z
+
+func hx(string h): string { return strings.from_bytes(strings.to_bytes(strings.from_hex(h))) }
+
+main() {
+    print("available = " + _str(z.available()))
+    if not z.available() { throw "zlib_native 未加载：" + z.loadError() }
+
+    // CRC32 标准向量
+    assert_eq(z.crc32("123456789", 0), 3421780262)
+
+    // 三种包装往返（含空串 / 短串 / 可压长串）
+    Array[string] cases = ["", "a", "hello leno", strings.rep("leno zlib ", 1000)]
+    for cases to s {
+        assert_eq(z.inflateRaw(z.deflateRaw(s, 6), 0), s)
+        assert_eq(z.zlibUnwrap(z.zlibWrap(s, 6), 0), s)
+        assert_eq(z.gunzip(z.gzip(s, 6), 0), s)
+    }
+
+    // 固定向量：Python zlib.compress(b"leno zlib", 6)
+    assert_eq(z.zlibWrap("leno zlib", 6), hx("789ccb49cdcb57a8cac94c020011990380"))
+    // 反方向：能解 Python 生成的 zlib 流
+    assert_eq(z.zlibUnwrap(hx("789ccb49cdcb57a8cac94c020011990380"), 0), "leno zlib")
+
+    print("test_zlib passed")
+}

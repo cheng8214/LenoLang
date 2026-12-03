@@ -57,6 +57,12 @@ func _okInflated(string data, int inB, int outB): Result[Inflated] {
     return res.ok(d)
 }
 
+// 门面切到原生库时也要构造同样的 Result（保持 API 不变）
+export func okInflated(string data, int inB, int outB): Result[Inflated] {
+    return _okInflated(data, inB, outB)
+}
+export func errInflated(string msg): Result[Inflated] { return _errInflated(msg) }
+
 // 解压失败一律 PARSE："这串字节不是（或不完整）一个 gzip/zlib/deflate 流"
 func _errInflated(string msg): Result[Inflated] {
     return res.err[Inflated](res.ErrCode.PARSE, msg)

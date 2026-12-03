@@ -1,11 +1,13 @@
 [package]
 name = "LenoCompress"
 version = "0.2.0"
-description = "Leno compression module: pure-Leno DEFLATE/gzip/zlib inflate + CRC32"
+description = "Leno compression module: deflate/inflate (raw/zlib/gzip) + CRC32，压缩核走 LenoZlib 的原生 zlib 1.3.1"
 authors = ""
 license = "Apache-2.0"
 
 [modules]
 root = "lib"
 
-# 纯 Leno，无原生库
+# 压缩核走 LenoZlib 的原生 zlib（DLL/SO）；缺失时回退纯 Leno 实现
+[requires]
+LenoZlib = ">=1.0.0"

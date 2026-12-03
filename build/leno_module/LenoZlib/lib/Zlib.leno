@@ -1,0 +1,126 @@
+// Zlib.leno —— zlib 1.3.1 的门面（原生库 zlib_native.dll / .so）
+//
+// 用途：给 LenoCompress / LenoZip / LenoXLSX / LenoTar 提供**同一份** deflate/inflate，
+//   避免每个模块各写一套、边界（wbits / cap / 错误码）不一致。
+//
+// 口径：
+//   · 数据一律是"字节串"（Leno 的 string 本身就是字节串）
+//   · wbits: 15 = zlib 包装、-15 = raw deflate、31 = gzip
+//   · crc32 的初值传 0；分块累加时把上一次结果传回来
+import ffi
+import dirs
+
+clib zlib_native {
+    i32 zl_version()
+    i32 zl_bound(i32 n)
+    i32 zl_compress(i32 level, i32 wbits, str8 src, i32 n, Ptr[u8] out, i32 cap)
+    i32 zl_decompress(i32 wbits, str8 src, i32 n, Ptr[u8] out, i32 cap)
+    u32 zl_crc32(u32 crc, str8 data, i32 n)
+}
+
+zlib_native g_lib = null
+var g_tried = false
+var g_ok = -1
+var g_why = ""
+
+func _rel(): string {
+    if _os() == "windows" { return "win/zlib_native.dll" }
+    return "linux/zlib_native.so"
+}
+
+func _bare(): string {
+    if _os() == "windows" { return "zlib_native.dll" }
+    return "zlib_native.so"
+}
+
+func _try(string p): zlib_native {
+    try {
+        return ffi.load(p)
+    } catch e {
+        g_why = _str(e)
+        return null
+    }
+}
+
+func _load(): zlib_native {
+    if g_tried { return g_lib }
+    g_tried = true
+    Array[string] cands = []
+    cands.add(_rel())
+    cands.add(dirs.join("lib", _rel()))
+    cands.add(dirs.join(dirs.join("build", "leno_module"), dirs.join("LenoZlib", dirs.join("lib", _rel()))))
+    cands.add(_bare())
+    for cands to p {
+        var lib = _try(p)
+        if lib != null { g_lib = lib; return g_lib }
+    }
+    return null
+}
+
+export func available(): bool {
+    if g_ok >= 0 { return g_ok == 1 }
+    var lib = _load()
+    if lib == null { g_ok = 0; return false }
+    try {
+        g_ok = 0
+        if lib.zl_version() >= 1 { g_ok = 1 }
+    } catch e {
+        g_why = _str(e)
+        g_lib = null
+        g_ok = 0
+    }
+    return g_ok == 1
+}
+
+export func loadError(): string { return g_why }
+
+func _need() {
+    if not available() { throw "LenoZlib：zlib_native 未加载（" + g_why + "）" }
+}
+
+// level: 0=不压, 1..9；wbits 见文件头
+export func compress(string data, int level, int wbits): string {
+    _need()
+    int n = data.byte_len()
+    int cap = _load().zl_bound(n)
+    Ptr[u8] p = ffi.malloc(cap)
+    int m = _load().zl_compress(level, wbits, data, n, p, cap)
+    if m < 0 { ffi.free(p); throw "LenoZlib：压缩失败（level=" + _str(level) + "）" }
+    var out = _str(ffi.read_bytes(p, 0, m))
+    ffi.free(p)
+    return out
+}
+
+// hint：已知解压后大小就传（ZIP 的 uncompressed size）；未知传 0，内部按 4 倍/翻倍试探
+export func decompress(string data, int wbits, int hint): string {
+    _need()
+    int cap = hint
+    if cap < 1024 { cap = data.byte_len() * 4 }
+    if cap < 1024 { cap = 1024 }
+    while cap <= 1073741824 {
+        Ptr[u8] p = ffi.malloc(cap)
+        int m = _load().zl_decompress(wbits, data, data.byte_len(), p, cap)
+        if m >= 0 {
+            var out = _str(ffi.read_bytes(p, 0, m))
+            ffi.free(p)
+            return out
+        }
+        ffi.free(p)
+        if m != -2 { throw "LenoZlib：解压失败（数据损坏或 wbits 不对）" }
+        cap = cap * 2
+    }
+    throw "LenoZlib：解压输出超过 1GB"
+}
+
+export func crc32(string data, int seed): int {
+    _need()
+    return _load().zl_crc32(seed, data, data.byte_len())
+}
+
+// ==================== 常用包装（Leno 没有默认参数，调用方显式给 level/hint）====================
+export func gzip(string data, int level): string { return compress(data, level, 31) }
+export func gunzip(string data, int hint): string { return decompress(data, 31, hint) }
+export func zlibWrap(string data, int level): string { return compress(data, level, 15) }
+export func zlibUnwrap(string data, int hint): string { return decompress(data, 15, hint) }
+export func deflateRaw(string data, int level): string { return compress(data, level, -15) }
+export func inflateRaw(string data, int hint): string { return decompress(data, -15, hint) }
