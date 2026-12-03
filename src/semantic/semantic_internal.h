@@ -44,6 +44,11 @@ TypeInfo* infer_field_type(Semantic* s, TypeInfo* obj_type, const char* field_na
 //     （u8/i8/…，供"字面量写越界"检查），out_elem 是已映射成 Leno 类型的版本。
 int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem,
                             TypeKind* out_raw, int* out_dim);
+
+// cstruct 字段的位域宽度（0 = 非位域；唯一实现，2026-12-03 压测）。
+//   宽度只存在 AST 的 cstruct 定义里（Symbol 的字段类型只剩 u32/i32）⇒ 字面量写越界检查回 AST 找。
+int sem_cstruct_field_bit_width(Semantic* s, const char* cstruct_name,
+                                const char* field_name, int* out_width);
 // 「struct 有没有这个方法」的唯一判据（2026-10-28）：func_table 的 "Struct::method"（含跨模块
 //   占位符）+ struct 定义 AST 的 methods[]。给"成员方法当函数值取"那类检查用
 //   （`h.track_row_like` 在访问器与推断两条路上都要判，见 LenoDocsSrc/site/待修_编译与语义问题.html §3）

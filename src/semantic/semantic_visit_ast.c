@@ -1858,6 +1858,38 @@ static void sw_check_dup_cases(Ast* sw) {
 //   另外解析器侧也加了硬上限（长二元链 400 项、语法嵌套 256 层），这里是**兜底**。
 #define SEM_MAX_AST_DEPTH 400
 
+// cstruct 字段的**位域宽度**（0 = 非位域）—— 2026-12-03 压测。
+//   位域宽度只存在 AST 的 cstruct 定义里（Symbol.struct_field_types 只剩 u32/i32 宽类型，
+//   宽度已丢）⇒ 字面量写越界检查必须回 AST 找。找到定义返回 1，*out_width 为宽度。
+int sem_cstruct_field_bit_width(Semantic* s, const char* cstruct_name,
+                                const char* field_name, int* out_width) {
+    if (!s || !s->root || !cstruct_name || !field_name) return 0;
+    for (int si = 0; si < s->root->u.block.count; si++) {
+        Ast* stmt = s->root->u.block.items[si];
+        Ast* cdef_ast = NULL;
+        if (!stmt) continue;
+        if (stmt->kind == AST_CSTRUCT_DEF) {
+            cdef_ast = stmt;
+        } else if (stmt->kind == AST_EXPORT && stmt->u.export.decl &&
+                   stmt->u.export.decl->kind == AST_CSTRUCT_DEF) {
+            cdef_ast = stmt->u.export.decl;
+        }
+        if (!cdef_ast || !cdef_ast->u.cstruct_def.name) continue;
+        if (strcmp(cdef_ast->u.cstruct_def.name, cstruct_name) != 0) continue;
+        for (int fi = 0; fi < cdef_ast->u.cstruct_def.field_count; fi++) {
+            const char* fn = cdef_ast->u.cstruct_def.field_names
+                                 ? cdef_ast->u.cstruct_def.field_names[fi] : NULL;
+            if (!fn || strcmp(fn, field_name) != 0) continue;
+            int w = cdef_ast->u.cstruct_def.field_bit_widths
+                        ? cdef_ast->u.cstruct_def.field_bit_widths[fi] : 0;
+            *out_width = w;
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 // 表达式里是否含函数调用 —— 给"把纯读操作折叠成常量"的地方做**安全前提**判断
 //   （唯一用户：cstruct 数组字段的 `.len()`，长度编译期已知 ⇒ 折成 int 字面量；
 //     若接收者表达式里有调用 `f().data.len()`，折叠会把 f() 的副作用一起丢掉）。

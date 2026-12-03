@@ -661,8 +661,32 @@
                                 if (neg) dv = -dv;
                                 long long lo = 0, hi = 0;
                                 const char* tn = NULL;
-                                if (sem_cstruct_int_range(fk, &lo, &hi, &tn) &&
-                                    (dv < (double)lo || dv > (double)hi)) {
+                                // ★ 2026-12-03（压测）：**位域**按声明宽度判（`u32 x : 3`
+                                //   的宽度只存在 AST 里；Symbol 的字段类型只剩 u32 宽类型）——
+                                //   实测 `t.x = 9` 静默存成 1、`i8 y : 3` 写 5 静默变 -3。
+                                int bw = 0;
+                                sem_cstruct_field_bit_width(s, rt->struct_name, fname, &bw);
+                                int has_range = sem_cstruct_int_range(fk, &lo, &hi, &tn);
+                                if (bw >= 1 && bw <= 62) {
+                                    int is_signed = (fk == TYPE_I8 || fk == TYPE_I16 ||
+                                                     fk == TYPE_I32 || fk == TYPE_I64);
+                                    if (is_signed) {
+                                        hi = (1LL << (bw - 1)) - 1;
+                                        lo = -(1LL << (bw - 1));
+                                    } else {
+                                        lo = 0;
+                                        hi = (1LL << bw) - 1;
+                                    }
+                                    if (dv < (double)lo || dv > (double)hi) {
+                                        // 位域截断是**有意支持**的语义（test_cstruct_bitfield 就断言
+                                        // `f.b = 7`（2 位）得 3）⇒ 用警告提示，不打断既有代码。
+                                        warning_add_at_fmt(WARN_BITFIELD_OVERRANGE, ast->line, ast->column,
+                                            "cstruct 位域写入超出声明宽度：'%s' 是 %s : %d 位，"
+                                            "只能存 %lld ~ %lld，这里写的是 %.17g —— "
+                                            "运行期会按位截断成另一个值；请自己夹紧（min/max）",
+                                            fname, tn ? tn : "整型", bw, lo, hi, dv);
+                                    }
+                                } else if (has_range && (dv < (double)lo || dv > (double)hi)) {
                                     error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                                         "cstruct 字段写越界：'%s' 是 %s，只能存 %lld ~ %lld，"
                                         "这里写的是 %.17g —— 运行期会被**静默截断**成另一个值（不报错）；"

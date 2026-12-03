@@ -1127,6 +1127,18 @@ main() {
         + "    var w = Buffer.malloc_array(1)\n    w[0].data[1] = 255\n"
         + "    print(_str(b.data[0]) + \":\" + _str(w[0].data[1]))\n}\n")
     ce.expect_ok(m15csarr_ok, "cstruct 数组字段元素边界内写入不得误报", "201:255")
+    // 位域写越界（同族的第三种形态）：宽度只存在 AST 定义里，Symbol 只剩 u32/i32
+    var m15csbf = dirs.join(m15dir, "m15_cstruct_bitfield_bad.leno")
+    files.write(m15csbf,
+        "cstruct Flags { u32 x : 3 }\nmain() {\n    var f = Flags.malloc()\n"
+        + "    f.x = 9\n    print(_str(f.x))\n}\n")
+    ce.expect_warning(m15csbf, "cstruct 位域写超宽要警告（u32 : 3 只能 0~7）",
+        "cstruct 位域写入超出声明宽度：'x' 是 u32 : 3 位，只能存 0 ~ 7", 4)
+    var m15csbf_ok = dirs.join(m15dir, "m15_cstruct_bitfield_ok.leno")
+    files.write(m15csbf_ok,
+        "cstruct Flags { u32 x : 3; i8 y : 3 }\nmain() {\n    var f = Flags.malloc()\n"
+        + "    f.x = 7\n    f.y = -4\n    print(_str(f.x) + \":\" + _str(f.y))\n}\n")
+    ce.expect_ok(m15csbf_ok, "cstruct 位域边界内写入不得误报", "7:-4")
 
-    print("test_diag_error_batteries passed（121 例）")
+    print("test_diag_error_batteries passed（123 例）")
 }
