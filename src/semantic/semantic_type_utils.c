@@ -1118,6 +1118,22 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
         }
     }
 
+    // ★ 2026-12-03（压测）：回调声明了**多于运行期实际传入**的形参 ⇒ 多出来的恒为 null。
+    //   实测 `map(func(int x, int i, string z) { return z + "!" })` 静默产出 "null!"。
+    //   map / filter / sort 传 2 个，reduce 传 3 个；用警告（不打断既有代码）。
+    {
+        int max_params = (strcmp(method_name, "reduce") == 0) ? 3 : 2;
+        if (fn->param_count > max_params) {
+            warning_add_at_fmt(WARN_CALLBACK_EXTRA_PARAM, line, column,
+                "方法 '%s' 的回调只接收 %d 个参数（%s），实际声明了 %d 个 —— "
+                "第 %d 个及之后的形参运行期恒为 null；请删掉多余的形参",
+                method_name, max_params,
+                (max_params == 3) ? "累加器、元素、索引"
+                                  : ((strcmp(method_name, "sort") == 0) ? "a、b" : "元素、索引"),
+                fn->param_count, max_params + 1);
+        }
+    }
+
     // ★ 2026-12-03（压测）：sort 比较器必须能收 **(a, b)** 两个参数；只声明 1 个时
     //   运行期第二个形参是 null（比较器拿不到 b，排序结果无意义），静态却零诊断。
     if (strcmp(method_name, "sort") == 0 && fn->param_count < 2) {

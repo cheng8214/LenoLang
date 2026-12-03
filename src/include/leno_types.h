@@ -302,6 +302,11 @@ typedef enum {
                                 //   `1 == "1"` 编译通过，运行期按类型标记比较 ⇒ **恒 false**
                                 //   （`1 != "1"` 恒 true），不报错。两侧类型都确知且不兼容
                                 //   （数值互比除外）时提示 —— 这类比较几乎必然是写错了类型。
+    WARN_CALLBACK_EXTRA_PARAM,  // **Array 回调声明了多余形参**（2026-12-03 加）：
+                                //   map/filter 只传 (元素, 索引)、sort 传 (a, b)、reduce 传
+                                //   (累加器, 元素, 索引)；多出来的形参运行期恒为 null ——
+                                //   `func(int x, int i, string z) { return z + "!" }` 会静默
+                                //   产出 "null!"。用警告（不打断既有代码）。
     WARN_BITFIELD_OVERRANGE,    // **cstruct 位域写入的字面量超出声明宽度**（2026-12-03 加）：
                                 //   `u32 x : 3` 写 `t.x = 9` 运行期按位截断成 1；`i8 y : 3`
                                 //   写 5 变 -3。截断是**有意支持**的语义（assert/

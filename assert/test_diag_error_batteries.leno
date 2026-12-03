@@ -1166,5 +1166,24 @@ main() {
         + "    print(_str(a.sum()) + \":\" + _str(b.sum()) + \":\" + _str(e.sum()))\n}\n")
     ce.expect_ok(m15sum_ok, "数字 / enum 数组 sum() 不得误报", "3.0:1.5:3.0")
 
-    print("test_diag_error_batteries passed（126 例）")
+    // ---- Array 回调声明了多余形参 ⇒ 多出来的恒为 null（2026-12-03 压测）----
+    //   map/filter/sort 只传 2 个、reduce 传 3 个；实测 `map(func(int x,int i,string z)
+    //   { return z + "!" })` 静默产出 "null!"（string 拼接把 null 变成 "null"）。
+    var m15cbextra = dirs.join(m15dir, "m15_cb_extra_param.leno")
+    files.write(m15cbextra,
+        "main() {\n    Array[int] a = [1, 2]\n"
+        + "    var b = a.map(func(int x, int i, string z) { return z + \"!\" })\n"
+        + "    print(b.join(\",\"))\n}\n")
+    ce.expect_warning(m15cbextra, "map 回调多声明形参要警告（运行期恒为 null）",
+        "回调只接收 2 个参数（元素、索引）", 3)
+    var m15cbextra_ok = dirs.join(m15dir, "m15_cb_arity_ok.leno")
+    files.write(m15cbextra_ok,
+        "main() {\n    Array[int] a = [1, 2, 3]\n"
+        + "    var b = a.map(func(int x, int i) { return x })\n"
+        + "    var c = a.reduce(func(int acc, int x, int i) { return acc + x }, 0)\n"
+        + "    Array[int] d = [2, 1]\n    d.sort(func(int x, int y) { return x - y })\n"
+        + "    print(_str(b.len()) + \":\" + _str(c) + \":\" + _str(d[0]))\n}\n")
+    ce.expect_ok(m15cbextra_ok, "回调形参个数恰好匹配时不得误报", "3:6:1")
+
+    print("test_diag_error_batteries passed（128 例）")
 }
