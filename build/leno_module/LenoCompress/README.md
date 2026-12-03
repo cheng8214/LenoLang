@@ -1,7 +1,10 @@
-# LenoCompress v0.2.0
+# LenoCompress v0.3.0
 
-Leno 的压缩模块（**纯 Leno，零原生依赖**）：gzip / zlib / 裸 DEFLATE 的**压缩与解压**，
-外加 CRC32 / Adler-32。
+Leno 的压缩模块：gzip / zlib / 裸 DEFLATE 的**压缩与解压**，外加 CRC32 / Adler-32。
+
+> 2026-12-03 起压缩核换成 **LenoZlib 里的原生 zlib 1.3.1**（DLL/SO）：
+> 之前是纯 Leno 的 fixed-Huffman 实现（约 9 MB/s），现在 1 MB 只要几毫秒。
+> 纯 Leno 实现保留作参考，但**不再参与运行**（`false` 分支已删除，缺库直接报错）。
 
 ```leno
 import "Compress" as z
@@ -37,35 +40,33 @@ int a = z.adler32("abc")           // 38600999
 | `crc32(s)` / `crc32Bytes(Array[int])` / `adler32(s)` | 校验和 |
 | `rfcTableCheck()` | 内部 Huffman 码表自检（空串 = 正常） |
 
-## 压缩实现（v0.2.0 新增）
+## 压缩实现（v0.3.0：原生 zlib）
 
-- **fixed Huffman（BTYPE=01）+ LZ77**，单个 BFINAL 块
-  - 窗口 32KB、最小匹配 3、最大 258、哈希 8192 槽（3 字节）
-  - `level 1`：只试最近一次出现；`level 2`（默认）：顺链最多 32 个候选
-- 为什么先不做 dynamic Huffman：要多算码长、构树、把码表写进流里，复杂度约 3 倍；
-  而 fixed 对 XML/CSV/JSON 这类重复度高的文本已能到 **10–50 倍**（实测见下）。
-  解码端本来就支持 fixed/dynamic 两种 ⇒ 我们压的流、别人压的流走同一套解码路径。
-- 已知取舍：不做**惰性匹配**（lazy matching），所以对"半重复"文本比 zlib 略差；
-  不做多块 / 字典 / 多线程。
+- 全部走 `LenoZlib` 的 `zlib_native`（zlib 1.3.1）：
+  - `deflateRaw` → `deflate(level=6, wbits=-15)`
+  - `gzip` → `deflate(wbits=31)`；`zlib` → `deflate(wbits=15)`
+  - 解压 `wbits` 同理（-15 / 31 / 15）
+- 默认压缩级 6；`deflateLevel(s, level)` 可指定 1..9
+- 纯 Leno 的 fixed-Huffman 实现（`compress_deflate.leno`）保留作**参考/对拍**，运行期不再调用；
+  `compress_inflate.leno` 只保留 `isGzip` / `rfcTableCheck` 这类工具函数
+- ⚠ 原生库是**必需**的：缺失时 `deflate*/gzip/zlib/inflate*` 直接抛错，不再静默回退
 
-## 解压实现（0.1.0）
+## 解压实现（保留的纯 Leno 部分）
 
-- 支持 stored(00) / fixed(01) / dynamic(10) 三种块、多块流
-- gzip 头可选字段 FEXTRA / FNAME / FCOMMENT / FHCRC 跳过
-- 只查结构（魔数、块类型、码长合法性、回拷距离、ISIZE），**不校验 CRC32/adler32**
+- `isGzip` 判断魔数、`rfcTableCheck` 自检码表（不参与解压主路径）
+- 解压主路径已换成原生 inflate（支持 stored/fixed/dynamic 多块流）
 - 不做多成员"连接式" gzip（只解第一个成员）
 
-## 实测（Windows x64）
+## 实测（Windows x64，原生 zlib）
 
-| 输入 | 原文 | deflate | 比例 |
-|---|---|---|---|
-| 重复文本（20KB） | 19,500 B | 203 B | 1.0% |
-| 中文重复段落 | 10,600 B | 145 B | 1.4% |
-| 类 JSON 重复行 | 6,000 B | 112 B | 1.9% |
-| 字节序列 0..255 × 16 | 4,096 B | 308 B | 7.5% |
-| 78KB 混合文本 | 78,000 B | 685 B | **压缩耗时 ≈ 8 ms** |
+| 场景 | 之前（纯 Leno） | 现在 |
+|---|---|---|
+| Zip 写 800KB 可压文本 | 85 ms | **6 ms** |
+| Zip 读同包 | 40 ms | **6 ms** |
+| 3.9MB 文本 → tar.gz | — | **17 ms**（含 gzip） |
+| 同包解压解包 | — | **8 ms** |
 
-> 空输入压出 2 字节、1 字节输入压出 3 字节 —— DEFLATE 的最小开销，正常现象。
+> 压缩率同步变好（同一 800KB 文本：6482 B → 2130 B），因为 zlib 用 dynamic Huffman + 惰性匹配。
 
 ## 验证
 
@@ -93,6 +94,6 @@ python build\leno_module\LenoCompress\test\dev_crosscheck_python.py
 
 ## 下一步
 
-- dynamic Huffman（码长 RLE + 码表），预计比 fixed 再省 20–40%
-- 惰性匹配 / 匹配长度上限调优
-- 解压侧补 CRC32 校验（现在为性能省略）
+- 可选：gzip 多成员、CRC 校验开关（zlib 已内置校验，默认交给它）
+- Linux `.so` 产出后，把 `LenoZlib` 的 linux 键补进 `leno.toml`（当前只有 win）
+- 纯 Leno 实现只作参考，不再规划性能改进

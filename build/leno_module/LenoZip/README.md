@@ -1,7 +1,10 @@
 # LenoZip v0.2.0
 
-Leno 的 ZIP 归档模块（**纯 Leno，零原生依赖**）。读写都支持 stored + deflate；
-**写默认 deflate**（`compress=false` 退回 stored）。
+Leno 的 ZIP 归档模块（容器逻辑纯 Leno；deflate/inflate 走 **LenoCompress → LenoZlib 的原生 zlib**）。
+读写都支持 stored + deflate；**写默认 deflate**（`compress=false` 退回 stored）。
+
+> 2026-12-03：压缩核换成原生后，800 KB 文本压缩 85ms → **6ms**、解压 40ms → **6ms**，
+> 且输出更小（6482B → 2130B）。API 未变。
 
 ```leno
 import "Zip" as zip

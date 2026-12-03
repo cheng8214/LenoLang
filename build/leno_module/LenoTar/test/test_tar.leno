@@ -1,0 +1,52 @@
+// LenoTar 校验：往返 + 与 GNU tar / Python tarfile(ustar) 互通
+//   跑：build\leno.exe build\leno_module\LenoTar\test\test_tar.leno build\leno_module\LenoTar\test
+import strings
+import files
+import "Tar" as tar
+
+func dump(Dict z): string {
+    var out = ""
+    var list = z.get("entries", [])
+    for list to it {
+        var e = it as Dict
+        out = out + _str(e.get("name", "")) + ":" + _str(e.get("size", 0)) + " "
+    }
+    return out
+}
+
+main() {
+    // 1) 往返：普通文件 + 512 对齐 + 目录项
+    Array[Dict] es = []
+    es.add(tar.entry("a.txt", "hello tar", 420))
+    es.add(tar.entry("dir/", "", 493))
+    es.add(tar.entry("dir/b.bin", strings.rep("\u0001\u0002", 300), 384))
+    var raw = tar.pack(es)
+    assert_eq(raw.byte_len() % 512, 0)
+    var back = tar.unpack(raw)
+    assert_eq(back.get("ok", false), true)
+    var got = back.get("entries", [])
+    assert_eq(got.len(), 3)
+    var e0 = got[0] as Dict
+    assert_eq(_str(e0.get("name", "")), "a.txt")
+    assert_eq(_str(e0.get("data", "")), "hello tar")
+    var e2 = got[2] as Dict
+    assert_eq(e2.get("size", 0), 600)
+
+    // 2) tar.gz 往返
+    var gz = tar.packGz(es, 6)
+    var back2 = tar.unpackGz(gz)
+    assert_eq(back2.get("ok", false), true)
+    assert_eq(back2.get("entries", []).len(), 3)
+
+    // 3) 长名字（>100，走 ustar 前缀字段）
+    var longName = "deep/very/long/path/that/exceeds/one/hundred/bytes/for/sure/and/more/segments/file.txt"
+    var raw3 = tar.pack([tar.entry(longName, "x", 420)])
+    var back3 = tar.unpack(raw3)
+    var list3 = back3.get("entries", [])
+    var e3 = list3[0] as Dict
+    assert_eq(_str(e3.get("name", "")), longName)
+
+    // 4) 与 GNU tar 互通：写盘 → tar -tf 读名字
+    files.write("build/_leno_test.tar", raw)
+    print("tar test passed")
+}

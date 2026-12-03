@@ -1,0 +1,13 @@
+[package]
+name = "LenoTar"
+version = "1.0.0"
+description = "Leno tar 模块：ustar 打包/解包 + tar.gz（gzip 走 LenoZlib 原生 zlib）"
+authors = ""
+license = "Apache-2.0"
+
+[modules]
+root = "lib"
+
+# 压缩/解压走 LenoZlib（原生 zlib）；本模块不直接依赖原生库
+[requires]
+LenoZlib = ">=1.0.0"
