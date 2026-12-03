@@ -1194,7 +1194,31 @@
                         Ast* cv = ast->u.switch_.cases[i].values.items[j];
                         // ★ 2026-11-02（C4）：区间 case（`case 1 to 3`）整体不是"单值"，
                         //   它的端点类型由 codegen 的比较链负责，这里不参与「值 + 类型」匹配判定。
-                        if (cv->kind == AST_RANGE) continue;
+                        // ★ 2026-12-03（压测）：但**主题类型 / 空区间**仍要在这里判 ——
+                        //   区间只在数值 / enum 主题上生效；`switch s`（string）配 `case 1:2`
+                        //   （甚至 `case "a":"c"`）此前编译全绿、运行期永远不命中 ✗；
+                        //   空区间（`case 9:3`）同样永远不命中，与 `for 5:1` 的「空循环」同族 ✗
+                        if (cv->kind == AST_RANGE) {
+                            if (!sk_num) {
+                                warning_add_at_fmt(WARN_SWITCH_CASE_TYPE, cv->line, cv->column,
+                                    "case 区间只在数值 / enum 主题上生效，但 switch 表达式的类型是 %s —— "
+                                    "这个区间**永远不会命中**；请改成同类型的值，或按类型分支 `case is ...`",
+                                    type_kind_to_string(sk));
+                            } else {
+                                long long lo = 0, hi = 0;
+                                if (ast_const_int(cv->u.range.start, &lo) &&
+                                    ast_const_int(cv->u.range.end, &hi)) {
+                                    int empty = cv->u.range.inclusive ? (lo > hi) : (lo >= hi);
+                                    if (empty) {
+                                        warning_add_at_fmt(WARN_SWITCH_CASE_TYPE, cv->line, cv->column,
+                                            "case 区间 %lld:%lld 是空区间 —— 这个分支**永远不会命中**；"
+                                            "请改成有效的区间（闭区间写成 `case 1:5`）",
+                                            lo, hi);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         TypeInfo* cv_type = cv->cached_type;
                         int owned = 0;
                         if (!cv_type) { cv_type = infer_expr_type(s, cv); owned = 1; }

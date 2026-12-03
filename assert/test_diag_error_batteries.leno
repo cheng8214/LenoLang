@@ -1086,5 +1086,29 @@ main() {
         + "main() {\n    print(m.show(new Dog()))\n}\n")
     ce.expect_ok(gcon_ok, "跨模块泛型函数约束：实现该 face 的实参不得误报", "doggo")
 
-    print("test_diag_error_batteries passed（116 例）")
+    // ---- switch 的**区间 case** 也要判主题类型 / 空区间（2026-12-03 压测）----
+    //   区间只在数值 / enum 主题上生效；`switch s`（string）配 `case 1:2`（甚至
+    //   `case "a":"c"`）此前编译全绿、运行期永远不命中；空区间 `case 9:3` 也无诊断。
+    var m15swtype = dirs.join(m15dir, "m15_switch_range_type.leno")
+    files.write(m15swtype,
+        "main() {\n    string s = \"b\"\n    switch s {\n"
+        + "        case 1:2 { print(\"n\") }\n        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_warning(m15swtype, "区间 case 的主题是 string 要警告（永远不命中）",
+        "case 区间只在数值 / enum 主题上生效", 4)
+    var m15swempty = dirs.join(m15dir, "m15_switch_range_empty.leno")
+    files.write(m15swempty,
+        "main() {\n    int x = 2\n    switch x {\n"
+        + "        case 9:3 { print(\"dead\") }\n        default { print(\"d\") }\n    }\n}\n")
+    ce.expect_warning(m15swempty, "空区间 case 要警告（永远不命中）",
+        "是空区间", 4)
+    var m15swok = dirs.join(m15dir, "m15_switch_range_ok.leno")
+    files.write(m15swok,
+        "main() {\n    int x = 2\n    string out = \"\"\n"
+        + "    switch x { case 1:5 { out = out + \"a\" } default { out = out + \"d\" } }\n"
+        + "    float f = 2.0\n"
+        + "    switch f { case 1:3 { out = out + \"b\" } default { out = out + \"d\" } }\n"
+        + "    print(out)\n}\n")
+    ce.expect_ok(m15swok, "int / float 主题的有效闭区间不得误报", "ab")
+
+    print("test_diag_error_batteries passed（119 例）")
 }
