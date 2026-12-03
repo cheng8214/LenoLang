@@ -30,11 +30,12 @@ export func clone(Image src): Image { return core.clone(src) }
 func _img(int w, int h, Array[int] px): Image { return core.fromPixels(w, h, px) }
 
 // ==================== 缩放 ====================
-// mode: 2 = 最近邻；0(BOX) / 1(BILINEAR) 都走双线性（BOX 由 C 侧双线性近似）
+// mode: 0=BOX（面积平均，缩略图最干净）/ 1=BILINEAR / 2=NEAREST
 export func resize(Image src, int dw, int dh, int mode): Image {
     if mode != MODE_BOX and mode != MODE_BILINEAR and mode != MODE_NEAREST {
         throw "resize: 未知采样方式 mode=" + _str(mode) + "（0=BOX / 1=BILINEAR / 2=NEAREST）"
     }
+    if mode == MODE_BOX { return _img(dw, dh, nv.resize_box(src.px, src.w, src.h, dw, dh)) }
     var bil = 1
     if mode == MODE_NEAREST { bil = 0 }
     return _img(dw, dh, nv.resize(src.px, src.w, src.h, dw, dh, bil))
@@ -130,6 +131,25 @@ export func decodeAutoFile(string path): Result[Image] {
 }
 
 // 兼容旧名（原来只支持 PNG；现在任何 stb 支持的格式都行）
+// 按 EXIF Orientation 自动转正（手机拍的 JPEG 常见 6/8；非 JPEG 或读不到 ⇒ 原样）
+export func decodeAutoOriented(string data): Result[Image] {
+    var r = decodeAuto(data)
+    if r.isErr() { return r }
+    var im = r.val
+    bool jpeg = data.byte_len() > 2 and data.byte(0) == 255 and data.byte(1) == 216
+    if not jpeg { return r }
+    int o = nv.jpeg_orientation(data)
+    if o == 3 { return _okImg(rotate180(im)) }
+    if o == 6 { return _okImg(rotate90(im)) }
+    if o == 8 { return _okImg(rotate270(im)) }
+    return r
+}
+
+export func decodeAutoOrientedFile(string path): Result[Image] {
+    if not files.exists(path) { return _errImg("文件不存在：" + path) }
+    return decodeAutoOriented(_str(files.read(path)))
+}
+
 export func decodePNG(string data): Result[Image] { return decodeAuto(data) }
 export func decodePNGFile(string path): Result[Image] { return decodeAutoFile(path) }
 
@@ -138,6 +158,10 @@ export func encodePNG(Image img): Result[string] {
 }
 export func encodePNGNoFilter(Image img): Result[string] { return encodePNG(img) }
 export func encodePNGWithFilter(Image img, int filter): Result[string] { return encodePNG(img) }
+export func encodeBMP(Image img): Result[string] {
+    return res.ok(nv.encode_bmp(img.px, img.w, img.h))
+}
+
 export func encodeJPEG(Image img, int quality): Result[string] {
     var q = quality
     if q < 1 { q = 1 }
@@ -162,6 +186,8 @@ export func encodeAutoFile(Image img, string path): Result[bool] {
     var r = encodePNG(img)
     if strings.ends_with(low, ".jpg") or strings.ends_with(low, ".jpeg") {
         r = encodeJPEG(img, 90)
+    } else if strings.ends_with(low, ".bmp") {
+        r = encodeBMP(img)
     }
     if r.isErr() { return res.err[bool](res.ErrCode.IO, "编码失败") }
     try {

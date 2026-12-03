@@ -117,9 +117,15 @@ export func saveJPG(Ptr[u8] surface, string path, int quality): bool {
 }
 
 export func saveBMP(Ptr[u8] surface, string path): bool {
-    // BMP 不是 LenoImage 的输出格式 ⇒ 明确不支持（surface/path 仅用于签名对齐）
-    if surface == null and path == "" { return false }
-    return false
+    if surface == null { return false }
+    var r = limg.encodeBMP(_imageFromSurface(surface))
+    if r.isErr() { return false }
+    try {
+        files.write(path, r.val)
+        return true
+    } catch e {
+        return false
+    }
 }
 
 export func saveWEBP(Ptr[u8] surface, string path, int quality): bool {

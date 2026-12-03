@@ -14,6 +14,9 @@ clib image_native {
     void im_free(Ptr p)
     Ptr im_encode_png(str8 bgra, i32 w, i32 h, Ptr out_n)
     Ptr im_encode_jpeg(str8 bgra, i32 w, i32 h, i32 quality, Ptr out_n)
+    Ptr im_encode_bmp(str8 bgra, i32 w, i32 h, Ptr out_n)
+    void im_resize_box(str8 src, i32 sw, i32 sh, Ptr dst, i32 dw, i32 dh)
+    i32 im_jpeg_orientation(str8 data, i32 n)
 
     void im_resize(str8 src, i32 sw, i32 sh, Ptr dst, i32 dw, i32 dh, i32 bilinear)
     void im_crop(str8 src, i32 sw, i32 sh, i32 x, i32 y, i32 w, i32 h, Ptr dst)
@@ -305,4 +308,31 @@ export func decode_gif(string data): Dict {
     ffi.free(dp)
     _load().gif_close(g)
     return {ok: true, w: w, h: h, frames: frames}
+}
+
+// ==================== BMP / BOX 缩放 / EXIF ====================
+export func encode_bmp(Array[int] px, int w, int h): string {
+    _need()
+    string buf = strings.from_bytes(px)
+    Ptr np = ffi.malloc(8)
+    Ptr out = _load().im_encode_bmp(buf, w, h, np)
+    if out == null { ffi.free(np); throw "LenoImage：BMP 编码失败" }
+    int n = _int(ffi.read_int(np, 0))
+    ffi.free(np)
+    var raw = ffi.read_bytes(out, 0, n)
+    _load().im_free(out)
+    return _str(raw)
+}
+
+export func resize_box(Array[int] px, int sw, int sh, int dw, int dh): Array[int] {
+    _need()
+    Ptr out = ffi.malloc(dw * dh * 4)
+    _load().im_resize_box(strings.from_bytes(px), sw, sh, out, dw, dh)
+    return _take(out, dw * dh * 4)
+}
+
+// JPEG EXIF 方向（1=正常；3=180°；6=顺时针 90°；8=逆时针 90°；其它少数情况按 1 处理）
+export func jpeg_orientation(string data): int {
+    if not available() { return 1 }
+    return _int(_load().im_jpeg_orientation(data, data.byte_len()))
 }

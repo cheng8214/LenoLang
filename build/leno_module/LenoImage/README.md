@@ -26,18 +26,19 @@ img.encodeAutoFile(d.val, "out.png")      // 按扩展名：.jpg/.jpeg ⇒ JPEG�
 | 方向 | 格式 |
 |---|---|
 | 解码 `decodeAuto` / `decodePNG*` | **PNG / JPEG / GIF / BMP / TGA / PSD / HDR**（stb_image）+ **WebP**（libwebp 解码静态编入） |
-| 编码 `encodePNG` / `encodeJPEG` | PNG、JPEG（质量 1–100） |
+| 编码 `encodePNG` / `encodeJPEG` / `encodeBMP` | PNG、JPEG（质量 1–100）、BMP（32bpp） |
 | 动画 | `decodeGif` / `decodeGifFile` ⇒ `[{image, delay}]`（自写 GIF 解码：多帧/延迟/处置方式） |
 | ✅ WebP | 静态解码（libwebp 解码源码**编进 image_native.dll**，不需要外部 libwebp DLL） |
 
 ## API
 
 - 构造：`newImage(w,h)` / `fromPixels(w,h,px)` / `clone`
-- 缩放：`resize(src,dw,dh,mode)`（`MODE_NEAREST=2`、`MODE_BILINEAR=1`；`MODE_BOX=0` 目前按双线性近似）、
+- 缩放：`resize(src,dw,dh,mode)`（`MODE_BOX=0` 面积平均 / `MODE_BILINEAR=1` / `MODE_NEAREST=2`）、
   `resizeAuto` / `scaleToLongEdge` / `scaleToFit`
 - 几何：`crop` / `flipH` / `flipV` / `rotate90/180/270`
 - 绘制：`blit` / `blitAlpha` / `drawRect`（只画边框）/ `fillCircle` / `line` / `toGray` / `invert`
-- 编解码：`decodeAuto` / `decodeAutoFile` / `encodePNG` / `encodePNGFile` / `encodeJPEG` / `encodeAutoFile`
+- 编解码：`decodeAuto` / `decodeAutoFile` / `decodeAutoOriented(File)`（按 EXIF Orientation 自动转正）/
+  `encodePNG` / `encodePNGFile` / `encodeJPEG` / `encodeBMP` / `encodeAutoFile`（.jpg/.bmp/其它⇒png）
 - 动画：`decodeGif` / `decodeGifFile`（多帧 + 每帧延迟 ms）
 - 诊断：`isNativeAvailable()`
 
