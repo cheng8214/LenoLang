@@ -9,6 +9,7 @@
 //     但 to_str / to_ptr 两条又漏了
 // 现在统一走 cstruct_is_alive（该判定已从 vm.c 提为公共函数），与字段读写同口径。
 import strings
+import ffi
 
 cstruct Inner {
     i32 v
@@ -84,6 +85,32 @@ main() {
     int a_ptr = 0
     try { var _h = arr.to_ptr() } catch e { a_ptr += 1; assert_eq(strings.has(e.msg, "已释放"), true) }
     assert_eq(a_ptr, 1, "④ free_all 后 to_ptr 必须抛错")
+
+    // ⑤ **先取 to_ptr、再 free**：这个原始指针也必须失效
+    //   （此前 to_ptr 早于 free 时完全察觉不到，`ffi.read_int(raw)` 静默读已释放内存 —— 实测垃圾值）
+    var q = Point.malloc()
+    q.x = 11
+    var raw = q.to_ptr()
+    assert_eq(ffi.read_int(raw, 0), 11, "⑤ free 前 to_ptr 可读")
+    q.free()
+
+    int r_uaf = 0
+    try { var _i = ffi.read_int(raw, 0) } catch e { r_uaf += 1; assert_eq(strings.has(e.msg, "已释放"), true) }
+    assert_eq(r_uaf, 1, "⑤ free 之后先前取得的 to_ptr 读必须抛错（修前静默读垃圾）")
+
+    r_uaf = 0
+    try { ffi.write_int(raw, 0, 99) } catch e { r_uaf += 1 }
+    assert_eq(r_uaf, 1, "⑤ free 之后先前取得的 to_ptr 写必须抛错")
+
+    // ⑥ cstruct 数组：先 to_ptr、再 free_all，同样必须失效
+    var av = Point.malloc_array(2)
+    av[0].x = 21
+    var araw = av.to_ptr()
+    assert_eq(ffi.read_int(araw, 0), 21, "⑥ free_all 前数组 to_ptr 可读")
+    av.free_all()
+    r_uaf = 0
+    try { var _j = ffi.read_int(araw, 0) } catch e { r_uaf += 1 }
+    assert_eq(r_uaf, 1, "⑥ free_all 之后先前取得的数组 to_ptr 读必须抛错")
 
     print("test_cstruct_use_after_free passed")
 }

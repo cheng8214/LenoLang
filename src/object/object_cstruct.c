@@ -236,6 +236,10 @@ ObjFFIPointer* cstruct_field_addr_new(ObjCStruct* obj, int field_idx) {
     ffi_ptr->owned = 0;   // 不拥有内存（cstruct 拥有）
     ffi_ptr->freed = 0;
     ffi_ptr->element_type = field->type;
+    // ★ 2026-12-04（压测）：字段地址指针同样回指宿主 —— cstruct free() 后 `&f` 必须失效，
+    //   否则又是"指针在 free 之后继续用"的静默 UAF。
+    ffi_ptr->owner_obj = (Object*)obj;
+    ffi_ptr->owner_kind = 1;
     return ffi_ptr;
 }
 

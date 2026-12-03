@@ -1405,6 +1405,9 @@ void gc_scan_children(Object* obj) {
             if (fp->elem_cdef) gc_mark_object((Object*)fp->elem_cdef);
             // `Ptr[Ptr[cstruct]]` 的内层定义（`pp[0]` 要靠它带上 elem_cdef）
             if (fp->inner_cdef) gc_mark_object((Object*)fp->inner_cdef);
+            // ★ 2026-12-04（压测）：非拥有指针的宿主（cstruct / cstruct 数组）——
+            //   必须保活，否则"丢掉宿主只留 Ptr"时宿主被回收，owner_obj 回指本身成 UAF。
+            if (fp->owner_obj) gc_mark_object(fp->owner_obj);
             break;
         }
         case OBJ_FFI_CALLBACK: {

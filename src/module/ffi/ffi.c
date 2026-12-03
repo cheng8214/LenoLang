@@ -349,12 +349,28 @@ extern Object* gc_alloc(size_t size, ObjType type);
 /* ===== 运行时安全检查宏 ===== */
 /* 注意: 参数类型和数量由编译器和 VM 保证，这里只检查运行时才能判断的情况 */
 
-/* 空指针 / 已释放指针检查 */
+/* 空指针 / 已释放指针检查
+ * ★ 2026-12-04（压测）：非拥有指针（cstruct.to_ptr()/字段地址）要看**宿主是否还活着**。
+ *   宿主 free()/free_all() 只置自己的 data=NULL，这个 Ptr 的 ptr 依旧指向那块内存 ⇒
+ *   `var raw = p.to_ptr(); p.free(); ffi.read_int(raw, 0)` 此前**静默读到垃圾**（实测）。
+ *   owner_kind：1=ObjCStruct（含视图链，走 cstruct_is_alive），2=ObjCStructArray（data==NULL 即释放）。 */
 #define CHECK_NULL_PTR(p) \
     do { \
         if (!(p)->ptr || (p)->freed) { \
             native_throw_error("空指针引用或指针已释放"); \
             return val_null(); \
+        } \
+        if ((p)->owner_obj) { \
+            int _owner_alive = 1; \
+            if ((p)->owner_kind == 1) { \
+                _owner_alive = cstruct_is_alive((ObjCStruct*)(p)->owner_obj); \
+            } else if ((p)->owner_kind == 2) { \
+                _owner_alive = ((ObjCStructArray*)(p)->owner_obj)->data != NULL; \
+            } \
+            if (!_owner_alive) { \
+                native_throw_error("空指针引用或指针已释放"); \
+                return val_null(); \
+            } \
         } \
     } while(0)
 

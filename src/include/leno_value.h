@@ -123,6 +123,15 @@ typedef struct ObjFFIPointer {
     size_t alloc_size;
     int owned;                         // 是否由我们分配（1=是，0=否）
     int freed;                         // 是否已释放（防止 double-free 和 use-after-free）
+    // ★ 2026-12-04（压测）：非拥有指针（`cstruct.to_ptr()` / 字段地址 `&f`）的**宿主回指**。
+    //   为什么：这类 Ptr 的 ptr 指向宿主内存，而宿主 `free()/free_all()` 只置自己的 data=NULL，
+    //   该 Ptr 完全察觉不到 ⇒ `var raw = p.to_ptr(); p.free(); ffi.read_int(raw, 0)` **静默
+    //   读到已释放内存**（实测垃圾值 -1484744951）。有了回指，读取前先问宿主是否还活着。
+    //   owner_kind：0=无宿主，1=ObjCStruct，2=ObjCStructArray。
+    //   ⚠ 这是**对象引用** ⇒ GC 必须 mark（gc.c 的 OBJ_FFI_POINTER 分支），否则"丢掉宿主只留
+    //     Ptr"时宿主被回收，回指本身又成 UAF。
+    Object* owner_obj;
+    int owner_kind;
     TypeKind element_type;             // Ptr[T] 中 T 的类型，TYPE_PTR 表示未指定（通用 Ptr）
     // ★ 2026-11-12（内联下标）：元素宽度**预计算**（0 = 未知）。
     //   为什么：`p[i]` 原来每次都跨 TU 调 `ffi_read_at/write_at`，那边要重新 switch

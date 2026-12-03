@@ -72,6 +72,9 @@ static Value cstruct_method_to_ptr(int argc, Value* args) {
         }
         ptr->ptr = instance->data;
         ptr->size = instance->def->total_size;
+        // ★ 2026-12-04（压测）：回指宿主，宿主 free() 后本 Ptr 必须失效（否则静默 UAF）
+        ptr->owner_obj = (Object*)instance;
+        ptr->owner_kind = 1;
     } else if (val_as_obj(args[0])->type == OBJ_CSTRUCT_ARRAY) {
         ObjCStructArray* array = (ObjCStructArray*)val_as_obj(args[0]);
         if (!array->data) {
@@ -80,6 +83,9 @@ static Value cstruct_method_to_ptr(int argc, Value* args) {
         }
         ptr->ptr = array->data;
         ptr->size = array->element_size * array->count;
+        // ★ 2026-12-04（压测）：数组宿主回指，free_all 之后本 Ptr 失效
+        ptr->owner_obj = (Object*)array;
+        ptr->owner_kind = 2;
     } else {
         // 不支持的类型
         ptr->ptr = NULL;
