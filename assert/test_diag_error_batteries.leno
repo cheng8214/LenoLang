@@ -792,6 +792,18 @@ main() {
         + "    print(\"B=\" + _str(rows[0].id) + \":\" + _str(ys.len()) + \":\" + _str(zs.len()))\n}\n")
     ce.expect_ok(m15cbok, "回调签名合法（struct 比较器/数值提升/any 索引）不得误报", "B=1:3:2")
 
+    // ---- filter 的回调必须返回 bool（2026-12-03 压测）----
+    //   arr_filter 只认 `val_is_bool(pred) && val_as_bool(pred)`：回调 `return 1` 时
+    //   运行期**静默当 false**，结果恒为空数组；而 `if 1` / `while 5` 又走真值判断
+    //   ⇒ 同一份"非 0 为真"的直觉在 filter 里失效，且编译零诊断。
+    var m15cbfilter = dirs.join(m15dir, "m15_cb_filter_bad.leno")
+    files.write(m15cbfilter,
+        "main() {\n    Array[int] xs = [1, 2, 3]\n"
+        + "    var ys = xs.filter(func(int x) { return x })\n"
+        + "    print(_str(ys.len()))\n}\n")
+    ce.expect_error(m15cbfilter, "filter 回调必须返回 bool（返回 int 会被静默当 false）",
+        "方法 'filter' 的回调必须返回 bool，实际返回 int", 3)
+
     // ---- 函数类型**字段**的调用：实参也要按签名校验（2026-12-02 压测）----
     //   此前只推返回类型、实参一个都不比 ⇒ `s.cb("hello")` 编过，运行期把 string
     //   塞进 `func(int):int` 的回调（静默错值）；`s.cb(1, 2)` 多传也照收。
@@ -1054,5 +1066,5 @@ main() {
         + "main() {\n    print(m.show(new Dog()))\n}\n")
     ce.expect_ok(gcon_ok, "跨模块泛型函数约束：实现该 face 的实参不得误报", "doggo")
 
-    print("test_diag_error_batteries passed（113 例）")
+    print("test_diag_error_batteries passed（114 例）")
 }

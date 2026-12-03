@@ -967,9 +967,13 @@ int semantic_generic_struct_args_conflict(TypeInfo* a, TypeInfo* b) {
 //   · reduce 的**累加器位置**（第 1 位）要能接收初始值（无初始值 ⇒ 要能接收元素）；
 //   · 回调该位声明成 any / 泛型参数 ⇒ 不查；
 //   · face / enum 这类"名字/实现关系"判不清的 ⇒ 不查（enum 与 int 运行期同值）；
-//   · index 位置（map/filter 第 2 位、reduce 第 3 位）必须能收 int。
-// 参数个数/返回类型的检查不在这里（`map` 的返回类型已由返回规格推断；sort 比较器
-//   返回类型有单独检查）。
+//   · index 位置（map/filter 第 2 位、reduce 第 3 位）必须能收 int；
+//   · **filter 的回调必须返回 bool**（2026-12-03 压测）：arr_filter 只认
+//     `val_is_bool(pred) && val_as_bool(pred)`，返回 int 1 / 非空 string 时运行期
+//     **静默当 false**，结果恒为空数组 —— 而 `if 1` / `while 5` 又走真值判断，
+//     同一份"真值"直觉在 filter 里失效。文档示例也一律写 `func(int x): bool`。
+//   · map 的返回类型不限（就是结果元素类型，已由返回规格推断）；sort 比较器
+//     返回类型有单独检查（必须是数字）。
 void semantic_check_array_callback_params(Semantic* s, const char* method_name,
                                           TypeInfo* elem_type, AstList* call_args,
                                           int cb_index, int line, int column) {
@@ -1002,6 +1006,24 @@ void semantic_check_array_callback_params(Semantic* s, const char* method_name,
     if (!fn || fn->kind != TYPE_FUNCTION || !fn->param_types || fn->param_count <= 0) {
         if (fn) type_free(fn);
         return;
+    }
+
+    // ★ 2026-12-03（压测）：filter 的回调必须返回 bool。
+    //   arr_filter 的命中判据是 `val_is_bool(pred) && val_as_bool(pred)`（arrays.c）
+    //   ⇒ 回调 `return 1` / `return "x"` 时运行期**静默当 false**，结果恒为空数组；
+    //   而 `if 1` / `while 5` 走真值判断（非 0 为真）⇒ 同一份直觉在 filter 里失效。
+    //   文档示例一律写 `func(int x): bool` ⇒ 静态拦下，避免"编译全绿、结果莫名空"。
+    if (strcmp(method_name, "filter") == 0 && fn->return_type) {
+        TypeInfo* rt = fn->return_type;
+        if (rt->kind != TYPE_BOOL && rt->kind != TYPE_ANY &&
+            rt->kind != TYPE_GENERIC_PARAM && rt->kind != TYPE_UNKNOWN &&
+            rt->kind != TYPE_POISON) {
+            error_add_at_fmt(ERR_TYPE_MISMATCH, line, column, "%s",
+                format_type_error_text(
+                    "方法 'filter' 的回调必须返回 bool，实际返回 %s1 —— "
+                    "运行期只把 bool true 当命中，其它值（如 int 1）会被静默当作 false，结果恒为空数组",
+                    rt, NULL, NULL, NULL, NULL));
+        }
     }
 
     // ★ 2026-12-03（压测）：sort 比较器必须能收 **(a, b)** 两个参数；只声明 1 个时
