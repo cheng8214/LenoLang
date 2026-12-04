@@ -716,8 +716,11 @@ static Token read_number(Lexer* lex) {
             for (const char* p = numtext + 2; p < numtext + nlen; p++) {
                 if (*p == '0' || *p == '1') bval = bval * 2 + (unsigned long long)(*p - '0');
             }
-            if (bval > 9007199254740992ULL) {
-                // 超出 double 精确表示：与十六进制同理升级为 bigint。
+            if (bval > 140737488355327ULL) {
+                // ★ 2026-12-05（压测）：阈值必须是 **INT48_MAX(2^47-1)**，不是 2^53。
+                //   int 只有 48 位，值一旦超过 INT48_MAX 就必须升 bigint；此前用 2^53
+                //   （double 精度）⇒ (2^47, 2^53] 的二进制字面量被存成 double num_val，
+                //   转 Value 时按 48 位**静默截断**（与十进制字面量口径不一致 ✗）。
                 // 内部按 0x 十六进制文本存：下游（eval_const_expr 等）按 base 0 解析，
                 // 认 0x 但不认 0b。
                 tok.is_bigint = 1;
@@ -739,7 +742,7 @@ static Token read_number(Lexer* lex) {
         }
     } else if (is_hex) {
         // 解析十六进制数字
-        // 检查是否需要 BigInt（长度超过16位，或值超过 2^53 无法精确表示为 double）
+        // 检查是否需要 BigInt（长度超过16位，或值超过 INT48_MAX 无法表示为 48 位 int）
         if (nlen > 18) {  // 0x + 16位 = 18字符，超过需要 BigInt
             tok.is_bigint = 1;
             tok.bigint_str = (char*)malloc(nlen + 1);
@@ -753,8 +756,11 @@ static Token read_number(Lexer* lex) {
         } else {
             // 使用 strtoull 解析十六进制（无符号）
             unsigned long long val = strtoull(numtext, NULL, 16);
-            // 如果值超过 2^53（9007199254740992），double 无法精确表示
-            if (val > 9007199254740992ULL) {
+            // ★ 2026-12-05（压测）：阈值必须是 INT48_MAX(2^47-1)，不是 2^53。
+            //   int 只有 48 位 ⇒ (2^47, 2^53] 的十六进制值此前被当 double 存、转 Value 时
+            //   按 48 位**静默截断**（`0x800000000000` 得 -2^47、`0x1000000000000` 得 0），
+            //   而同值十进制会正确升 bigint ⇒ 进制不同结果不同。统一用 INT48_MAX。
+            if (val > 140737488355327ULL) {
                 tok.is_bigint = 1;
                 tok.bigint_str = (char*)malloc(nlen + 1);
                 if (tok.bigint_str) {
