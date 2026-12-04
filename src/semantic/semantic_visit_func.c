@@ -1119,7 +1119,37 @@ void visit_func_impl(Semantic* s, Ast* ast, int is_struct_method) {
                     TypeInfo* default_type = type_new(default_kind);
                     int compatible = default_type ? type_is_compatible(param_type, default_type) : 0;
                     if (default_type) type_free(default_type);
-                    if (!compatible) {
+                    // ★ 2026-12-04（压测）：泛型形参 T 的默认值不能是**具体类型**。
+                    //   `func setv[T](T x = 0)`（方法同理）的默认值检查走
+                    //   type_is_compatible(T, int) —— T 什么都收 ⇒ 零诊断；而实例化成
+                    //   `Box[string]` 后调用 `b.setv()`，形参里真的装着 int 0（静默错值）。
+                    //   与字段默认值同一口径：只允许 null（容器默认值本来就不支持）。
+                    //   约束为具体内建类型且匹配时（`[T: int]` + 默认 0）不算错。
+                    int generic_concrete_default = 0;
+                    if (compatible && default_kind != TYPE_NULL &&
+                        type_utils_mentions_generic_param(param_type)) {
+                        generic_concrete_default = 1;
+                        if (param_type->kind == TYPE_GENERIC_PARAM &&
+                            param_type->constraint_name) {
+                            TypeKind ck = semantic_constraint_builtin_kind(
+                                param_type->constraint_name);
+                            if (ck != TYPE_UNKNOWN &&
+                                (ck == default_kind ||
+                                 (ck == TYPE_INT && default_kind == TYPE_BIGINT))) {
+                                generic_concrete_default = 0;
+                            }
+                        }
+                    }
+                    if (generic_concrete_default) {
+                        char ptbuf[128];
+                        snprintf(ptbuf, sizeof(ptbuf), "%s", type_to_string(param_type));
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                 "参数 '%s' 的类型是 '%s'（含类型参数），默认值却是具体类型 '%s' —— "
+                                 "这个默认值只对部分类型实参成立，实例化成别的类型时形参会静默装着"
+                                 "不匹配的值；请去掉默认值，或改用 null（函数内判空）",
+                                 ast->u.func.params[i], ptbuf,
+                                 type_kind_to_string(default_kind));
+                    } else if (!compatible) {
                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                                  "参数 '%s' 的默认值类型 '%s' 与参数类型 '%s' 不匹配",
                                  ast->u.func.params[i],

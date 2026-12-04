@@ -1567,5 +1567,27 @@ main() {
     ce.expect_ok(m15gfill, "泛型字段的 fill 要按实参转换（坏值保留默认、字符串数字转 int、Array[T] 逐元素）",
         "null|42|6")
 
-    print("test_diag_error_batteries passed（167 例）")
+    // ---- 泛型形参的具体值：默认值报错；函数体里的 return / 字段写用警告（2026-12-04 压测）----
+    //   `func f[T](T x = 0)` 实例化成 string 后形参真装 int 0；`return 0` / `self.v = 0`
+    //   同理。默认值是"对所有实例化都成立"的契约 ⇒ 错误；函数体无法在定义处判错 ⇒ 警告。
+    var m15gdft = dirs.join(m15dir, "m15_gdefault_param.leno")
+    files.write(m15gdft, "func z[T](T x = 0): T { return x }\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdft, "泛型形参的具体默认值要报错", "默认值却是具体类型 'int'", 1)
+    var m15ggret = dirs.join(m15dir, "m15_gret.leno")
+    files.write(m15ggret, "func f[T](T x): T { return 0 }\nmain() { string s = f(\"a\"); print(s) }\n")
+    ce.expect_warning(m15ggret, "泛型函数体 return 具体值 ⇒ 警告",
+        "具体值流入类型形参", 1)
+    var m15ggw = dirs.join(m15dir, "m15_gwrite.leno")
+    files.write(m15ggw,
+        "struct Box[T] {\n    T v = null\n    func Box() { self.v = 0 }\n}\n"
+        + "main() { Box[int] b = new Box[int](); print(_str(b.v)) }\n")
+    ce.expect_warning(m15ggw, "泛型字段写入具体值 ⇒ 警告", "具体值流入类型形参", 3)
+    var m15ggcst = dirs.join(m15dir, "m15_gconstraint_ok.leno")
+    files.write(m15ggcst,
+        "func z[T: int](T x = 0): T { return 0 }\n"
+        + "main() { int n = z[int](5); print(_str(n)) }\n")
+    var outggcst = ce.expect_ok(m15ggcst, "约束为具体内建类型 [T: int] 时默认 0 / return 0 不得误报", "0")
+    ce.expect_no_warning(outggcst, "约束匹配时不应出现「具体值流入类型形参」", "具体值流入类型形参")
+
+    print("test_diag_error_batteries passed（171 例）")
 }

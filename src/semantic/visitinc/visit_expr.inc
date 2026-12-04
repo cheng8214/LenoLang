@@ -671,6 +671,19 @@
                                 format_type_error_text("字段 '%s3' 类型不匹配: 期望 '%s1'，实际 '%s2'",
                                     expected_type, value_type,
                                     field_name, NULL, NULL));
+                        } else if (value_type &&
+                                   semantic_generic_concrete_value(expected_type, value_type)) {
+                            // ★ 2026-12-04（压测）：泛型 struct 的方法体里 `self.v = 0`
+                            //   （v 的类型是 T）编译通过，实例化成 `Box[string]` 后字段里
+                            //   真的装着 int（静默错值）。定义处用警告点名。
+                            char gsv_ebuf[128], gsv_vbuf[128];
+                            snprintf(gsv_ebuf, sizeof(gsv_ebuf), "%s", type_to_string(expected_type));
+                            snprintf(gsv_vbuf, sizeof(gsv_vbuf), "%s", type_to_string(value_type));
+                            warning_add_at_fmt(WARN_GENERIC_CONCRETE_VALUE, ast->line, ast->column,
+                                "泛型字段 '%s' 的类型 '%s' 含类型参数，这里写入的是具体类型 '%s' —— "
+                                "实例化成别的类型时字段里会静默装着不匹配的值；请从类型参数取值，"
+                                "或把字段类型写成具体类型",
+                                field_name, gsv_ebuf, gsv_vbuf);
                         }
 
                         if (value_type) type_free(value_type);

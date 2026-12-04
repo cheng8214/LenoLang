@@ -136,6 +136,18 @@
                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
                                  "返回类型不匹配：期望 %s，实际 %s%s%s",
                                  expected_buf, actual_str, src_hint, fn_hint);
+                    } else if (semantic_generic_concrete_value(expected_type, return_type_info)) {
+                        // ★ 2026-12-04（压测）：泛型函数/方法体里 `return 0`（返回类型是 T）
+                        //   编译通过，实例化成 `f[string]` 后返回值真的装着 int（静默错值）。
+                        //   T 到调用点才知道 ⇒ 定义处用警告点名"只对部分类型实参成立"。
+                        char gsv_ebuf[128], gsv_abuf[128];
+                        snprintf(gsv_ebuf, sizeof(gsv_ebuf), "%s", type_to_string(expected_type));
+                        snprintf(gsv_abuf, sizeof(gsv_abuf), "%s", type_to_string(return_type_info));
+                        warning_add_at_fmt(WARN_GENERIC_CONCRETE_VALUE, ast->line, ast->column,
+                            "泛型返回类型 '%s' 含类型参数，这里返回的是具体类型 '%s' —— "
+                            "实例化成别的类型时返回值会与声明不符（静默错值）；请返回类型参数本身，"
+                            "或把返回类型写成具体类型",
+                            gsv_ebuf, gsv_abuf);
                     } else if (expected_type->kind != TYPE_MULTI_RET &&
                                return_type_info->kind == TYPE_MULTI_RET &&
                                return_type_info->param_count > 1) {

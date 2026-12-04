@@ -596,6 +596,7 @@ void warning_print_all(void) {
             case WARN_VOID_CALL_VALUE:       type_str = "void调用结果"; break;
             case WARN_MULTI_RET_DEGRADE:     type_str = "多返回值被截断"; break;
             case WARN_NULLABLE_FLOW:         type_str = "可空值流入非可空"; break;
+            case WARN_GENERIC_CONCRETE_VALUE: type_str = "具体值流入类型形参"; break;
             case WARN_BITFIELD_OVERRANGE:    type_str = "位域截断"; break;
             case WARN_CALLBACK_EXTRA_PARAM:  type_str = "回调多余形参"; break;
             case WARN_PAYLOAD_ENUM_TAG_CASE: type_str = "载荷enum数字case"; break;

@@ -3989,6 +3989,25 @@ int type_utils_is_generic_default_safe(const TypeInfo* t) {
     }
 }
 
+// ★ 2026-12-04（压测）：**具体值流入类型形参 T** 的判据（警告用，见 WARN_GENERIC_CONCRETE_VALUE）。
+//   场景：泛型函数/方法体里 `func f[T](...): T { return 0 }`、`self.v = 0`（v 的类型是 T）。
+//   T 具体是什么要到调用点才知道 ⇒ 定义处判不了错；但"具体标量写进 T"只对部分类型实参成立，
+//   实例化成别的类型时返回值/字段里会静默装着不匹配的值 ⇒ 用警告点名。
+//   安全值（null / any / 泛型形参 / 空容器）与"约束为具体内建类型且匹配"的不报。
+int semantic_generic_concrete_value(TypeInfo* declared, TypeInfo* actual) {
+    if (!declared || !actual) return 0;
+    if (!type_utils_mentions_generic_param(declared)) return 0;
+    if (type_utils_is_generic_default_safe(actual)) return 0;
+    if (declared->kind == TYPE_GENERIC_PARAM && declared->constraint_name) {
+        TypeKind ck = semantic_constraint_builtin_kind(declared->constraint_name);
+        if (ck != TYPE_UNKNOWN &&
+            (ck == actual->kind || (ck == TYPE_INT && actual->kind == TYPE_BIGINT))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 // ★ 2026-12-04（压测）：跨模块泛型函数**未写显式类型实参**时的"返回类型推断"。
 //   为什么需要：返回类型代入（visit_module.inc）原先只认 `generic_type_args` ⇒
 //   `Wrap[string] w = m.wrap(1)` 的静态类型停在 `Wrap[T]`，而 T 是"什么都收"的泛型形参
