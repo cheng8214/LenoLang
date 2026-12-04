@@ -125,5 +125,47 @@ main()
     assert_eq(rands.sample([1, 2, 3], 3).len(), 3, "sample(count==len) 是全部元素")
     assert_eq(rands.sample([1, 2, 3], 0).len(), 0, "sample(_,0) 是空数组")
 
+    // ---- 字符集按**字符（码点）**取，不是按字节（2026-12-05 压测）----
+    //   旧实现 `chars[random_bounded(字节数)]` ⇒ `rands.str(8,"中文")` 会切出半个汉字
+    //   （非法 UTF-8，打印成 `�`），而 Leno 的 len / 下标 / 正则都是字符口径 ⇒ 静默错值。
+    var zh = rands.str(20, "中文")
+    assert_eq(zh.len(), 20, "长度按**字符**（20 个汉字）")
+    assert_eq(zh.byte_len(), 60, "20 个 UTF-8 汉字 = 60 字节")
+    var bad_cp = 0
+    for zh.to_codepoints() to cp {
+        if cp != 0x4E2D and cp != 0x6587 { bad_cp = bad_cp + 1 }
+    }
+    assert_eq(bad_cp, 0, "字符集限定为「中」「文」：不能出现其它码点/半个汉字")
+    var em = rands.str(15, "a😀文")
+    assert_eq(em.len(), 15, "混合 1/3/4 字节字符集 ⇒ 仍按字符数")
+    var bad_em = 0
+    for em.to_codepoints() to cpe {
+        if cpe != 97 and cpe != 128512 and cpe != 0x6587 { bad_em = bad_em + 1 }
+    }
+    assert_eq(bad_em, 0, "4 字节 emoji 也是完整字符（不能切出半个）")
+
+    // ---- array() 的满 int32 范围（2026-12-05 压测）----
+    //   旧实现 `(uint32_t)(max - min + 1)` 在 INT_MIN..INT_MAX 时按 int 溢出成 0 ⇒
+    //   每个元素都静默变成 INT_MIN。现在范围用 int64 计算，满 32 位直接取 uint32。
+    rands.seed(7)
+    var full = rands.array(8, -2147483648, 2147483647)
+    assert_eq(full.len(), 8)
+    var all_min = true
+    var in_range = true
+    for full to fv {
+        if fv != -2147483648 { all_min = false }
+        if fv < -2147483648 or fv > 2147483647 { in_range = false }
+    }
+    assert_eq(all_min, false, "满 int32 范围不能恒等于 INT_MIN")
+    assert_eq(in_range, true, "每个元素都在 [INT_MIN, INT_MAX] 内")
+
+    // int_array 的超大范围要明确报错（范围用 int64 算 ⇒ 不会溢出成负数而绕过上限检查）
+    int e_iabig = 0
+    try { var _g = rands.int_array(-2147483648, 2147483647) } catch e {
+        e_iabig += 1
+        assert_true(strings.has(e.msg, "范围太大"))
+    }
+    assert_eq(e_iabig, 1, "int_array 满 int32 范围必须报「范围太大」")
+
     print("test_rands passed")
 }

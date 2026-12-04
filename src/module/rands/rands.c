@@ -402,6 +402,20 @@ static Value rands_shuffle(int argc, Value* args) {
     return val_obj((Object*)result);
 }
 
+// 一个 UTF-8 字符占几个字节（'.'-式前进用；截断序列按剩余字节数）
+//   与 regexs 的 re_utf8_char_len_at 同口径：非法/截断时退到串尾，不越界。
+static int rands_u8_char_len(const char* p) {
+    unsigned char c = (unsigned char)*p;
+    int n = 1;
+    if (c >= 0xF0 && c <= 0xF4) n = 4;
+    else if (c >= 0xE0) n = 3;
+    else if (c >= 0xC0) n = 2;
+    for (int i = 1; i < n; i++) {
+        if (p[i] == '\0') return i;
+    }
+    return n;
+}
+
 // rands.str(len, chars?) - 生成随机字符串
 static Value rands_str(int argc, Value* args) {
     int len = val_is_bigint(args[0]) ? (int)bigint_to_int64(val_as_bigint(args[0])) : (int)val_as_num(args[0]);
@@ -422,19 +436,54 @@ static Value rands_str(int argc, Value* args) {
         chars = charsStr->chars;
         charsLen = charsStr->len;
     }
-    
-    char* buffer = (char*)malloc(len + 1);
-    if (!buffer) {
+
+    // ★ 2026-12-05（压测）：字符集按**字符（码点）**取，不是按字节 ——
+    //   原来 `chars[random_bounded(charsLen)]` 从**字节**里随机取 ⇒
+    //   `rands.str(8, "中文")` 会切出半个汉字（非法 UTF-8，打印成 `�`），
+    //   而 Leno 的 `.len()` / 下标 / 正则全是字符口径 ⇒ 静默错值。
+    //   先把字符集拆成"每个字符的字节区间"，再随机挑**字符**、整段拷贝。
+    int charCount = 0;
+    for (int i = 0; i < charsLen; ) {
+        i += rands_u8_char_len(chars + i);
+        charCount++;
+    }
+    int* offs = (int*)malloc(sizeof(int) * ((size_t)charCount + 1));
+    if (!offs) {
         native_throw_error("str() 内存分配失败");
         return val_null();
     }
-    
-    for (int i = 0; i < len; i++) {
-        buffer[i] = chars[random_bounded((uint32_t)charsLen)];
+    offs[0] = 0;
+    {
+        int ci = 0;
+        for (int i = 0; i < charsLen; ) {
+            i += rands_u8_char_len(chars + i);
+            offs[++ci] = i;
+        }
     }
-    buffer[len] = '\0';
-    
-    ObjString* result = str_copy(buffer, len);
+
+    // 单个字符最多 4 字节 ⇒ 预留 len*4（防 int 溢出）
+    if (len > (INT_MAX - 1) / 4) {
+        free(offs);
+        native_throw_error("str() 长度过大");
+        return val_null();
+    }
+    char* buffer = (char*)malloc((size_t)len * 4 + 1);
+    if (!buffer) {
+        free(offs);
+        native_throw_error("str() 内存分配失败");
+        return val_null();
+    }
+
+    int total = 0;
+    for (int i = 0; i < len; i++) {
+        int ci = (int)random_bounded((uint32_t)charCount);
+        int nbytes = offs[ci + 1] - offs[ci];
+        memcpy(buffer + total, chars + offs[ci], (size_t)nbytes);
+        total += nbytes;
+    }
+    free(offs);
+
+    ObjString* result = str_copy(buffer, total);
     free(buffer);
     
     return val_obj((Object*)result);
@@ -458,14 +507,17 @@ static Value rands_int_array(int argc, Value* args) {
         return val_null();
     }
     
-    int rangeSize = max - min + 1;
+    // ★ 2026-12-05：范围用 int64 算（`max - min + 1` 在满 int32 范围时按 int 溢出是 UB，
+    //   溢出成负数会让下面的"1000 万上限"检查失效）✓
+    int64_t rangeSize64 = (int64_t)max - (int64_t)min + 1;
     
     // 限制最大范围，防止内存爆炸
     const int MAX_INT_ARRAY_SIZE = 10000000; // 1000 万
-    if (rangeSize > MAX_INT_ARRAY_SIZE) {
+    if (rangeSize64 > MAX_INT_ARRAY_SIZE) {
         native_throw_error("int_array() 范围太大，最多支持 1000 万个元素");
         return val_null();
     }
+    int rangeSize = (int)rangeSize64;
     
     // 创建结果数组
     ObjArray* result = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
@@ -532,8 +584,12 @@ static Value rands_array(int argc, Value* args) {
         return val_null();
     }
     
-    uint32_t range = (uint32_t)(max - min + 1);
-    
+    // ★ 2026-12-05（压测）：范围用 **int64** 算 —— 原来 `(uint32_t)(max - min + 1)` 在
+    //   `min=INT_MIN, max=INT_MAX` 时 `max-min+1` 先按 int 溢出（UB）再截成 0 ⇒
+    //   `random_bounded(0)` 恒 0 ⇒ **每个元素都是 INT_MIN**（静默错值）。
+    int64_t range64 = (int64_t)max - (int64_t)min + 1;
+    init_pcg32();
+
     ObjArray* result = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
     if (!result) return val_null();
     
@@ -546,7 +602,15 @@ static Value rands_array(int argc, Value* args) {
     }
     
     for (int i = 0; i < n; i++) {
-        result->elements[i] = val_int(min + (int)random_bounded(range));
+        uint32_t off;
+        if (range64 == 4294967296LL) {
+            // 满 32 位：直接取一个 uint32（覆盖 INT_MIN..INT_MAX 全部取值）
+            off = pcg32_random_r(&pcg32_global);
+        } else {
+            off = random_bounded((uint32_t)range64);   // range64 ∈ [1, 2^32-1]
+        }
+        // 用 int64 相加再截回 int（数学上必落在 [min, max]，避免 int 加法溢出）
+        result->elements[i] = val_int((int)((int64_t)min + (int64_t)off));
         gc_write_barrier((Object*)result, result->elements[i]);
     }
     
