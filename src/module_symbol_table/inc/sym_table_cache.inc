@@ -6,7 +6,11 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x0000003A  // v58 (2026-12-04): struct/扩展方法段在方法自己的
+#define LENOSYMC_VERSION 0x0000003B  // v59 (2026-12-04): ModuleStructField 在 `line` 之后追加
+                                     //   `array_dim`（u32）：cstruct 数组字段维度（`u8 data[32]`）。
+                                     //   跨模块 `buf.data[0]` 此前被当标量 int ⇒ 编译错；
+                                     //   旧缓存缺这段 ⇒ 必须整体失效重扫。
+                                     // v58 (2026-12-04): struct/扩展方法段在方法自己的
                                      //   `type_param_names` 之后追加 `type_param_constraints`
                                      //   （方法级泛型约束跨模块校验用）
                                      //   之后追加「泛型约束名（逐位；NULL 写空串）」——
@@ -454,6 +458,9 @@ sym_cache_write_string(f, table->funcs[i].type_param_constraints
             // v15: 序列化字段行号
             uint32_t fl = (uint32_t)ss->fields[j].line;
             fwrite(&fl, 4, 1, f);
+            // v59: cstruct 数组字段维度（跨模块下标必需）
+            uint32_t fad = (uint32_t)ss->fields[j].array_dim;
+            fwrite(&fad, 4, 1, f);
             // v18: 序列化完整类型信息（支持嵌套泛型）
             // v32: pri 私有位（丢了就等于全部公有 ✗）
         uint8_t fp = (uint8_t)(ss->fields[j].is_private ? 1 : 0);
@@ -1089,6 +1096,9 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
             // v15: 反序列化字段行号
             uint32_t fl; if (fread(&fl, 4, 1, f) != 1) goto fail;
             ss->fields[j].line = (int)fl;
+            // v59: cstruct 数组字段维度
+            uint32_t fad; if (fread(&fad, 4, 1, f) != 1) goto fail;
+            ss->fields[j].array_dim = (int)fad;
             // v18: 反序列化完整类型信息（支持嵌套泛型）
             // v32: pri 私有位（顺序必须与写入一致 ✓：line → 私有位 → type_info）
         uint8_t fp2; if (fread(&fp2, 1, 1, f) != 1) goto fail;

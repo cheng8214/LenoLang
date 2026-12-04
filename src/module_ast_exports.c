@@ -2344,6 +2344,10 @@ static void ast_fill_one_cstruct(ModuleSymbolTable* table, Ast* cd, int is_expor
             fields[i].type = TYPE_ANY;
         }
         fields[i].is_private = 0;   // cstruct 字段没有 pri 语法 ✓
+        // ★ 2026-12-04（压测）：数组字段维度（`u8 data[32]`）必须带进符号表 ——
+        //   否则跨模块 `buf.data[0]` 被当成标量 int（不支持下标的编译错）
+        fields[i].array_dim = cd->u.cstruct_def.field_array_dims
+                                  ? cd->u.cstruct_def.field_array_dims[i] : 0;
     }
     // add_struct 内部复制字段（与扫描链同一约定 ✓）⇒ 随后释放我们造的临时名字
     module_symbol_table_add_struct(table, cd->u.cstruct_def.name, fc, fields,

@@ -55,7 +55,8 @@ export func create_colored_point(any x, any y, any color) {
 
 // 3. 使用其他模块的类型别名
 export func process_data(any data) {
-    var result = {}
+    // 裸 Dict 的值类型会被第一次写入定死（此处要装 int 与 Array[int] 两种）
+    Dict[string, any] result = {}
     result["sum"] = ta.pair_sum(data)
     result["swapped"] = ta.pair_swap(data)
     return result

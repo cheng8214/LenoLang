@@ -92,6 +92,7 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
             st->fields[i].element_struct_name = fields[i].element_struct_name ? strdup(fields[i].element_struct_name) : NULL;
             st->fields[i].type_info = fields[i].type_info ? type_copy(fields[i].type_info) : NULL;
             st->fields[i].nullable = fields[i].nullable;
+            st->fields[i].array_dim = fields[i].array_dim;   // cstruct 数组字段维度（跨模块下标必需）
         // ★ pri：逐项拷贝必须带上私有位 ✗（漏了它 = 扫描器写着 1，语义侧查到 0 ✓
         //   —— 实测就是这么被坑掉的：扫描器打印 priv=1，检查处打印 priv=0）
         st->fields[i].is_private = fields[i].is_private;

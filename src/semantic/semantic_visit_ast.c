@@ -1989,6 +1989,32 @@ int sem_cstruct_array_field(Semantic* s, Ast* expr, TypeKind* out_elem,
             break;
         }
     }
+    // ★ 2026-12-04（压测）：跨模块 cstruct —— 定义 AST 不在本文件里 ⇒ 走导入模块符号表。
+    //   此前只扫 s->root 的本地 AST ⇒ `buf.data[0]`（data 是 `u8 data[32]`）被当标量 int，
+    //   报「类型 'int' 不支持下标赋值」✗。符号表里现在带 `array_dim`（`.lenosymc` v59）。
+    if (dim == 0) {
+        for (int mi = 0; mi < s->imported_module_count && dim == 0; mi++) {
+            ImportedModuleInfo* mod = &s->imported_modules[mi];
+            if (!mod->sym_table) continue;
+            ModuleStructSymbol* ssym =
+                module_symbol_table_find_struct(mod->sym_table, bt->struct_name);
+            if (!ssym || !ssym->is_cstruct) continue;
+            for (int fi = 0; fi < ssym->field_count; fi++) {
+                if (!ssym->fields[fi].name || strcmp(ssym->fields[fi].name, fname) != 0) continue;
+                if (ssym->fields[fi].array_dim > 0) {
+                    dim = ssym->fields[fi].array_dim;
+                    TypeKind k = ssym->fields[fi].type;
+                    if (out_elem) {
+                        TypeKind lk = c_layout_type_to_leno(k);
+                        *out_elem = (lk != k) ? lk : k;
+                    }
+                    if (out_raw) *out_raw = k;
+                    if (out_dim) *out_dim = dim;
+                }
+                break;
+            }
+        }
+    }
     type_free(bt);
     return dim;
 }

@@ -1,0 +1,21 @@
+// 回归：跨模块 cstruct 的**数组字段**必须能下标读写
+// ----------------------------------------------------------------------------
+// 2026-12-04 压测：ModuleStructField 没带 `array_dim` ⇒ 导入侧 `sem_cstruct_array_field`
+// 只扫本地 AST、找不到定义 ⇒ `b.data[0] = 7`（data 是 `u8 data[8]`）被当成标量 int，
+// 报「类型 'int' 不支持下标赋值」✗（同模块完全正常）。
+// 修复：符号表补 array_dim（含 .lenosymc v59），跨模块回退查导入模块符号表。
+
+import "cstruct_arrfield_mod.leno" as m
+use m.ArrBuf
+
+main() {
+    var b = ArrBuf.malloc()
+    b.data[0] = 7
+    b.data[7] = 9
+    assert(b.data[0] == 7, "跨模块 cstruct 数组字段 0 写读")
+    assert(b.data[7] == 9, "跨模块 cstruct 数组字段 7 写读")
+    b.data[3] = b.data[0] + b.data[7]
+    assert(b.data[3] == 16, "跨模块 cstruct 数组字段参与算术")
+    b.free()
+    print("test_cstruct_array_field_cross passed")
+}

@@ -1,0 +1,6 @@
+// 跨模块 cstruct 定义（供 test_cstruct_array_field_cross.leno 使用）
+// 数组字段 `u8 data[8]` 的维度必须随符号表跨模块带过去。
+
+export cstruct ArrBuf {
+    u8 data[8]
+}

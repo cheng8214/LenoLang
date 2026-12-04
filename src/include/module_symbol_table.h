@@ -63,6 +63,10 @@ typedef struct {
     TypeInfo* type_info;        // 完整类型信息（支持 Array[Array[int]]/Array[Ptr[u8]] 等嵌套泛型类型）
                                 // 非 NULL 时优先使用，element_type/element_struct_name 为向后兼容的扁平降级
     int nullable;               // 可空字段标记：1=Type?，0=Type
+    // ★ 2026-12-04（压测）：cstruct 数组字段的维度（`u8 data[32]` ⇒ 32；0 = 非数组）。
+    //   为什么必须进符号表：AST 侧有 `field_array_dims`，但跨模块导入时拿不到定义 AST ⇒
+    //   `buf.data[0] = x` 把 `data` 当成标量 int，报「int 不支持下标赋值」（编译错）✗
+    int array_dim;
     int line;                   // 字段定义所在行号（1-based，0 表示未知）
     // `pri` 成员私有（默认全公有 ⇒ 只有显式写 pri 的才是 1）
     //   为什么必须放进模块符号表（只留在 AST 不够）：**跨模块**访问时当前编译单元拿不到
