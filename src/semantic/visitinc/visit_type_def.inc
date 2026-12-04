@@ -1164,6 +1164,55 @@
                                                  type_kind_to_string(expected_kind),
                                                  type_kind_to_string(impl_ret2));
                                     }
+                                    // ★ 2026-12-04（压测）：返回类型的**嵌套泛型**也要一致 —— 上面只比最外层
+                                    //   kind ⇒ `face Conv[T] { func f(T): Array[T] }` 的 `impl Conv[int]` 返回
+                                    //   `Array[string]` 漏检（kind 都是 ARRAY）。只收紧"外层同 kind 且都带
+                                    //   元素/泛型信息"：Array/Dict 比元素/键值，同名泛型 struct 比实参；
+                                    //   普通 struct 不比名字（允许协变返回 impl 的具体类型）。
+                                    if (type_match2 && !impl_ret2_unknown && expected_kind != TYPE_ANY) {
+                                        TypeInfo* fret = fdef->methods[j].return_type;
+                                        TypeInfo* iret = ast->u.struct_def.methods[k]->u.func.return_type;
+                                        if (fret && iret && iret->kind != TYPE_INFER) {
+                                            TypeInfo* fret_sub = type_copy(fret);
+                                            if (fdef->type_param_count > 0 && ast->u.struct_def.impl_type_args &&
+                                                ast->u.struct_def.impl_type_args[i]) {
+                                                int ng = fdef->type_param_count < ast->u.struct_def.impl_type_arg_counts[i]
+                                                         ? fdef->type_param_count
+                                                         : ast->u.struct_def.impl_type_arg_counts[i];
+                                                for (int gi = 0; gi < ng; gi++) {
+                                                    if (!fdef->type_param_names[gi] ||
+                                                        !ast->u.struct_def.impl_type_args[i][gi]) continue;
+                                                    TypeInfo* nxt = semantic_substitute_generic_param(fret_sub,
+                                                        fdef->type_param_names[gi],
+                                                        ast->u.struct_def.impl_type_args[i][gi]);
+                                                    if (nxt) { type_free(fret_sub); fret_sub = nxt; }
+                                                }
+                                            }
+                                            int tighten = 0;
+                                            if (fret_sub->kind == TYPE_ARRAY && iret->kind == TYPE_ARRAY &&
+                                                fret_sub->element_type && iret->element_type) {
+                                                tighten = 1;
+                                            } else if (fret_sub->kind == TYPE_DICT && iret->kind == TYPE_DICT &&
+                                                       fret_sub->key_type && fret_sub->value_type &&
+                                                       iret->key_type && iret->value_type) {
+                                                tighten = 1;
+                                            } else if (fret_sub->kind == TYPE_STRUCT && iret->kind == TYPE_STRUCT &&
+                                                       fret_sub->struct_name && iret->struct_name &&
+                                                       strcmp(fret_sub->struct_name, iret->struct_name) == 0 &&
+                                                       (fret_sub->generic_count > 0 || iret->generic_count > 0)) {
+                                                tighten = 1;
+                                            }
+                                            if (tighten && !type_equals(fret_sub, iret)) {
+                                                char eb2[128], ab2[128];
+                                                snprintf(eb2, sizeof(eb2), "%s", type_to_string(fret_sub));
+                                                snprintf(ab2, sizeof(ab2), "%s", type_to_string(iret));
+                                                error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                                         "struct '%s' 的方法 '%s' 返回类型与 face '%s' 不匹配: 期望 %s, 实际 %s",
+                                                         ast->u.struct_def.name, mname, face_name, eb2, ab2);
+                                            }
+                                            type_free(fret_sub);
+                                        }
+                                    }
                                 }
                                 if (fdef->methods[j].param_count >= 0 && ast->u.struct_def.methods[k]->u.func.pcnt >= 0) {
                                     int expected_params = fdef->methods[j].param_count;
@@ -1225,12 +1274,26 @@
                                                   it->kind == TYPE_CLIB))) {
                                                 pmatch = 1;
                                             }
+                                            // ★ 2026-12-04（压测）：泛型 struct 的**实参**必须完全一致 ——
+                                            //   `type_is_compatible` 对 struct 只比名字 ⇒ `Box[int]` 被当成
+                                            //   `Box[string]`（`impl Cmp[Box[int]]` 写 `cmp(Box[string],…)` 漏检）。
+                                            //   只收紧"同名泛型 struct"，不碰数值/可空/普通 struct，避免误报。
+                                            if (pmatch && ftc->kind == TYPE_STRUCT && it->kind == TYPE_STRUCT &&
+                                                ftc->struct_name && it->struct_name &&
+                                                strcmp(ftc->struct_name, it->struct_name) == 0 &&
+                                                (ftc->generic_count > 0 || it->generic_count > 0) &&
+                                                !type_equals(ftc, it)) {
+                                                pmatch = 0;
+                                            }
                                             if (!pmatch) {
+                                                // type_to_string 用**线程本地静态缓冲**，同一句里调两次会串
+                                                char exp_buf[128], act_buf[128];
+                                                snprintf(exp_buf, sizeof(exp_buf), "%s", type_to_string(ftc));
+                                                snprintf(act_buf, sizeof(act_buf), "%s", type_to_string(it));
                                                 error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
                                                          "struct '%s' 的方法 '%s' 第 %d 个参数类型与 face '%s' 不匹配: 期望 %s, 实际 %s",
                                                          ast->u.struct_def.name, mname, pi + 1, face_name,
-                                                         type_kind_to_string(ftc->kind),
-                                                         type_kind_to_string(it->kind));
+                                                         exp_buf, act_buf);
                                             }
                                             if (ft_owned) type_free(ft_owned);
                                         }

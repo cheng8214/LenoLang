@@ -1437,5 +1437,25 @@ main() {
         + "main() { Cmp[int] c = new S(); print(\"R=\" + _str(c.cmp(5))) }\n")
     ce.expect_ok(m15gfaceOk, "use 导入的泛型 face 带类型实参 impl 不得误报", "R=0")
 
-    print("test_diag_error_batteries passed（156 例）")
+    // ---- 泛型 face impl：嵌套泛型实参要逐层一致（2026-12-04 压测）----
+    //   `type_is_compatible` 对 struct 只比名字、返回/参数只比最外层 kind ⇒
+    //   `impl Cmp[Box[int]]` 写 `cmp(Box[string])`、`impl Conv[int]` 返回 `Array[string]`
+    //   都漏检。现在对 Array/Dict 元素、同名泛型 struct 实参用 type_equals 收紧。
+    var m15gfArg = dirs.join(m15dir, "m15_gface_arg.leno")
+    files.write(m15gfArg,
+        "struct Box[T] { T v = null }\n"
+        + "face Cmp[T] { func cmp(T a): int }\n"
+        + "struct S impl Cmp[Box[int]] { func cmp(Box[string] a): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(m15gfArg, "泛型 struct 实参不一致（Box[int] vs Box[string]）要报错",
+        "第 1 个参数类型与 face 'Cmp' 不匹配", 3)
+    var m15gfRet = dirs.join(m15dir, "m15_gface_ret.leno")
+    files.write(m15gfRet,
+        "face Conv[T] { func f(T x): Array[T] }\n"
+        + "struct S impl Conv[int] { func f(int x): Array[string] { return [\"a\"] } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(m15gfRet, "face 返回 Array[T] 而 impl 返回 Array[string] 要报错",
+        "返回类型与 face 'Conv' 不匹配", 2)
+
+    print("test_diag_error_batteries passed（158 例）")
 }
