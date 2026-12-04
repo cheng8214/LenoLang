@@ -226,6 +226,77 @@ main()
     bg.close()
     files.delete(bigPath)
 
+    // ---- seek 的 whence 必须严格校验（2026-12-05 压测）----
+    //   旧实现：只认 "set"/"cur"/"end"，其余（"END" 大小写错 / "bogus"）**静默按 "set"** ⇒
+    //   `f.seek(2,"END")` 返回 0、tell=2（看着成功，其实定位全错）。
+    var sp = dirs.join(work, "seek_whence.txt")
+    files.write(sp, "abcdef")
+    var skf = files.open(sp, "r")
+    bool threwWhence = false
+    try { skf.seek(2, "END") } catch eWhence { threwWhence = true }
+    assert_eq(threwWhence, true, "未知 whence（大小写不对）必须报错，不能静默当 set")
+    threwWhence = false
+    try { skf.seek(2, "bogus") } catch eWhence2 { threwWhence = true }
+    assert_eq(threwWhence, true, "未知 whence 必须报错")
+    assert_eq(skf.tell(), 0, "报错时不能把位置动掉")
+    assert_eq(skf.seek(-2, "end"), 0, "合法 whence 仍可用")
+    assert_eq(skf.tell(), 4, "从末尾 -2 ⇒ 位置 4")
+    assert_eq(skf.read(2), "ef", "末尾 2 字节")
+    skf.close()
+    files.delete(sp)
+
+    // ---- 只写模式（"a"）的 read 必须报错（2026-12-05 压测）----
+    //   旧实现只拦 'w'，追加模式 fread 返回 0 ⇒ 静默给空串（像空文件）。
+    var ap = dirs.join(work, "append_read.txt")
+    files.write(ap, "abc")
+    bool threwAppendRead = false
+    try {
+        var af = files.open(ap, "a")
+        var _s = af.read()
+        af.close()
+    } catch eAppendRead { threwAppendRead = true }
+    assert_eq(threwAppendRead, true, "追加模式（只写）调 read 必须报错")
+
+    // ---- readlines 不能按 4096 字节切行（2026-12-05 压测）----
+    //   旧实现 `char buffer[4096]` + fgets ⇒ 5000 字符的长行被拆成 4095 + 905 两段，
+    //   都当成"行"塞进数组（压缩后的 JSON/JS 就是这种长行，按行处理静默错乱）。
+    var longLine = ""
+    for 0 : 4999 to _i { longLine = longLine + "x" }
+    var lp2 = dirs.join(work, "long_line.txt")
+    files.write(lp2, longLine + "\n" + "short\n")
+    var lf2 = files.open(lp2, "r")
+    var ll = lf2.readlines()
+    assert_eq(ll.len(), 2, "长行必须仍是一行（不能按 4096 字节切）")
+    assert_eq(ll[0].len(), 5000, "长行长度 5000")
+    assert_eq(ll[1], "short")
+    lf2.close()
+    files.delete(lp2)
+
+    // ---- readline 与 readlines 对 CRLF 同口径（2026-12-05 压测）----
+    //   旧实现 readline 只去 '\n' ⇒ 同一 CRLF 文件 readline 得 "a\r"、readlines 得 "a"。
+    var crp = dirs.join(work, "crlf_lines.txt")
+    files.write(crp, "a\r\nb\r\n")
+    var crf = files.open(crp, "r")
+    assert_eq(crf.readline(), "a", "readline 也要剥掉 CRLF 的 '\\r'")
+    crf.close()
+    var crf2 = files.open(crp, "r")
+    var crl = crf2.readlines()
+    assert_eq(crl.len(), 2, "CRLF 两行")
+    assert_eq(crl[0], "a")
+    assert_eq(crl[1], "b")
+    crf2.close()
+    files.delete(crp)
+
+    // ---- 末尾无换行也要算最后一行 ----
+    var nonl = dirs.join(work, "no_trailing_nl.txt")
+    files.write(nonl, "a\nb")
+    var nlf = files.open(nonl, "r")
+    var nll = nlf.readlines()
+    assert_eq(nll.len(), 2, "最后一行没有换行符也要收进数组")
+    assert_eq(nll[1], "b")
+    nlf.close()
+    files.delete(nonl)
+
     // 清理
     dirs.delete(work)
 

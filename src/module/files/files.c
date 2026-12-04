@@ -60,7 +60,10 @@ static Value file_method_read(int argCount, Value* args) {
     }
 
     // 检查模式是否允许读取
-    if (strchr(file->mode->chars, 'w') && !strchr(file->mode->chars, '+')) {
+    //   ★ 2026-12-05（压测）：追加模式（"a"/"ab"）同样是**只写**流 —— 原来只查 'w'，
+    //     `files.open(p,"a").read()` 走 fread 返回 0 ⇒ 静默给空串（看着像"空文件"）✗
+    const char* md = file->mode->chars;
+    if ((strchr(md, 'w') || strchr(md, 'a')) && !strchr(md, '+')) {
         native_throw_error("文件以写入模式打开，无法读取");
         return val_null();
     }
@@ -189,6 +192,10 @@ static Value file_method_readline(int argCount, Value* args) {
     }
 
     buffer[count] = '\0';
+    // ★ 2026-12-05（压测）：CRLF 文件的 `\r` 也属于换行 —— 与 readlines 同口径剥掉。
+    //   原来 readline 只去掉 '\n' ⇒ 同一份 CRLF 文件 `readline()` 得 "a\r"、
+    //   `readlines()` 得 "a"（两条路口径打架，静默多出一个字符）。
+    if (count > 0 && buffer[count - 1] == '\r') count--;
     ObjString* result = str_copy(buffer, count);
     free(buffer);
     return val_obj((Object*)result);
@@ -212,29 +219,55 @@ static Value file_method_readlines(int argCount, Value* args) {
     fseek(file->fp, 0, SEEK_SET);
 
     ObjArray* lines = arr_new(16);
-    char buffer[BUFFER_XXLARGE];
-
-    while (fgets(buffer, sizeof(buffer), file->fp)) {
-        // 去掉末尾的换行符
-        size_t len = strlen(buffer);
-        if (len > 0 && buffer[len - 1] == '\n') {
-            buffer[len - 1] = '\0';
-            len--;
-        }
-        if (len > 0 && buffer[len - 1] == '\r') {
-            buffer[len - 1] = '\0';
-            len--;
-        }
-
-        // 扩容检查
-        if (lines->count >= lines->capacity) {
-            arr_grow(lines);
-        }
-
-        lines->elements[lines->count++] = val_obj((Object*)str_copy(buffer, (int)len));
-        gc_write_barrier((Object*)lines, lines->elements[lines->count - 1]);
+    // ★ 2026-12-05（压测）：改成**可增长**的行缓冲（fgetc 逐字符）。
+    //   原实现用 `char buffer[4096]` + fgets ⇒ 一行超过 4095 字符时会被**切成多段**，
+    //   每段都当成"一行"塞进数组（实测 5000 字符的行 ⇒ readlines 给 3 个元素：
+    //   4095 + 905 + short，调用方按行处理就静默错乱 ✗）。压缩后的 JSON / JS 正是这种长行。
+    //   顺带：逐字符读也顺带正确处理了内容里的 NUL（fgets + strlen 会在 NUL 处截断）。
+    int cap = 256;
+    int count = 0;
+    char* buffer = (char*)malloc((size_t)cap);
+    if (!buffer) {
+        native_throw_error("内存分配失败");
+        return val_null();
     }
 
+    for (;;) {
+        int c = fgetc(file->fp);
+        if (c == EOF) {
+            // 最后一行（没有以 '\n' 结尾）；空文件 / 文件以 '\n' 结尾时 count == 0 ⇒ 不补空行
+            if (count > 0) {
+                int len = count;
+                if (len > 0 && buffer[len - 1] == '\r') len--;
+                if (lines->count >= lines->capacity) arr_grow(lines);
+                lines->elements[lines->count++] = val_obj((Object*)str_copy(buffer, len));
+                gc_write_barrier((Object*)lines, lines->elements[lines->count - 1]);
+            }
+            break;
+        }
+        if (c == '\n') {
+            int len = count;
+            if (len > 0 && buffer[len - 1] == '\r') len--;   // CRLF ⇒ 剥掉 '\r'
+            if (lines->count >= lines->capacity) arr_grow(lines);
+            lines->elements[lines->count++] = val_obj((Object*)str_copy(buffer, len));
+            gc_write_barrier((Object*)lines, lines->elements[lines->count - 1]);
+            count = 0;
+            continue;
+        }
+        if (count + 1 >= cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buffer, (size_t)cap);
+            if (!nb) {
+                free(buffer);
+                native_throw_error("内存分配失败");
+                return val_null();
+            }
+            buffer = nb;
+        }
+        buffer[count++] = (char)c;
+    }
+
+    free(buffer);
     return val_obj((Object*)lines);
 }
 
@@ -325,7 +358,14 @@ static Value file_method_seek(int argCount, Value* args) {
         : (int64_t)val_as_num(args[1]);
     int whence = SEEK_SET;  // 默认从头开始
 
-    if (argCount >= 3 && is_string_value(args[2])) {
+    if (argCount >= 3) {
+        // ★ 2026-12-05（压测）：未知的 whence **必须报错** —— 原来只认 set/cur/end，
+        //   其余（`"END"` 大小写写错、`"bogus"`）静默按 "set" 处理 ⇒
+        //   `f.seek(2,"END")` 变成"从头数 2 字节"（返回 0、tell 却是 2），定位静默错位 ✗
+        if (!is_string_value(args[2])) {
+            native_throw_error("seek 的 whence 必须是字符串（\"set\" / \"cur\" / \"end\"）");
+            return val_null();
+        }
         ObjString* whence_str = (ObjString*)val_as_obj(args[2]);
         if (strcmp(whence_str->chars, "set") == 0) {
             whence = SEEK_SET;
@@ -333,6 +373,13 @@ static Value file_method_seek(int argCount, Value* args) {
             whence = SEEK_CUR;
         } else if (strcmp(whence_str->chars, "end") == 0) {
             whence = SEEK_END;
+        } else {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "seek: 无法识别的 whence '%s'（只支持 \"set\" / \"cur\" / \"end\"，区分大小写）",
+                     whence_str->chars);
+            native_throw_error(msg);
+            return val_null();
         }
     }
 
