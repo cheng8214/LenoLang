@@ -49,6 +49,26 @@ main() {
     ce.expect_ok(okf, "合法移位（折叠 + 变量）不得被改坏",
         "g=32/2/2")
 
+    // ---- 移位量 >= 位宽：>>> 必须得 0（2026-12-04 压测）----
+    //   此前 USHR 快路径 `uva >> sh` 没有守卫，sh>=64 是 C 的 UB，x86 掩码成 sh&63
+    //   ⇒ `5 >>> 64` 静默得 5（不是 0）、`-1 >>> 64` 得原值；而 `>>` 因走 bigint 路径正确。
+    var bf = dirs.join(ok, "shift_bounds.leno")
+    files.write(bf, @"func ushr(int v, int k): any { return v >>> k }
+func shr(int v, int k): any { return v >> k }
+main() {
+    print(""a="" + _str(5 >>> 64) + ""/"" + _str(5 >>> 128))
+    print(""b="" + _str(-1 >>> 64) + ""/"" + _str(-1 >>> 48) + ""/"" + _str(-1 >>> 47))
+    print(""c="" + _str(ushr(5, 64)) + ""/"" + _str(ushr(-1, 65)))
+    print(""d="" + _str(shr(-1, 64)) + ""/"" + _str(shr(5, 64)))
+    print(""e="" + _str(5 << 64))
+}
+")
+    ce.expect_ok(bf, ">>> 移位量 64/128 必须为 0", "a=0/0")
+    ce.expect_ok(bf, ">>> 负值移位量>=位宽 必须为 0", "b=0/0/1")
+    ce.expect_ok(bf, ">>> 变量移位量>=位宽 必须为 0", "c=0/0")
+    ce.expect_ok(bf, ">> 与 << 的边界行为不变", "d=-1/0")
+    ce.expect_ok(bf, "<< 大移位量仍是精确大整数", "e=92233720368547758080")
+
     // ---- 负向：六种写法必须**同一条报错**（这才是 N8 的核心承诺）----
     //   每条一个文件：运行期一报错就退出，同文件里放多条只能验证第一条。
     var cases = [

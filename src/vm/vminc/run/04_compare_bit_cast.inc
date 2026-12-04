@@ -523,9 +523,18 @@
             DISPATCH();                                                                \
         }                                                                              \
         {                                                                              \
-            uint64_t uva = (uint64_t)val_as_int(vb) & PAYLOAD_MASK;                     \
             int64_t sh = val_as_int(vc);                                                \
-            R(a) = val_int_safe((int64_t)(uva >> sh));                                  \
+            /* ★ 2026-12-04（压测）：逻辑右移量 ≥ 48（int 有效位）⇒ 结果恒 0。            \
+               uva 已按 PAYLOAD_MASK 截到 48 位 ⇒ `uva >> 48` 起全是 0。                  \
+               ⚠ 必须显式守卫：`sh >= 64` 时 `uva >> sh` 是 C 的 **UB**，x86 会把移位量   \
+                 掩成 `sh & 63` ⇒ `5 >>> 64` 静默得 5（不是 0）、`-1 >>> 64` 得原值 ✗     \
+                 （`>>` 因 rv>47 早走 bigint 路径所以没这个问题）。 */                     \
+            if (sh >= 48) {                                                            \
+                R(a) = val_int(0);                                                      \
+            } else {                                                                   \
+                uint64_t uva = (uint64_t)val_as_int(vb) & PAYLOAD_MASK;                 \
+                R(a) = val_int_safe((int64_t)(uva >> sh));                              \
+            }                                                                          \
         }                                                                              \
         DISPATCH();                                                                    \
     }
