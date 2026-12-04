@@ -1087,6 +1087,11 @@
                             if (sym) {
                                 type_utils_check_dict_index_assignment(sym, value_type, ast->line, ast->column);
                             }
+                        } else {
+                            // ★ 2026-12-04（压测）：**表达式接收者**（`a[0]["k"] = v` /
+                            //   `dd["o"]["k"] = v`）此前整类跳过 ⇒ string 能静默写进
+                            //   `Dict[string,int]`。按 obj_type 直接判值类型。
+                            type_utils_check_dict_value_write(obj_type, value_type, ast->line, ast->column);
                         }
                     } else if (obj_type && (obj_type->kind == TYPE_STRUCT || obj_type->kind == TYPE_CSTRUCT) &&
                                target->u.index.index && target->u.index.index->kind == AST_STRING) {

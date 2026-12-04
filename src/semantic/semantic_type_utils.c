@@ -2986,6 +2986,37 @@ int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_
 // 字典索引赋值类型检查工具函数
 // ============================================================================
 
+// ★ 2026-12-04（压测）：字典值写入的**表达式接收者**版本（见 semantic_internal.h）。
+//   直接按 obj_type（如 `Array[Dict[string,int]]` 的 `a[0]`）判，不依赖符号。
+int type_utils_check_dict_value_write(TypeInfo* dict_type, TypeInfo* assign_type,
+                                      int line, int column) {
+    if (!dict_type || dict_type->kind != TYPE_DICT || !assign_type) return 1;
+    TypeInfo* value_type = dict_type->value_type;
+    if (!value_type || value_type->kind == TYPE_ANY) return 1;
+
+    if (assign_type->kind == TYPE_ANY) {
+        error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+            format_detailed_type_error_text(value_type, assign_type, "字典值类型不匹配"));
+        return 0;
+    }
+    if (assign_type->kind == value_type->kind) return 1;
+    // impl face 的 struct 赋给 face 值
+    if (value_type->kind == TYPE_FACE && assign_type->kind == TYPE_STRUCT &&
+        assign_type->struct_name && value_type->struct_name) {
+        ObjFaceDef* fdef = face_def_find(value_type->struct_name);
+        ObjStructDef* sdef = struct_def_find(assign_type->struct_name);
+        if (fdef && sdef && struct_implements_face(sdef, fdef)) return 1;
+    }
+    // int → float；bool → 数字（与变量接收者那条同一口径）
+    if (value_type->kind == TYPE_FLOAT && assign_type->kind == TYPE_INT) return 1;
+    if ((value_type->kind == TYPE_INT || value_type->kind == TYPE_FLOAT ||
+         value_type->kind == TYPE_BIGINT) && assign_type->kind == TYPE_BOOL) return 1;
+
+    error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+        format_detailed_type_error_text(value_type, assign_type, "字典值类型不匹配"));
+    return 0;
+}
+
 // 检查字典索引赋值的值类型兼容性
 // 参数：
 //   dict_sym - 字典变量符号

@@ -529,5 +529,10 @@ int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_
 
 // 字典索引赋值类型检查工具函数
 int type_utils_check_dict_index_assignment(Symbol* dict_sym, TypeInfo* assign_type, int line, int column);
+// ★ 2026-12-04（压测）：字典值写入的**表达式接收者**版本 —— `a[0]["k"] = v`
+//   （a 是 `Array[Dict[string,int]]`）或 `d["x"]["k"] = v`。此前只有"接收者是裸变量"
+//   那条会查值类型，表达式接收者整类跳过 ⇒ string 能静默写进 `Dict[string,int]`。
+//   与上面同口径，但不做"首次赋值锁类型"（没有符号可锁）。
+int type_utils_check_dict_value_write(TypeInfo* dict_type, TypeInfo* assign_type, int line, int column);
 
 #endif // SEMANTIC_INTERNAL_H

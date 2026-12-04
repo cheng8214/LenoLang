@@ -1589,5 +1589,24 @@ main() {
     var outggcst = ce.expect_ok(m15ggcst, "约束为具体内建类型 [T: int] 时默认 0 / return 0 不得误报", "0")
     ce.expect_no_warning(outggcst, "约束匹配时不应出现「具体值流入类型形参」", "具体值流入类型形参")
 
-    print("test_diag_error_batteries passed（171 例）")
+    // ---- 表达式接收者的字典值写入也要查（2026-12-04 压测）----
+    //   `a[0]["k"] = "x"`（a 是 `Array[Dict[string,int]]`）此前只有"接收者是裸变量"
+    //   那条会查值类型，表达式接收者整类跳过 ⇒ string 静默写进 Dict[string,int]。
+    var m15dictw = dirs.join(m15dir, "m15_dict_elem_write.leno")
+    files.write(m15dictw,
+        "main() {\n    Array[Dict[string, int]] a = [{\"k\": 1}]\n"
+        + "    a[0][\"k\"] = \"x\"\n    print(_str(a[0][\"k\"]))\n}\n")
+    ce.expect_error(m15dictw, "数组元素上的字典值写入要查类型", "字典值类型不匹配", 3)
+    var m15dictwOk = dirs.join(m15dir, "m15_dict_elem_write_ok.leno")
+    files.write(m15dictwOk,
+        "main() {\n    Array[Dict[string, int]] a = [{\"k\": 1}]\n"
+        + "    a[0][\"k\"] = 2\n"
+        + "    Dict[string, Dict[string, int]] dd = {\"o\": {\"k\": 1}}\n"
+        + "    dd[\"o\"][\"k\"] = 3\n"
+        + "    Dict[string, float] f = {\"a\": 1.0}\n"
+        + "    f[\"a\"] = 2\n"
+        + "    print(_str(a[0][\"k\"] + dd[\"o\"][\"k\"] + _int(f[\"a\"])))\n}\n")
+    ce.expect_ok(m15dictwOk, "合法的表达式接收者字典写（int→float）不得误报", "7")
+
+    print("test_diag_error_batteries passed（173 例）")
 }
