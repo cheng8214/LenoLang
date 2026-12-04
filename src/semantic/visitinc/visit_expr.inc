@@ -2258,7 +2258,7 @@
                             //   放在 arity 校验通过之后：先保证实参个数对，再判类型，报错不级联。
                             if (strcmp(func_name, "_freeze") == 0) {
                                 semantic_check_freeze_arg_type(
-                                    infer_expr_type(s, ast->u.call.args.items[0]),
+                                    s, infer_expr_type(s, ast->u.call.args.items[0]),
                                     ast->line, ast->column);
                             }
                             // 参数数量已在上面的分支校验过（定长 = 相等；可变参数 = 在 min/max 之间）

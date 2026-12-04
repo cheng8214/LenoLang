@@ -3248,7 +3248,58 @@ static const char* g_iter_mut_struct = NULL;
 //   `any` / `var`（infer）/ 泛型参数 编译期看不见 ⇒ 留运行期检查（object_frozen.c 的 fz_check_value）。
 //   为什么这条值得单列：这些类型全是"裸内存/句柄/共享可变"，冻了会给用户一个假的安全感
 //   （以为跨线程零拷贝是安全的），实际是指针被共享到别的线程。
-void semantic_check_freeze_arg_type(TypeInfo* t, int line, int column) {
+// 不可冻结类型的**短名**（递归扫描字段/元素时点名用；0 = 可冻结）
+static const char* freeze_forbidden_short(TypeKind k) {
+    switch (k) {
+        case TYPE_PTR:
+        case TYPE_PTR_GENERIC: return "Ptr";
+        case TYPE_CSTRUCT:     return "cstruct";
+        case TYPE_CHANNEL:     return "Channel";
+        case TYPE_ATOMIC:      return "Atomic";
+        case TYPE_FUNCTION:    return "闭包/函数";
+        case TYPE_FILE:        return "File";
+        case TYPE_SOCKET:      return "Socket";
+        case TYPE_THREAD:      return "Thread";
+        case TYPE_FUTURE:      return "Future";
+        case TYPE_CLIB:        return "clib";
+        case TYPE_CFUNC:       return "cfunc";
+        default:               return NULL;
+    }
+}
+
+// ★ 2026-12-04（压测）：**递归**找 struct 字段 / 容器元素里的不可冻结类型。
+//   文档承诺"含 Ptr / cstruct / File / Channel / Atomic / 闭包的数据在编译期就拒"，
+//   但原实现只看**顶层**类型 ⇒ `struct H { Ptr[u8] p }` 上 `_freeze(h)` 静默通过
+//   （冻结图里仍有一块可写原生内存，跨线程共享就绕过了只读保证）。
+//   返回命中的 TypeKind（0 = 没找到）；深度/自引用有上限，宁漏不误报。
+static TypeKind freeze_scan_bad_kind(Semantic* s, TypeInfo* t, int depth) {
+    if (!t || depth > 16) return TYPE_UNKNOWN;
+    if (freeze_forbidden_short(t->kind)) return t->kind;
+    switch (t->kind) {
+        case TYPE_ARRAY:
+            return freeze_scan_bad_kind(s, t->element_type, depth + 1);
+        case TYPE_DICT: {
+            TypeKind k = freeze_scan_bad_kind(s, t->key_type, depth + 1);
+            if (k) return k;
+            return freeze_scan_bad_kind(s, t->value_type, depth + 1);
+        }
+        case TYPE_STRUCT: {
+            if (!t->struct_name) return TYPE_UNKNOWN;
+            Symbol* sym = s ? scope_resolve(s->current, t->struct_name) : NULL;
+            if (!sym && s) sym = scope_resolve_tree_bfs(s->root_scope, t->struct_name);
+            if (!sym || !sym->struct_field_types) return TYPE_UNKNOWN;
+            for (int i = 0; i < sym->struct_field_count; i++) {
+                TypeKind k = freeze_scan_bad_kind(s, sym->struct_field_types[i], depth + 1);
+                if (k) return k;
+            }
+            return TYPE_UNKNOWN;
+        }
+        default:
+            return TYPE_UNKNOWN;
+    }
+}
+
+void semantic_check_freeze_arg_type(Semantic* s, TypeInfo* t, int line, int column) {
     if (!t) return;
     const char* why = NULL;
     switch (t->kind) {
@@ -3279,7 +3330,20 @@ void semantic_check_freeze_arg_type(TypeInfo* t, int line, int column) {
             why = "C 库/回调句柄，不能冻结";
             break;
         default:
-            return;   // 常见类型 / any / var / 泛型参数 ⇒ 放行（后三者由运行期兜底）
+            break;   // 常见类型 / any / var / 泛型参数 ⇒ 继续看字段/元素（any 由运行期兜底）
+    }
+    if (!why) {
+        // ★ 2026-12-04（压测）：`struct H { Ptr[u8] p }` 这类"含不可冻结成员的数据"——
+        //   原实现只看顶层 ⇒ `_freeze(h)` 静默通过（冻结图里仍有一块可写原生内存）。
+        TypeKind bad = freeze_scan_bad_kind(s, t, 0);
+        if (!bad) return;
+        const char* bn = freeze_forbidden_short(bad);
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
+            "不能冻结 '%s'：它（或其字段/元素）包含不可冻结的 %s —— 冻结图里仍有一块"
+            "可变/可写的东西，跨线程共享就绕过了只读保证。冻结只支持 纯数据"
+            "（标量 / string / Array / Dict / struct），这些类型在**编译期**就拒",
+            type_to_string(t), bn ? bn : "类型");
+        return;
     }
     error_add_at_fmt(ERR_SEMANTIC, line, column,
         "不能冻结 '%s'：%s。冻结只支持 标量 / string / Array / Dict / struct —— "

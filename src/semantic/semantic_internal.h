@@ -398,7 +398,7 @@ void semantic_fill_struct_mut_names(ObjStructDef* def, Ast* struct_ast);
 //   内置 Array/Dict 走名字表，struct 走声明里的 `mut`（ObjStructDef.mut_names）。
 int semantic_is_mutating_method(const char* struct_name, const char* method_name);
 // ★ 2026-11-27：`_freeze(x)` 的实参类型编译期检查（Ptr / cstruct / Channel / Atomic / 函数…）
-void semantic_check_freeze_arg_type(TypeInfo* t, int line, int column);
+void semantic_check_freeze_arg_type(Semantic* s, TypeInfo* t, int line, int column);
 // 约束名 → 内建具体类型 kind（`[T: string]` 这类；不是具体类型名 ⇒ TYPE_UNKNOWN，走 face 那条路 ✓）
 TypeKind semantic_constraint_builtin_kind(const char* name);
 // ★ 2026-11-07：校验泛型 struct 的类型实参是否满足声明处的约束（new 实例化用）

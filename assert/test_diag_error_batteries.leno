@@ -1608,5 +1608,21 @@ main() {
         + "    print(_str(a[0][\"k\"] + dd[\"o\"][\"k\"] + _int(f[\"a\"])))\n}\n")
     ce.expect_ok(m15dictwOk, "合法的表达式接收者字典写（int→float）不得误报", "7")
 
-    print("test_diag_error_batteries passed（173 例）")
+    // ---- `_freeze` 要递归检查字段/元素里的不可冻结类型（2026-12-04 压测）----
+    //   文档承诺"含 Ptr / cstruct / File / Channel / Atomic / 闭包的数据编译期就拒"，
+    //   但原实现只看顶层 ⇒ `struct H { Ptr[u8] p }` 上 `_freeze(h)` 静默通过
+    //   （冻结图里仍有一块可写原生内存）。
+    var m15fz = dirs.join(m15dir, "m15_freeze_ptr_field.leno")
+    files.write(m15fz,
+        "struct H { Ptr[u8] p = null }\n"
+        + "main() {\n    H h = new H()\n    Frozen[H] f = _freeze(h)\n    print(\"x\")\n}\n")
+    ce.expect_error(m15fz, "含 Ptr 字段的 struct 不能冻结", "包含不可冻结的 Ptr", 4)
+    var m15fzOk = dirs.join(m15dir, "m15_freeze_pure_ok.leno")
+    files.write(m15fzOk,
+        "struct Song { string name = \"a\"; int dur = 0 }\n"
+        + "main() {\n    Song s = new Song()\n    Frozen[Song] f = _freeze(s)\n"
+        + "    print(f.name)\n}\n")
+    ce.expect_ok(m15fzOk, "纯数据 struct 冻结不得误报", "a")
+
+    print("test_diag_error_batteries passed（175 例）")
 }
