@@ -822,7 +822,8 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
             recv_name = recv_bare_buf;
         }
     }
-    char method_key[256];
+    // 接收者名（≤255）+ "::" + 方法名（≤255）⇒ 520 足够，避免 -Wformat-truncation
+    char method_key[520];
     if (recv_name) {
         snprintf(method_key, sizeof(method_key), "%s::%s", recv_name, method_name);
     } else {
@@ -3221,8 +3222,8 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                                 recv_name = recv_bare_buf;
                             }
                         }
-                        // 从函数表查找方法定义
-                        char method_key[256];
+                        // 从函数表查找方法定义（520 = 255 + "::" + 255，防 -Wformat-truncation）
+                        char method_key[520];
                         if (recv_name) {
                             snprintf(method_key, sizeof(method_key), "%s::%s", recv_name, method_name);
                         } else {

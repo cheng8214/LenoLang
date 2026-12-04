@@ -291,9 +291,11 @@ void gen_func_closure(CodeGen* gen, Ast* ast, ObjFunction* func) {
     //   形参槽位就是 0..pcnt-1（`base_reg = func->arity` 从 arity 起分配临时寄存器）。
     // 槽位声明类型表是按函数独立的（槽位号在函数间复用）⇒ 入口清零
     memset(gen->ptr_decl_local, 0, sizeof(gen->ptr_decl_local));
+    memset(gen->decl_local_type, 0, sizeof(gen->decl_local_type));
     if (ast->u.func.param_types) {
         for (int i = 0; i < ast->u.func.pcnt; i++) {
             TypeInfo* pt = ast->u.func.param_types[i];
+            if (i < MAX_REG) gen->decl_local_type[i] = pt;   // 容器写入补 CAST 用
             if (pt && pt->kind == TYPE_PTR_GENERIC && pt->element_type) {
                 emit_ptr_elem_annotation(gen, i, pt->element_type, ast->line);
                 if (i < MAX_REG) gen->ptr_decl_local[i] = pt;   // 赋值处补标注要用

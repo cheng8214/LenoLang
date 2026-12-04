@@ -103,6 +103,12 @@ typedef struct {
     //   报「Ptr[cstruct] 缺少元素类型信息」。这里记的是 AST 里的 TypeInfo（生命周期够长）。
     //   ⚠ 每函数入口清零（槽位会在函数间复用）。
     TypeInfo* ptr_decl_local[MAX_REG];
+    // ★ 2026-12-04（压测）：每个局部/形参槽位的**声明类型**（AST 持有，不释放）。
+    //   用途：`arr.add(x)` / `arr[i] = x` 这类"写进已声明容器"的位置，要按**元素类型**
+    //   补 bool→int 等隐式加宽 CAST；而 `infer_expr_type` 对局部数组有时只给出**裸 Array**
+    //   （element_type 为 NULL）—— 实测 `Array[int] a; a.add(true)` 因此漏转。
+    //   ⚠ 每函数入口清零（槽位在函数间复用），与 ptr_decl_local 同步维护。
+    TypeInfo* decl_local_type[MAX_REG];
     // --- 析构追踪 ---
     DtorEntry* dtor_entries;
     int dtor_count;

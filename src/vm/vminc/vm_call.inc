@@ -121,6 +121,16 @@ static inline int call(ObjClosure* closure, int arg_count, int line) {
                 arg = val_float((double)val_as_int(arg));
             } else if (expected_type == TYPE_FLOAT && val_is_bigint(arg)) {
                 arg = val_float(bigint_to_double(val_as_bigint(arg)));
+            } else if (expected_type == TYPE_FLOAT && val_is_bool(arg)) {
+                // ★ 2026-12-04（压测）：bool→float 的隐式加宽（true→1.0）在**建帧转换**里漏了。
+                //   赋值通道（`float f = true`）与 native/module 实参通道都会转，唯独用户函数
+                //   的形参不转 ⇒ 函数体里拿到的是 bool，静态类型却说是 float ✗
+                arg = val_float(val_as_bool(arg) ? 1.0 : 0.0);
+            } else if (expected_type == TYPE_INT && val_is_bool(arg)) {
+                // ★ 2026-12-04（压测）：bool→int（true→1/false→0）同款漏转。
+                //   漏转后 `f(true)` 的形参仍是 bool：`return x` 让 `:int` 函数返回 bool、
+                //   `x > 0` / `-x` 在运行期报「操作数类型不可比较 / 必须是数字」✗
+                arg = val_int(val_as_bool(arg) ? 1 : 0);
             } else if (expected_type == TYPE_INT && val_is_float(arg)) {
                 // ⚠ 同类 32 位截断坑：形参声明是 int、实参是 float 时，`(int)` 对超过 int32 的值会
                 //   溢出/成 INT32_MIN（如 `f(3000000000.0)`）⇒ 走 int64 + `val_int_safe` ✓
@@ -437,6 +447,12 @@ static inline int call_reg_impl(ObjClosure* closure, int has_self, Value self,
                 arg = val_float((double)val_as_int(arg));
             } else if (expected_type == TYPE_FLOAT && val_is_bigint(arg)) {
                 arg = val_float(bigint_to_double(val_as_bigint(arg)));
+            } else if (expected_type == TYPE_FLOAT && val_is_bool(arg)) {
+                // ★ 2026-12-04（压测）：同 call() 那条 —— bool→float 隐式加宽。
+                arg = val_float(val_as_bool(arg) ? 1.0 : 0.0);
+            } else if (expected_type == TYPE_INT && val_is_bool(arg)) {
+                // ★ 2026-12-04（压测）：同 call() 那条 —— bool→int 隐式加宽。
+                arg = val_int(val_as_bool(arg) ? 1 : 0);
             } else if (expected_type == TYPE_INT && val_is_float(arg)) {
                 // ⚠ 同类 32 位截断坑：形参声明是 int、实参是 float 时，`(int)` 对超过 int32 的值会
                 //   溢出/成 INT32_MIN（如 `f(3000000000.0)`）⇒ 走 int64 + `val_int_safe` ✓

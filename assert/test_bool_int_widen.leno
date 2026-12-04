@@ -1,0 +1,103 @@
+// test_bool_int_widen.leno — bool 隐式加宽（true→1 / false→0）必须在**每个落点**都真的转换
+// ----------------------------------------------------------------------------
+// 2026-12-04 压测：此前只有 赋值 / 返回 / 形参 三处转换，其余位置把 bool 原样存进声明为
+// int 的槽位 —— 静态类型说是 int，运行期却是 bool：
+//   `Array[int] a = [true]` 里躺着 bool ⇒ `_str(a[0])` 打出 "true"、
+//   `a[0] > 0` 报「比较运算: 操作数类型不可比较」（编译期全绿）。
+// 这里把每个落点钉住：形参 / 返回 / 数组·字典字面量 / struct 字段(new+赋值) /
+// 索引写 / 容器方法(add 语句+表达式 / insert / set)。
+
+struct S {
+    int n = 0
+}
+
+func assert_eq(any a, any b, string label) {
+    if a == b {
+        print("  [PASS] " + label)
+    } else {
+        print("  [FAIL] " + label + ": expected " + _str(b) + ", got " + _str(a))
+        assert(false, label)
+    }
+}
+
+func checkType(any v, string want, string label) {
+    var got = type(v)
+    if got != want {
+        print("  [FAIL] " + label + ": 期望类型 " + want + "，实际 " + got)
+        assert(false, label)
+    }
+}
+
+func takeInt(int x): any { return x }
+func takeFloat(float x): any { return x }
+func retTrue(): int { return true }
+
+main() {
+    print("=== bool→int/float 隐式加宽：所有落点 ===")
+
+    // 1. 形参
+    var a1 = takeInt(true)
+    checkType(a1, "int", "形参 int 收到 true")
+    assert_eq(a1, 1, "形参 int true ⇒ 1")
+    var a2 = takeInt(false)
+    assert_eq(a2, 0, "形参 int false ⇒ 0")
+    var a3 = takeFloat(true)
+    checkType(a3, "float", "形参 float 收到 true")
+    assert_eq(a3, 1.0, "形参 float true ⇒ 1.0")
+    print("  [1] 形参 OK")
+
+    // 2. 返回
+    checkType(retTrue(), "int", "返回 int 的 true")
+    assert_eq(retTrue(), 1, "返回 true ⇒ 1")
+    print("  [2] 返回 OK")
+
+    // 3. 数组 / 字典字面量
+    Array[int] arr = [true, false, true]
+    checkType(arr[0], "int", "数组字面量元素")
+    assert_eq(arr[0], 1, "数组 true ⇒ 1")
+    assert_eq(arr[1], 0, "数组 false ⇒ 0")
+    assert_eq(arr[0] + 1, 2, "数组元素参与算术")
+    assert_eq(arr[0] > 0, true, "数组元素参与比较")
+    Dict[string, int] d = {"a": true, "b": false}
+    checkType(d["a"], "int", "字典字面量值")
+    assert_eq(d["a"], 1, "字典 true ⇒ 1")
+    assert_eq(d["b"], 0, "字典 false ⇒ 0")
+    print("  [3] 数组 / 字典字面量 OK")
+
+    // 4. struct 字段：new / 赋值
+    S s = new S(n = true)
+    checkType(s.n, "int", "new 字段")
+    assert_eq(s.n, 1, "new 字段 true ⇒ 1")
+    s.n = false
+    checkType(s.n, "int", "字段赋值")
+    assert_eq(s.n, 0, "字段赋值 false ⇒ 0")
+    print("  [4] struct 字段 OK")
+
+    // 5. 索引写
+    Array[int] b = [0]
+    b[0] = true
+    checkType(b[0], "int", "索引赋值")
+    assert_eq(b[0], 1, "索引赋值 true ⇒ 1")
+    print("  [5] 索引写 OK")
+
+    // 6. 容器方法
+    Array[int] c = []
+    c.add(true)
+    checkType(c[0], "int", "add 语句")
+    assert_eq(c[0], 1, "add true ⇒ 1")
+    c.insert(0, false)
+    checkType(c[0], "int", "insert")
+    assert_eq(c[0], 0, "insert false ⇒ 0")
+    assert_eq(c[1], 1, "insert 后原元素不变")
+    var n = c.add(true)
+    assert_eq(n, 3, "add 返回新长度")
+    checkType(c[2], "int", "add 表达式")
+    assert_eq(c[2], 1, "add 表达式 true ⇒ 1")
+    Dict[string, int] e = {}
+    e.set("k", true)
+    checkType(e["k"], "int", "dict.set")
+    assert_eq(e["k"], 1, "dict.set true ⇒ 1")
+    print("  [6] 容器方法 OK")
+
+    print("test_bool_int_widen passed")
+}

@@ -501,24 +501,119 @@ int gen_expr(CodeGen* gen, Ast* ast) {
     return r;
 }
 
-// 大数组字面量的兜底生成：R[dst] = 空数组，再逐个 APPEND 元素。
+// ============================================================================
+// 数组 / 字典字面量的生成（可带"声明元素类型"，逐元素做隐式加宽规范化）
 // ----------------------------------------------------------------------------
-// 什么时候需要它：连号块（R[base+1 .. base+n] + NEWARRAY count）有两个硬上限 ——
+// 大数组字面量的兜底路径（R[dst] = 空数组，再逐个 APPEND）为什么需要：
+//   连号块（R[base+1 .. base+n] + NEWARRAY count）有两个硬上限 ——
 //   ① count 只在 iABC 的 C 字段（8 位）：n ≥ 256 被截断成 n & 0xFF。
 //      实测 `Array[int] SBOX = [256 项]` 得到一个 **空数组**，AES 用例里
 //      `SBOX[t0]` 直接报「数组索引越界: 索引 207, 长度 0」；
 //   ② 寄存器号是 8 位（MAX_REG = 256）：base + n 越过 255 时，后面的元素会被
 //      截断写到**别的槽位**（静默踩变量，比报错更难查）。
-// 增量路径只需 1 个临时寄存器、指令数与元素数同阶，任意长度都成立；
-// 由于数组始终在 R[dst]（GC 可见的寄存器）里，也不必担心 GC 半成品。
-static void gen_array_literal_append(CodeGen* gen, Ast* ast, int n, int dst) {
-    reg_encode_iABC(gen->chunk, OP_NEWARRAY, dst, 0, 0, ast->line);
-    for (int i = 0; i < n; i++) {
-        int r = gen_expr(gen, ast->u.array.items[i]);
-        // ARRAY_APPEND: 把 R[A] 追加到 R[B]；R[A] 会被写成长度（用完即弃，随即释放）
-        reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, r, dst, 0, ast->line);
-        reg_free(gen, r);
+//   增量路径只需 1 个临时寄存器、指令数与元素数同阶，任意长度都成立；
+//   由于数组始终在 R[dst]（GC 可见的寄存器）里，也不必担心 GC 半成品。
+//
+// ★ 2026-12-04（压测）：`elem_type` 非空时（来自 `Array[int] a = [...]` 的**声明类型**），
+//   每个元素按声明类型补 CAST。此前这条完全没有 ⇒ `Array[int] a = [true]` 里真的躺着
+//   bool（静态类型却说是 int）：`print` 出 "true"、`a[0] > 0` 运行期报「不可比较」✗。
+//   嵌套容器（`Array[Array[int]]`）会递归带类型。
+// ============================================================================
+static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem_type);
+static void gen_dict_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* key_type, TypeInfo* val_type);
+
+// 生成单个数组元素：容器字面量递归带类型；标量按元素类型补 CAST
+static void gen_array_elem_to(CodeGen* gen, Ast* item, int reg, TypeInfo* elem_type, int line) {
+    if (item && elem_type) {
+        if (elem_type->kind == TYPE_ARRAY && item->kind == AST_ARRAY) {
+            gen_array_literal_ex(gen, item, reg, elem_type->element_type);
+            return;
+        }
+        if (elem_type->kind == TYPE_DICT && item->kind == AST_DICT) {
+            gen_dict_literal_ex(gen, item, reg, elem_type->key_type, elem_type->value_type);
+            return;
+        }
     }
+    gen_expr_to(gen, item, reg);
+    if (elem_type) cg_cast_value_to(gen, elem_type->kind, item, reg, line);
+}
+
+static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem_type) {
+    int n = ast->u.array.count;
+    if (n == 0) {
+        reg_encode_iABC(gen->chunk, OP_NEWARRAY, dst, 0, 0, ast->line);
+        return;
+    }
+    if (n > 255 || gen->next_reg + n + 1 > MAX_REG) {
+        reg_encode_iABC(gen->chunk, OP_NEWARRAY, dst, 0, 0, ast->line);
+        for (int i = 0; i < n; i++) {
+            int r = reg_alloc(gen);
+            gen_array_elem_to(gen, ast->u.array.items[i], r, elem_type, ast->line);
+            // ARRAY_APPEND: 把 R[A] 追加到 R[B]；R[A] 会被写成长度（用完即弃，随即释放）
+            reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, r, dst, 0, ast->line);
+            reg_free(gen, r);
+        }
+        return;
+    }
+    int base = reg_alloc_block(gen, n + 1);
+    for (int i = 0; i < n; i++) {
+        gen_array_elem_to(gen, ast->u.array.items[i], base + 1 + i, elem_type, ast->line);
+    }
+    // NEWARRAY: R[A] = new array(R[A+1..A+C-1]), C = count
+    reg_encode_iABC(gen->chunk, OP_NEWARRAY, base, 0, n, ast->line);
+    if (base != dst) emit_mov(gen, dst, base, ast->line);
+    reg_free_block(gen, base);
+}
+
+static void gen_dict_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* key_type, TypeInfo* val_type) {
+    int n = ast->u.dict.count;
+    if (n == 0) {
+        reg_encode_iABC(gen->chunk, OP_NEWDICT, dst, 0, 0, ast->line);
+        return;
+    }
+    if (n > 255 || gen->next_reg + n * 2 + 1 > MAX_REG) {
+        reg_encode_iABC(gen->chunk, OP_NEWDICT, dst, 0, 0, ast->line);
+        for (int i = 0; i < n; i++) {
+            int kreg = reg_alloc(gen);
+            gen_expr_to(gen, ast->u.dict.entries[i].key, kreg);
+            if (key_type) cg_cast_value_to(gen, key_type->kind, ast->u.dict.entries[i].key, kreg, ast->line);
+            int vreg = reg_alloc(gen);
+            gen_expr_to(gen, ast->u.dict.entries[i].value, vreg);
+            if (val_type) cg_cast_value_to(gen, val_type->kind, ast->u.dict.entries[i].value, vreg, ast->line);
+            // DICT_SET: R[B][R[C]] = R[A]
+            reg_encode_iABC(gen->chunk, OP_DICT_SET, vreg, dst, kreg, ast->line);
+            reg_free(gen, vreg);
+            reg_free(gen, kreg);
+        }
+        return;
+    }
+    int base = reg_alloc_block(gen, n * 2 + 1);
+    for (int i = 0; i < n; i++) {
+        int kr = base + 1 + i * 2;
+        int vr = base + 2 + i * 2;
+        gen_expr_to(gen, ast->u.dict.entries[i].key, kr);
+        if (key_type) cg_cast_value_to(gen, key_type->kind, ast->u.dict.entries[i].key, kr, ast->line);
+        gen_expr_to(gen, ast->u.dict.entries[i].value, vr);
+        if (val_type) cg_cast_value_to(gen, val_type->kind, ast->u.dict.entries[i].value, vr, ast->line);
+    }
+    reg_encode_iABC(gen->chunk, OP_NEWDICT, base, 0, n, ast->line);
+    if (base != dst) emit_mov(gen, dst, base, ast->line);
+    reg_free_block(gen, base);
+}
+
+// 公开：按声明类型生成初始化表达式（数组/字典字面量逐元素转换；其余照常）
+void cg_gen_typed_initializer(CodeGen* gen, Ast* init, int dst, TypeInfo* vt) {
+    if (vt && init) {
+        if (vt->kind == TYPE_ARRAY && init->kind == AST_ARRAY) {
+            gen_array_literal_ex(gen, init, dst, vt->element_type);
+            return;
+        }
+        if (vt->kind == TYPE_DICT && init->kind == AST_DICT) {
+            gen_dict_literal_ex(gen, init, dst, vt->key_type, vt->value_type);
+            return;
+        }
+    }
+    gen_expr_to(gen, init, dst);
 }
 
 void gen_expr_to(CodeGen* gen, Ast* ast, int dst) {
@@ -943,66 +1038,22 @@ void gen_expr_to(CodeGen* gen, Ast* ast, int dst) {
         //   那样元素就会写进**相邻变量**的槽里 ✗（实测 `int acc` 紧邻 `loopArr` 时
         //   被 `loopArr = [s]` 踩成那个 struct）。一律在**临时块**里拼，再 MOV 回 dst。
         //
-        // ★★ 连号块有两个硬上限，越界必须换路子（见 gen_array_literal_append）：
+        // ★★ 连号块有两个硬上限，越界必须换路子（见 gen_array_literal_ex）：
         //   ① NEWARRAY 的 count 编在 iABC 的 C 字段（**8 位**）⇒ n ≥ 256 时被截断，
         //      实测 256 元素的 `Array[int] SBOX = [..256 项..]` 直接变成**空数组**
         //      （test_gc_safepoint 的 AES 表全废 ⇒ `SBOX[t0]` 报"索引越界: 索引 207, 长度 0"）；
         //   ② 元素寄存器号是 8 位（MAX_REG=256）⇒ base+n ≥ 256 时后面的元素写到了别的槽位。
         case AST_ARRAY:
-        {
-            int n = ast->u.array.count;
-            if (n == 0) {
-                reg_encode_iABC(gen->chunk, OP_NEWARRAY, dst, 0, 0, ast->line);
-                break;
-            }
-            if (n > 255 || gen->next_reg + n + 1 > MAX_REG) {
-                gen_array_literal_append(gen, ast, n, dst);
-                break;
-            }
-            int base = reg_alloc_block(gen, n + 1);
-            for (int i = 0; i < n; i++) {
-                gen_expr_to(gen, ast->u.array.items[i], base + 1 + i);
-            }
-            // NEWARRAY: R[A] = new array(R[A+1..A+C-1]), C = count
-            reg_encode_iABC(gen->chunk, OP_NEWARRAY, base, 0, n, ast->line);
-            if (base != dst) emit_mov(gen, dst, base, ast->line);
-            reg_free_block(gen, base);
+            // 无声明类型上下文（var 声明那条会走 cg_gen_typed_initializer 带元素类型）
+            gen_array_literal_ex(gen, ast, dst, NULL);
             break;
-        }
 
         // --- 字典字面量 ---
         // 键值对交替落在 R[base+1 .. base+2n]（同 NEWARRAY 的连号约定）；
         // 同样必须用临时块，不能拿 dst 当 base（理由见上）
         case AST_DICT:
-        {
-            int n = ast->u.dict.count;
-            if (n == 0) {
-                reg_encode_iABC(gen->chunk, OP_NEWDICT, dst, 0, 0, ast->line);
-                break;
-            }
-            // 同数组：count 只有 8 位、连号块越不过 256 号寄存器 ⇒ 超限走逐条 DICT_SET
-            if (n > 255 || gen->next_reg + n * 2 + 1 > MAX_REG) {
-                reg_encode_iABC(gen->chunk, OP_NEWDICT, dst, 0, 0, ast->line);
-                for (int i = 0; i < n; i++) {
-                    int kreg = gen_expr(gen, ast->u.dict.entries[i].key);
-                    int vreg = gen_expr(gen, ast->u.dict.entries[i].value);
-                    // DICT_SET: R[B][R[C]] = R[A]
-                    reg_encode_iABC(gen->chunk, OP_DICT_SET, vreg, dst, kreg, ast->line);
-                    reg_free(gen, vreg);
-                    reg_free(gen, kreg);
-                }
-                break;
-            }
-            int base = reg_alloc_block(gen, n * 2 + 1);
-            for (int i = 0; i < n; i++) {
-                gen_expr_to(gen, ast->u.dict.entries[i].key, base + 1 + i * 2);
-                gen_expr_to(gen, ast->u.dict.entries[i].value, base + 2 + i * 2);
-            }
-            reg_encode_iABC(gen->chunk, OP_NEWDICT, base, 0, n, ast->line);
-            if (base != dst) emit_mov(gen, dst, base, ast->line);
-            reg_free_block(gen, base);
+            gen_dict_literal_ex(gen, ast, dst, NULL, NULL);
             break;
-        }
 
         // --- 切片：arr[start:end] ---
         // OP_SLICE 约定：A = 结果，B = 对象，start/end 固定在 R[A+1] / R[A+2]
@@ -2054,19 +2105,26 @@ static void gen_method_call(CodeGen* gen, Ast* obj_ast, const char* mname,
     // 安全性：仅当接收者**静态类型是数组**时才融合（`.add` 也只有数组有）；
     // 实参恰 1 个（数组内建方法不插隐式 self，与 struct 方法不同）。
     if (nargs == 1 && mname && strcmp(mname, "add") == 0) {
-        TypeInfo* recv_type = infer_expr_type(gen->sem, obj_ast);
+        TypeInfo* recv_type = cg_decl_type_of(gen, obj_ast);   // 借用，勿释放
+        int recv_owned = 0;
+        if (!recv_type) { recv_type = infer_expr_type(gen->sem, obj_ast); recv_owned = 1; }
         int is_array_recv = (recv_type && recv_type->kind == TYPE_ARRAY);
-        if (recv_type) type_free(recv_type);
         if (is_array_recv) {
             int obj_reg = gen_expr(gen, obj_ast);
             int val_reg = gen_expr(gen, args->items[0]);
+            // ★ 2026-12-04（压测）：按数组元素声明类型补 CAST（`a.add(true)` 存成 bool 的洞）
+            if (recv_type->element_type) {
+                cg_cast_value_to(gen, recv_type->element_type->kind, args->items[0], val_reg, line);
+            }
             // ARRAY_APPEND: append R[val] to R[obj]；R[val] 被写成长度（need_result=1）
             reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, val_reg, obj_reg, 1, line);
             if (val_reg != dst) emit_mov(gen, dst, val_reg, line);
             reg_free(gen, val_reg);
             reg_free(gen, obj_reg);
+            if (recv_owned) type_free(recv_type);
             return;
         }
+        if (recv_owned) type_free(recv_type);
     }
 
     // 查方法定义（语义分析按 "Struct::method" 注册），用于补齐默认参数
@@ -2165,6 +2223,38 @@ static void gen_method_call(CodeGen* gen, Ast* obj_ast, const char* mname,
     //   next_reg 预留（上面的 need），所以先后求值互不影响。
     for (int i = 0; i < nargs; i++) {
         gen_expr_to(gen, args->items[i], base + arg_slot0 + i);
+    }
+    // ★ 2026-12-04（压测）：内建容器方法（`insert` / `set` / `remove` / `has` …）的实参按
+    //   **元素/值的声明类型**补 CAST。它们是 native 方法，参数原样进 C 侧（不做隐式加宽）
+    //   ⇒ `Array[int] b; b.insert(0, true)` 此前把 bool 直接存进数组（静态类型却说是 int）✗
+    if (mname && (strcmp(mname, "add") == 0 || strcmp(mname, "insert") == 0 ||
+                  strcmp(mname, "set") == 0 || strcmp(mname, "remove") == 0 ||
+                  strcmp(mname, "has") == 0 || strcmp(mname, "index_of") == 0)) {
+        TypeInfo* rt = cg_decl_type_of(gen, obj_ast);
+        int owned = 0;
+        if (!rt) { rt = infer_expr_type(gen->sem, obj_ast); owned = 1; }
+        if (rt) {
+            int aidx = -1;
+            TypeInfo* target_t = NULL;
+            if (rt->kind == TYPE_ARRAY && rt->element_type) {
+                target_t = rt->element_type;
+                if (strcmp(mname, "add") == 0) aidx = 0;
+                else if (strcmp(mname, "insert") == 0) aidx = 1;
+                // ⚠ `remove(i)` 的参数是**下标 int**，不是元素 ⇒ 绝不能按元素类型转！
+                else if (strcmp(mname, "has") == 0 || strcmp(mname, "index_of") == 0) aidx = 0;
+            } else if (rt->kind == TYPE_DICT) {
+                if (strcmp(mname, "set") == 0 && rt->value_type) {
+                    target_t = rt->value_type; aidx = 1;
+                } else if (strcmp(mname, "has") == 0 && rt->key_type) {
+                    target_t = rt->key_type; aidx = 0;
+                }
+            }
+            if (target_t && aidx >= 0 && aidx < nargs) {
+                cg_cast_value_to(gen, target_t->kind, args->items[aidx],
+                                 base + arg_slot0 + aidx, line);
+            }
+            if (owned) type_free(rt);
+        }
     }
     // 缺失形参补齐：**只按"不含 self"的形参下标 k 走一遍**，槽位恒为 `base + 2 + k`。
     //   · mdef 有默认值表达式 ⇒ 直接求值（AST 口径最准；param_defaults 的下标**含 self** ⇒ k+1）
@@ -3164,9 +3254,26 @@ void gen_struct_init(CodeGen* gen, Ast* ast, int dst) {
     if (dst_safe) reg_reserve_call_block(gen, base, n + 1);
 
     // 构造实参 → R[base+1 .. base+n]
+    // ★ 2026-12-04（压测）：每个字段值按**字段声明类型**补 CAST —— `new S(n = true)`
+    //   （n 是 int 字段）此前把 bool 原样存进字段，静态类型却说是 int ✗。
+    //   字段名在 parser 里总是有的（`new S(...)` 只接受命名实参）。
+    TypeInfo* sit = infer_expr_type(gen->sem, ast);
     for (int i = 0; i < n; i++) {
-        gen_expr_to(gen, ast->u.struct_init.field_values[i], base + 1 + i);
+        Ast* fv = ast->u.struct_init.field_values[i];
+        gen_expr_to(gen, fv, base + 1 + i);
+        if (sit && ast->u.struct_init.field_names) {
+            const char* fname = ast->u.struct_init.field_names[i];
+            if (fname && fname[0]) {
+                int fi = -1;
+                TypeInfo* ft = infer_field_type(gen->sem, sit, fname, &fi);
+                if (ft) {
+                    cg_cast_value_to(gen, ft->kind, fv, base + 1 + i, ast->line);
+                    type_free(ft);
+                }
+            }
+        }
     }
+    if (sit) type_free(sit);
 
     // DCE：`new T(...)` = 一次类型引用（也是 ctor 唯一被隐式调用的入口）
     dce_note_type_ref(ast->u.struct_init.struct_name);

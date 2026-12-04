@@ -270,6 +270,14 @@ int make_constant(CodeGen* gen, Value value);
 void gen_array_add(CodeGen* gen, Ast* receiver_ast, Ast* arg_ast, int need_result, int line);
 void gen_array_add_by_symbol(CodeGen* gen, Symbol* var_sym, Ast* arg_ast, int need_result, int line);
 
+// 按目标静态类型对**已求值到 reg 的值**补发规范化 CAST（与赋值/返回同口径）。
+// 供字面量 / 容器写 / struct 初始化等"值落到静态类型已知的位置"复用。
+void cg_cast_value_to(CodeGen* gen, TypeKind target_kind, Ast* value_ast, int reg, int line);
+// 按声明类型生成初始化表达式（数组/字典字面量会逐元素转换到声明的元素/值类型）
+void cg_gen_typed_initializer(CodeGen* gen, Ast* init, int dst, TypeInfo* vt);
+// 取变量/形参表达式的声明类型（局部槽位表优先，回退符号表）；**返回借用指针，勿 type_free**
+TypeInfo* cg_decl_type_of(CodeGen* gen, Ast* e);
+
 // 工具函数声明
 int bigint_str_fits_in_int32(const char* str);
 int is_string_expr(Ast* ast);
