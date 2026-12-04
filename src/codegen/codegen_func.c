@@ -120,6 +120,30 @@ ObjFunction* gen_func_proto(CodeGen* gen, Ast* ast) {
     func->type_param_count = ast->u.func.type_param_count;
     func->type_param_names = NULL;
     func->type_param_constraints = NULL;
+    // ★ 2026-12-04（压测）：**函数级泛型名必须落到运行期函数对象上** ——
+    //   寄存器式改造（0f0cf529）把这段丢了（栈式基线 c07a9f66 是有的）⇒
+    //   `new Result[T]()` 这类"泛型函数体里 new 泛型 struct"在 11_struct_face_enum.inc
+    //   的实参替换里失去了推断依据，实例的 generic_type_args 停在字面 "T"：
+    //   实测 `type(res.ok(5))` == "Result[T]"（应为 Result[int]）⇒ jsons.fill 按声明
+    //   类型转换也失效（静态类型说 int，运行期原样装 string）。
+    if (ast->u.func.type_param_count > 0 && ast->u.func.type_params) {
+        func->type_param_names = (char**)malloc(sizeof(char*) * ast->u.func.type_param_count);
+        if (func->type_param_names) {
+            for (int tpi = 0; tpi < ast->u.func.type_param_count; tpi++) {
+                func->type_param_names[tpi] = ast->u.func.type_params[tpi]
+                    ? strdup(ast->u.func.type_params[tpi]) : NULL;
+            }
+        }
+        if (ast->u.func.type_param_constraints) {
+            func->type_param_constraints = (char**)calloc((size_t)ast->u.func.type_param_count, sizeof(char*));
+            if (func->type_param_constraints) {
+                for (int tpi = 0; tpi < ast->u.func.type_param_count; tpi++) {
+                    func->type_param_constraints[tpi] = ast->u.func.type_param_constraints[tpi]
+                        ? strdup(ast->u.func.type_param_constraints[tpi]) : NULL;
+                }
+            }
+        }
+    }
     func->is_ctor = ast->u.func.is_ctor;
     // ★ async 标记必须落到**函数对象**上（运行期要用，见 ObjFunction.is_async 的注释）：
     //   `var f = some_async; f()` / 把 async 函数当参数传 / 绑定方法 这些写法
@@ -133,6 +157,49 @@ ObjFunction* gen_func_proto(CodeGen* gen, Ast* ast) {
         func->param_types = (TypeKind*)malloc(sizeof(TypeKind) * ast->u.func.pcnt);
         for (int i = 0; i < ast->u.func.pcnt; i++) {
             func->param_types[i] = ast->u.func.param_types[i]->kind;
+        }
+        // ★ 2026-12-04（压测）：逐参泛型名（`Ok[T](T val)` 的 val ⇒ "T"）——
+        //   运行期 11_struct_face_enum.inc 的"按函数参数运行时值反推类型实参"靠它；
+        //   寄存器式改造漏了这段（栈式基线有），`new X[T]()` 于是永远停在 "T"。
+        int generic_count = 0;
+        for (int i = 0; i < ast->u.func.pcnt; i++) {
+            TypeInfo* ti = ast->u.func.param_types[i];
+            if (!ti) continue;
+            if (ti->kind == TYPE_GENERIC_PARAM && ti->type_param_name) {
+                generic_count++;
+            } else if (ti->kind == TYPE_STRUCT && ti->struct_name &&
+                       ast->u.func.type_param_count > 0 && ast->u.func.type_params) {
+                for (int tpi = 0; tpi < ast->u.func.type_param_count; tpi++) {
+                    if (ast->u.func.type_params[tpi] &&
+                        strcmp(ti->struct_name, ast->u.func.type_params[tpi]) == 0) {
+                        generic_count++;
+                        break;
+                    }
+                }
+            }
+        }
+        if (generic_count > 0) {
+            char** names = (char**)calloc((size_t)ast->u.func.pcnt, sizeof(char*));
+            if (names) {
+                for (int i = 0; i < ast->u.func.pcnt; i++) {
+                    TypeInfo* ti = ast->u.func.param_types[i];
+                    if (!ti) continue;
+                    if (ti->kind == TYPE_GENERIC_PARAM && ti->type_param_name) {
+                        names[i] = strdup(ti->type_param_name);
+                    } else if (ti->kind == TYPE_STRUCT && ti->struct_name &&
+                               ast->u.func.type_param_count > 0 && ast->u.func.type_params) {
+                        for (int tpi = 0; tpi < ast->u.func.type_param_count; tpi++) {
+                            if (ast->u.func.type_params[tpi] &&
+                                strcmp(ti->struct_name, ast->u.func.type_params[tpi]) == 0) {
+                                names[i] = strdup(ast->u.func.type_params[tpi]);
+                                break;
+                            }
+                        }
+                    }
+                }
+                func->param_generic_names = names;
+                func->param_generic_count = generic_count;
+            }
         }
     }
 

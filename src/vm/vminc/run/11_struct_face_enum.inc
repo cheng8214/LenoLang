@@ -516,6 +516,15 @@
             for (int fi = vm.frame_cnt - 1; fi >= 1 && !resolved; fi--) {
                 CallFrame* cf = &vm.frames[fi];
                 if (!cf->locals || cf->local_count <= 0) continue;
+                // ★ 2026-12-04（压测）：locals[0] 只有**方法帧**才是 self。
+                //   自由函数的第一参数也可能是 struct（甚至调用方 main 的局部变量恰好是
+                //   泛型实例）——此前无差别当 self，`res.ok("x")` 会被**调用方**那个
+                //   `Result[int]` 局部变量把 T 解析成 int（实测同一函数里第二次调用沿用第一次的类型）。
+                //   判据：该帧函数的形参 0 声明为 struct（方法注入的 self 就是 TYPE_STRUCT）。
+                if (!cf->closure || !cf->closure->function) continue;
+                ObjFunction* self_fn = cf->closure->function;
+                if (self_fn->arity <= 0 || !self_fn->param_types ||
+                    self_fn->param_types[0] != TYPE_STRUCT) continue;
                 Value self_val = cf->locals[0];
                 if (val_is_obj(self_val) && val_as_obj(self_val)->type == OBJ_STRUCT) {
                     ObjStruct* self_obj = (ObjStruct*)val_as_obj(self_val);

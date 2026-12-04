@@ -137,7 +137,7 @@ export struct Config {
     func getInt(string key, int def): int {
         var e = envValue(key)
         if e is string => s {
-            var r = res.parseInt(strings.trim(s))
+            res.Result[int] r = res.parseInt(strings.trim(s))
             if r.isErr() { throw "环境变量 " + envName(key) + " 不是整数：" + s }
             return r.get()
         }
@@ -151,7 +151,7 @@ export struct Config {
     func getFloat(string key, float def): float {
         var e = envValue(key)
         if e is string => s {
-            var r = res.parseFloat(strings.trim(s))
+            res.Result[float] r = res.parseFloat(strings.trim(s))
             if r.isErr() { throw "环境变量 " + envName(key) + " 不是数字：" + s }
             return r.get()
         }

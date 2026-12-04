@@ -2353,7 +2353,13 @@
             }
 
             // 检查用户定义函数的参数类型
-            if (sym && (sym->kind == SYM_GLOBAL_FUNC || sym->kind == SYM_LOCAL)) {
+            // ★ 2026-12-04（压测）：`SYM_MODULE` 也要算 —— **export func** 的符号在预扫描里
+            //   按模块级定义（SYM_MODULE），此前这里只认 SYM_GLOBAL_FUNC / SYM_LOCAL ⇒
+            //   `export func ident[T](T x): T` 的同文件调用整段跳过：显式 `[int]` 不代入、
+            //   形参/返回检查全失效（`int n = ident[int]("s")` 只落一条泛型警告，返回静态类型
+            //   还停在 `T`，连带标准库 LenoResult 的 `return err[int](…)` 也多出假警告）。
+            if (sym && (sym->kind == SYM_GLOBAL_FUNC || sym->kind == SYM_LOCAL ||
+                        sym->kind == SYM_MODULE)) {
                 // 在函数表中查找函数定义（O(1) 哈希表查找）
                 Ast* func_def = func_table_find(&s->func_table, func_name);
                 

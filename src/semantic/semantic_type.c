@@ -812,9 +812,19 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
     }
 
     // 4. 从函数表查找方法定义（struct_name::method_name）
+    // ★ 2026-12-04（压测）：接收者类型可能带模块前缀（`m.W`）⇒ 查函数表 / 模块符号表用**裸名**
+    char recv_bare_buf[256];
+    const char* recv_name = obj_type->struct_name;
+    if (recv_name) {
+        const char* last_dot = strrchr(recv_name, '.');
+        if (last_dot && last_dot[1]) {
+            snprintf(recv_bare_buf, sizeof(recv_bare_buf), "%s", last_dot + 1);
+            recv_name = recv_bare_buf;
+        }
+    }
     char method_key[256];
-    if (obj_type->struct_name) {
-        snprintf(method_key, sizeof(method_key), "%s::%s", obj_type->struct_name, method_name);
+    if (recv_name) {
+        snprintf(method_key, sizeof(method_key), "%s::%s", recv_name, method_name);
     } else {
         strncpy(method_key, method_name, sizeof(method_key) - 1);
         method_key[sizeof(method_key) - 1] = '\0';
@@ -850,7 +860,7 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
             for (int mi = 0; mi < s->imported_module_count && !sp_names; mi++) {
                 ImportedModuleInfo* info = &s->imported_modules[mi];
                 if (!info->sym_table) continue;
-                ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, obj_type->struct_name);
+                ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, recv_name);
                 if (ssym && ssym->type_param_count > 0 && ssym->type_param_names) {
                     sp_names = ssym->type_param_names;
                     sp_count = ssym->type_param_count;
@@ -892,7 +902,7 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
                     ImportedModuleInfo* info = &s->imported_modules[mi];
                     if (!info->sym_table) continue;
                     ModuleStructMethod* mm = module_symbol_table_find_struct_method(
-                        info->sym_table, obj_type->struct_name, method_name);
+                        info->sym_table, recv_name, method_name);
                     if (mm && mm->type_param_count > 0 && mm->type_param_names) {
                         mtp_names = mm->type_param_names;
                         mtp_count = mm->type_param_count;
@@ -915,7 +925,7 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
         //   `string s = ...` 静默通过、运行期把 struct 塞进 string。
         if (!call_type_args || call_type_arg_count == 0) {
             ret = sem_infer_method_type_args_from_call(s, ret, func_def,
-                                                       obj_type->struct_name, method_name, call_args);
+                                                       recv_name, method_name, call_args);
         }
         // 如果返回类型缺少泛型信息，从模块符号表的 return_type_info 补充
         if (obj_type->struct_name &&
@@ -927,7 +937,7 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
                 ImportedModuleInfo* info = &s->imported_modules[mi];
                 if (info->sym_table) {
                     ModuleStructMethod* mod_method = module_symbol_table_find_struct_method(
-                        info->sym_table, obj_type->struct_name, method_name);
+                        info->sym_table, recv_name, method_name);
                     if (mod_method && mod_method->return_type_info) {
                         type_free(ret);
                         ret = type_copy(mod_method->return_type_info);
@@ -968,7 +978,7 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
             ImportedModuleInfo* info = &s->imported_modules[i];
             if (info->sym_table) {
                 ModuleStructMethod* method = module_symbol_table_find_struct_method(
-                    info->sym_table, obj_type->struct_name, method_name);
+                    info->sym_table, recv_name, method_name);
                 if (method) {
                     TypeInfo* result = NULL;
                     // 如果返回类型是泛型参数，用 type_substitute 替换
@@ -3142,6 +3152,29 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
             //   ⚠ 顺序：必须放在下面"实例方法（obj.method()）"分支**之前** —— 函数类型字段不是
             //     方法 ✓，让方法那条先跑去查 `S::名字` 只会白查一轮再落回 any ✗。
             if (ast->u.call.callee && ast->u.call.callee->kind == AST_FIELD_ACCESS) {
+                // ★ 2026-12-04（压测）：先排除**真正的 struct 方法调用**（`v.get()`）。
+                //   方法引用在静态推断里会被当成 `TYPE_FUNCTION`（签名里的返回类型是 `T`），
+                //   而本块直接把签名返回类型交出去、**不做接收者泛型代入** ⇒ 跨模块
+                //   `var v = m.mkW(2); v.get()` 的类型停在 `T`（`string s = v.get()`
+                //   静默通过、运行期装着 int；显式 `m.W[int] v` 反而正常）。方法交给
+                //   下面的实例方法分支（它会按接收者实参代入）。
+                int is_struct_method = 0;
+                {
+                    TypeInfo* robj = infer_expr_type(s, ast->u.call.callee->u.field_access.obj);
+                    if (robj && (robj->kind == TYPE_STRUCT || robj->kind == TYPE_CSTRUCT ||
+                                 robj->kind == TYPE_FACE) && robj->struct_name) {
+                        const char* fname = ast->u.call.callee->u.field_access.field_name;
+                        const char* rdot = strrchr(robj->struct_name, '.');
+                        const char* rbare = (rdot && rdot[1]) ? rdot + 1 : robj->struct_name;
+                        if (semantic_struct_has_method(s, robj->struct_name, fname) ||
+                            (rbare != robj->struct_name &&
+                             semantic_struct_has_method(s, rbare, fname))) {
+                            is_struct_method = 1;
+                        }
+                    }
+                    if (robj) type_free(robj);
+                }
+                if (is_struct_method) goto not_a_function_field;
                 TypeInfo* callee_type = infer_expr_type(s, ast->u.call.callee);
                 TypeInfo* fn_type = callee_type;
                 if (fn_type && fn_type->kind != TYPE_FUNCTION &&
@@ -3163,6 +3196,7 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                 }
                 if (callee_type) type_free(callee_type);
             }
+            not_a_function_field: ;
             // 处理实例方法调用：obj.method()（callee 是 AST_FIELD_ACCESS）
             if (ast->u.call.callee && ast->u.call.callee->kind == AST_FIELD_ACCESS) {
                 Ast* field_access = ast->u.call.callee;
@@ -3174,10 +3208,23 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                         // ★ pri：私有方法检查（表达式侧 `obj.method()` 的唯一必经点 ✓）
                         //   与字段侧同理：放在这里表已懒加载 ✓（visit_module 里查得太早会拿到 NULL ✗）
                         pri_check_method_access(s, ast, obj_type, method_name);
+                        // ★ 2026-12-04（压测）：接收者类型可能带**模块前缀**（`m.W`）——
+                        //   函数表 / 模块符号表都按**裸名**登记（占位符 `W::get`、`find_struct("W")`）
+                        //   ⇒ 不剥前缀就查不到方法，返回类型退化成声明的 `T`，
+                        //   `var v = m.mkW(2); v.get()` 于是停在 T（显式 `m.W[int] v` 反而正常）。
+                        char recv_bare_buf[256];
+                        const char* recv_name = obj_type->struct_name;
+                        if (recv_name) {
+                            const char* last_dot = strrchr(recv_name, '.');
+                            if (last_dot && last_dot[1]) {
+                                snprintf(recv_bare_buf, sizeof(recv_bare_buf), "%s", last_dot + 1);
+                                recv_name = recv_bare_buf;
+                            }
+                        }
                         // 从函数表查找方法定义
                         char method_key[256];
-                        if (obj_type->struct_name) {
-                            snprintf(method_key, sizeof(method_key), "%s::%s", obj_type->struct_name, method_name);
+                        if (recv_name) {
+                            snprintf(method_key, sizeof(method_key), "%s::%s", recv_name, method_name);
                         } else {
                             strncpy(method_key, method_name, sizeof(method_key) - 1);
                             method_key[sizeof(method_key) - 1] = '\0';
@@ -3192,11 +3239,11 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             }
                             if (!ret) ret = type_new(TYPE_ANY);
                             // 泛型参数替换
-                            if (obj_type->generic_count > 0 && obj_type->generic_args && obj_type->struct_name) {
+                            if (obj_type->generic_count > 0 && obj_type->generic_args && recv_name) {
                                 for (int mi = 0; mi < s->imported_module_count; mi++) {
                                     ImportedModuleInfo* info = &s->imported_modules[mi];
                                     if (info->sym_table) {
-                                        ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, obj_type->struct_name);
+                                        ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, recv_name);
                                         if (ssym && ssym->type_param_count > 0 && ssym->type_param_names) {
                                             TypeInfo* substituted = ret;
                                             for (int gi = 0; gi < ssym->type_param_count && gi < obj_type->generic_count; gi++) {
@@ -3223,18 +3270,18 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                             return type_new(native_ret);
                         }
                         // 检查是否是从模块导入的 struct 的方法
-                        if (obj_type->struct_name) {
+                        if (recv_name) {
                             for (int i = 0; i < s->imported_module_count; i++) {
                                 ImportedModuleInfo* info = &s->imported_modules[i];
                                 if (info->sym_table) {
                                     ModuleStructMethod* method = module_symbol_table_find_struct_method(
-                                        info->sym_table, obj_type->struct_name, method_name);
+                                        info->sym_table, recv_name, method_name);
                                     if (method) {
                                         TypeInfo* result = NULL;
                                         // 如果返回类型是泛型参数，用 type_substitute 替换
                                         if (method->return_type == TYPE_GENERIC_PARAM && method->return_type_param_name &&
                                             obj_type->generic_count > 0 && obj_type->generic_args) {
-                                            ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, obj_type->struct_name);
+                                            ModuleStructSymbol* ssym = module_symbol_table_find_struct(info->sym_table, recv_name);
                                             if (ssym && ssym->type_param_names) {
                                                 for (int gi = 0; gi < ssym->type_param_count && gi < obj_type->generic_count; gi++) {
                                                     if (strcmp(ssym->type_param_names[gi], method->return_type_param_name) == 0) {
@@ -3252,6 +3299,29 @@ TypeInfo* infer_expr_type(Semantic* s, Ast* ast) {
                                             }
                                             if (method->return_type == TYPE_STRUCT && method->return_struct_name) {
                                                 result->struct_name = strdup(method->return_struct_name);
+                                            }
+                                        }
+                                        // ★ 2026-12-04（压测）：上面那条"返回类型就是裸泛型形参"
+                                        //   的快路径只认 `return_type == TYPE_GENERIC_PARAM`；当符号表里
+                                        //   留下历史形态 `TYPE_STRUCT("T")`（或返回类型是 `W[T]` 这种
+                                        //   带泛型实参的 struct）时会落到 return_type_info 分支，**没有
+                                        //   代入接收者实参** ⇒ `var v = m.mkW(2); v.get()` 静态类型停在
+                                        //   `T`（`string s = v.get()` 静默通过、运行期装着 int）。统一补代。
+                                        if (result && obj_type->generic_count > 0 &&
+                                            obj_type->generic_args && recv_name) {
+                                            ModuleStructSymbol* ssym = module_symbol_table_find_struct(
+                                                info->sym_table, recv_name);
+                                            if (ssym && ssym->type_param_count > 0 && ssym->type_param_names) {
+                                                TypeInfo* sub = result;
+                                                for (int gi = 0; gi < ssym->type_param_count &&
+                                                                 gi < obj_type->generic_count; gi++) {
+                                                    if (!ssym->type_param_names[gi] || !obj_type->generic_args[gi]) continue;
+                                                    TypeInfo* nr = type_substitute(sub, ssym->type_param_names[gi],
+                                                                                   obj_type->generic_args[gi]);
+                                                    type_free(sub);
+                                                    sub = nr;
+                                                }
+                                                result = sub;
                                             }
                                         }
                                         type_free(obj_type);

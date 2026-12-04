@@ -1739,5 +1739,34 @@ main() {
         + "main() {\n    var u = new UtilC()\n    print(_str(u.merge(2, 3)))\n}\n")
     ce.expect_ok(m15methOk, "方法级泛型实参类型一致时不得误报", "2")
 
-    print("test_diag_error_batteries passed（189 例）")
+    // ---- export func 的显式类型实参也要代入（2026-12-04 压测）----
+    //   `export func` 的符号在预扫描里是 SYM_MODULE，而同文件调用检查只认
+    //   SYM_GLOBAL_FUNC / SYM_LOCAL ⇒ 整段跳过：`ident[int]("s")` 不报形参不符，
+    //   返回静态类型也停在 `T`（连带标准库 LenoResult 的 `return err[int](…)` 多出假警告）。
+    var mexp = dirs.join(work, "export_generic_args.leno")
+    files.write(mexp,
+        "export func ident[T](T x): T { return x }\n\n"
+        + "main() {\n    int n = ident[int](\"s\")\n    print(_str(n))\n}\n")
+    ce.expect_error(mexp, "export func 的显式类型实参要代入形参检查",
+        "ident 第 1 个参数类型不匹配: 期望 int, 实际 string", 4)
+    var mexpOk = dirs.join(work, "export_generic_args_ok.leno")
+    files.write(mexpOk,
+        "export func ident[T](T x): T { return x }\n\n"
+        + "main() {\n    int n = ident[int](5)\n    print(_str(n))\n}\n")
+    ce.expect_ok(mexpOk, "export func 泛型实参一致时不得误报", "5")
+
+    // ---- 泛型 struct 的"同形返回"不得误报（`return err[T](…)`，2026-12-04 压测）----
+    //   历史遗留形态 `TYPE_STRUCT("T")` 不是 TYPE_GENERIC_PARAM，判据此前把它当具体类型
+    //   ⇒ 标准库 LenoResult 里 4 处正常返回被报「具体值流入类型形参」。
+    var mself = dirs.join(work, "generic_same_shape_ret.leno")
+    files.write(mself,
+        "struct R[T] { T v = null }\n"
+        + "func err2[T](int c): R[T] {\n    R[T] r = new R[T]()\n    return r\n}\n"
+        + "func errText2[T](string m): R[T] {\n    return err2[T](1)\n}\n\n"
+        + "main() {\n    var r = errText2[string](\"x\")\n    print(\"done\")\n}\n")
+    var outself = ce.expect_ok(mself, "泛型同形返回（err[T] ⇒ R[T]）不得误报", "done")
+    ce.expect_no_warning(outself, "同形返回不应出现「具体值流入类型形参」",
+        "具体值流入类型形参")
+
+    print("test_diag_error_batteries passed（192 例）")
 }

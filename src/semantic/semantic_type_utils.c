@@ -4142,9 +4142,68 @@ int type_utils_is_generic_default_safe(const TypeInfo* t) {
 //   T 具体是什么要到调用点才知道 ⇒ 定义处判不了错；但"具体标量写进 T"只对部分类型实参成立，
 //   实例化成别的类型时返回值/字段里会静默装着不匹配的值 ⇒ 用警告点名。
 //   安全值（null / any / 泛型形参 / 空容器）与"约束为具体内建类型且匹配"的不报。
+// ★ 2026-12-04（压测）：收集一棵类型树里**可能是类型参数名**的标识符。
+//   为什么要连 TYPE_STRUCT 一起收：显式类型实参写成 `err[U](…)`（U 是外层函数的类型形参）时，
+//   解析器/代入链会留下**历史遗留形态** `TYPE_STRUCT("U")`（不是 TYPE_GENERIC_PARAM）⇒
+//   `type_utils_mentions_generic_param` 认不出，`Result[U]` 被当成"具体类型"误报。
+static int tu_collect_type_names(const TypeInfo* t, const char** out, int max, int n) {
+    if (!t || n >= max) return n;
+    if (t->kind == TYPE_GENERIC_PARAM || t->kind == TYPE_STRUCT) {
+        if (t->type_param_name) out[n++] = t->type_param_name;
+        else if (t->struct_name) out[n++] = t->struct_name;
+    }
+    n = tu_collect_type_names(t->element_type, out, max, n);
+    n = tu_collect_type_names(t->key_type, out, max, n);
+    n = tu_collect_type_names(t->value_type, out, max, n);
+    n = tu_collect_type_names(t->return_type, out, max, n);
+    for (int i = 0; i < t->param_count && n < max; i++) {
+        n = tu_collect_type_names(t->param_types[i], out, max, n);
+    }
+    for (int i = 0; i < t->generic_count && n < max; i++) {
+        n = tu_collect_type_names(t->generic_args[i], out, max, n);
+    }
+    return n;
+}
+
+static int tu_mentions_named(const TypeInfo* t, const char** names, int n) {
+    if (!t) return 0;
+    if ((t->kind == TYPE_GENERIC_PARAM || t->kind == TYPE_STRUCT)) {
+        const char* nm = t->type_param_name ? t->type_param_name : t->struct_name;
+        if (nm) {
+            for (int i = 0; i < n; i++) {
+                if (names[i] && strcmp(names[i], nm) == 0) return 1;
+            }
+        }
+    }
+    if (tu_mentions_named(t->element_type, names, n)) return 1;
+    if (tu_mentions_named(t->key_type, names, n)) return 1;
+    if (tu_mentions_named(t->value_type, names, n)) return 1;
+    if (tu_mentions_named(t->return_type, names, n)) return 1;
+    for (int i = 0; i < t->param_count; i++) {
+        if (tu_mentions_named(t->param_types[i], names, n)) return 1;
+    }
+    for (int i = 0; i < t->generic_count; i++) {
+        if (tu_mentions_named(t->generic_args[i], names, n)) return 1;
+    }
+    return 0;
+}
+
 int semantic_generic_concrete_value(TypeInfo* declared, TypeInfo* actual) {
     if (!declared || !actual) return 0;
     if (!type_utils_mentions_generic_param(declared)) return 0;
+    // ★ 2026-12-04（压测）：历史遗留的 `TYPE_STRUCT("T")` 占位也要按泛型处理 ——
+    //   `func errText[T](…): Result[T] { return err[T](…) }` 的实参类型是 `Result[struct T]`。
+    {
+        const char* gnames[8];
+        int gn = tu_collect_type_names(declared, gnames, 8, 0);
+        if (gn > 0 && tu_mentions_named(actual, gnames, gn)) return 0;
+    }
+    // ★ 2026-12-04（压测）：**值本身也含类型参数** ⇒ 不是"具体值流入类型形参"。
+    //   典型：`func ok[T](T v): Result[T] { return r }`（r 是 Result[T]）——
+    //   `Result[T]` 的 kind 是 TYPE_STRUCT，`is_generic_default_safe` 会判"不安全"，
+    //   于是标准库 LenoResult 的正常写法被报「返回具体类型 'Result[T]'」。
+    //   两侧泛型结构一致时不存在"只对部分 T 成立"的问题。
+    if (type_utils_mentions_generic_param(actual)) return 0;
     if (type_utils_is_generic_default_safe(actual)) return 0;
     if (declared->kind == TYPE_GENERIC_PARAM && declared->constraint_name) {
         TypeKind ck = semantic_constraint_builtin_kind(declared->constraint_name);

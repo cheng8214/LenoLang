@@ -1,0 +1,41 @@
+// test_generic_runtime_typeargs.leno —— 泛型 struct 实例的**运行期类型实参**（2026-12-04 压测）
+//
+// 背景：寄存器式改造（0f0cf529）后 codegen 不再填 `param_generic_names` /
+//   `type_param_names`（栈式基线 c07a9f66 是填的）⇒ `new Holder[T]()` 在运行期
+//   11_struct_face_enum.inc 的"按实参反推类型"整段失效，实例的 generic_type_args
+//   停在字面 "T"：`type(res.ok(5))` 是 "Result[T]"（应为 Result[int]），
+//   jsons.fill / reflect 也按"未知 T"退化。
+//
+// 本文件钉住：① 运行期类型实参确实是具体类型；② 同一函数内多次实例化不互相污染
+//   （VM 的 self 推断只认方法帧的 locals[0]，不会把调用方局部变量当 self）。
+import "Result" as res
+
+struct Bx[T] {
+    T v = null
+}
+
+func mk[T](T x): Bx[T] {
+    return new Bx[T](v = x)
+}
+
+main() {
+    // ① 不同值类型 ⇒ 不同的类型实参
+    assert_eq(type(res.ok(5)), "Result[int]", "①ok(int) ⇒ Result[int]")
+    assert_eq(type(res.ok("s")), "Result[string]", "①ok(string) ⇒ Result[string]")
+    assert_eq(type(res.ok(1.5)), "Result[float]", "①ok(float) ⇒ Result[float]")
+    assert_eq(type(res.ok(true)), "Result[bool]", "①ok(bool) ⇒ Result[bool]")
+    assert_eq(type(mk(1)), "Bx[int]", "①本地泛型函数 new Bx[T] ⇒ Bx[int]")
+    assert_eq(type(mk("s")), "Bx[string]", "①本地泛型函数 new Bx[T] ⇒ Bx[string]")
+
+    // ② 同一函数内**多次**实例化：每次都要用自己的实参（不能沿用第一次的）
+    var a = res.ok(5)
+    var b = res.ok("x")
+    assert_eq(type(a), "Result[int]", "②同一函数第一次调用")
+    assert_eq(type(b), "Result[string]", "②同一函数第二次调用必须按自己的实参")
+
+    // ③ Option[T] 同款
+    assert_eq(type(res.some("x")), "Option[string]", "③some(string)")
+    assert_eq(type(res.some(3)), "Option[int]", "③some(int)")
+
+    print("test_generic_runtime_typeargs passed")
+}
