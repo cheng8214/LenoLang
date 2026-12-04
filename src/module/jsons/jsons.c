@@ -811,14 +811,18 @@ static Value json_coerce_dict_value(Value raw, TypeKind vtype, const char* vstru
 //   单类型参数（Box[T]）必然对得上 ⇒ 用实参类型名解析成 TypeKind。
 //   多类型参数（Pair[K,V]）无法判断该字段是 K 还是 V ⇒ 不猜（保持原样，与 reflect 同口径）。
 //   `Array[T]` / `Dict[K,T]` 的声明类型树里同样是 TYPE_GENERIC_PARAM 叶子 ⇒ 一并解析。
+// 单类型参数实例的实参名（多类型参数 ⇒ NULL，不猜）
+static const char* generic_single_arg_name(ObjStruct* s, ObjStructDef* def) {
+    if (!s || !def) return NULL;
+    if (def->type_param_count != 1 || s->generic_type_arg_count != 1) return NULL;
+    return (s->generic_type_args && s->generic_type_args[0]) ? s->generic_type_args[0] : NULL;
+}
+
 static int generic_arg_kind(ObjStruct* s, ObjStructDef* def, TypeKind* out_kind,
                             const char** out_struct) {
     if (out_kind) *out_kind = TYPE_UNKNOWN;
     if (out_struct) *out_struct = NULL;
-    if (!s || !def) return 0;
-    if (def->type_param_count != 1 || s->generic_type_arg_count != 1) return 0;
-    const char* nm = (s->generic_type_args && s->generic_type_args[0])
-                         ? s->generic_type_args[0] : NULL;
+    const char* nm = generic_single_arg_name(s, def);
     if (!nm) return 0;
     if (strcmp(nm, "int") == 0) { if (out_kind) *out_kind = TYPE_INT; return 1; }
     if (strcmp(nm, "float") == 0) { if (out_kind) *out_kind = TYPE_FLOAT; return 1; }
@@ -828,9 +832,112 @@ static int generic_arg_kind(ObjStruct* s, ObjStructDef* def, TypeKind* out_kind,
     if (strncmp(nm, "struct ", 7) == 0) nm += 7;
     // 容器实参（`Array[...]` / `Dict[...]`）与裸名字区分：后者当 struct 名
     if (strchr(nm, '[') || strchr(nm, ']')) return 0;
+    // ★ 2026-12-04（压测）：`any` 与**未定义**的名字不当 struct —— 前者是"原样"，
+    //   后者可能是没解析出的类型参数（`Box[T]` 里的 T）。此前一律按 struct 造实例
+    //   ⇒ 造不出来返回 null、调用方保留默认值 ⇒ JSON 里那个字段**静默丢失**
+    //   （实测 `Box[any]` 的 `T v` 填完变成 null，原值丢了）。
+    if (strcmp(nm, "any") == 0) return 0;
+    if (!struct_def_find_qualified(nm)) return 0;
     if (out_kind) *out_kind = TYPE_STRUCT;
     if (out_struct) *out_struct = nm;
     return 1;
+}
+
+// ★ 2026-12-04（压测）：把泛型实参的**类型名字符串**还原成声明类型树。
+//   运行期实参名来自 `type_to_string` 的口径（`new Box[Array[int]]()` ⇒ "Array[int]"，
+//   `Dict[string, int]` ⇒ "Dict[string, int]"）。`generic_arg_kind` 只认标量与裸 struct 名，
+//   容器实参整类跳过 ⇒ `struct Box[T] { T v }` 上 `jsons.fill(new Box[Array[int]](), …)`
+//   把 string / float 原样塞进 `Array[int]` 槽位（静态类型说谎）。
+//   只解析 fill 需要的形态：Array / Dict / 标量 / **已定义**的 struct；Ptr、泛型 struct
+//   （`Box[int]`）与不认识的名字一律返回 NULL ⇒ 调用方保持原样（与"多类型参数不猜"同口径）。
+static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m,
+                                 ObjStruct* gen_s, ObjStructDef* gen_def);
+
+static void meta_parse_skip_spaces(const char** p) {
+    while (**p == ' ') (*p)++;
+}
+
+static ContainerTypeMeta* meta_parse_type_name(const char** p, int depth) {
+    if (!p || depth > 64) return NULL;
+    meta_parse_skip_spaces(p);
+    if (strncmp(*p, "Array[", 6) == 0) {
+        *p += 6;
+        ContainerTypeMeta* m = (ContainerTypeMeta*)calloc(1, sizeof(ContainerTypeMeta));
+        if (!m) return NULL;
+        m->type = TYPE_ARRAY;
+        m->element = meta_parse_type_name(p, depth + 1);
+        meta_parse_skip_spaces(p);
+        if (**p == ']') (*p)++;
+        return m;
+    }
+    if (strncmp(*p, "Dict[", 5) == 0) {
+        *p += 5;
+        ContainerTypeMeta* m = (ContainerTypeMeta*)calloc(1, sizeof(ContainerTypeMeta));
+        if (!m) return NULL;
+        m->type = TYPE_DICT;
+        m->key = meta_parse_type_name(p, depth + 1);
+        meta_parse_skip_spaces(p);
+        if (**p == ',') (*p)++;
+        m->value = meta_parse_type_name(p, depth + 1);
+        meta_parse_skip_spaces(p);
+        if (**p == ']') (*p)++;
+        return m;
+    }
+    if (strncmp(*p, "struct ", 7) == 0) *p += 7;
+    const char* start = *p;
+    while (**p && **p != '[' && **p != ']' && **p != ',' && **p != ' ') (*p)++;
+    size_t len = (size_t)(*p - start);
+    if (len == 0) return NULL;
+    TypeKind k = TYPE_UNKNOWN;
+    if (len == 3 && memcmp(start, "int", 3) == 0) k = TYPE_INT;
+    else if (len == 5 && memcmp(start, "float", 5) == 0) k = TYPE_FLOAT;
+    else if (len == 4 && memcmp(start, "bool", 4) == 0) k = TYPE_BOOL;
+    else if (len == 6 && memcmp(start, "string", 6) == 0) k = TYPE_STRING;
+    else if (len == 6 && memcmp(start, "bigint", 6) == 0) k = TYPE_BIGINT;
+    else if (len == 3 && memcmp(start, "any", 3) == 0) k = TYPE_ANY;
+    if (k != TYPE_UNKNOWN) {
+        ContainerTypeMeta* m = (ContainerTypeMeta*)calloc(1, sizeof(ContainerTypeMeta));
+        if (m) m->type = k;
+        return m;
+    }
+    // 名字后面紧跟 '[' ⇒ 泛型 struct 实参（`Box[int]`）⇒ 造实例缺类型实参，不猜
+    if (**p == '[') return NULL;
+    char namebuf[128];
+    if (len >= sizeof(namebuf)) return NULL;
+    memcpy(namebuf, start, len);
+    namebuf[len] = '\0';
+    // 只认**已定义**的 struct：否则可能是没解析出来的类型参数（`T`）⇒ 宁可不转
+    if (!struct_def_find_qualified(namebuf)) return NULL;
+    ContainerTypeMeta* m = (ContainerTypeMeta*)calloc(1, sizeof(ContainerTypeMeta));
+    if (!m) return NULL;
+    m->type = TYPE_STRUCT;
+    m->struct_name = strdup(namebuf);
+    return m;
+}
+
+static void meta_free_type_name(ContainerTypeMeta* m) {
+    if (!m) return;
+    meta_free_type_name(m->element);
+    meta_free_type_name(m->key);
+    meta_free_type_name(m->value);
+    if (m->struct_name) free(m->struct_name);
+    free(m);
+}
+
+// 泛型实参是容器（`Array[...]` / `Dict[...]`）时按类型树转换；不是/解析不了 ⇒ 返回 raw
+// 并置 *handled = 0（调用方继续走原来的标量/struct 分支）。
+static Value generic_container_coerce(Value raw, ObjStruct* gen_s, ObjStructDef* gen_def,
+                                      int* handled) {
+    if (handled) *handled = 0;
+    const char* nm = generic_single_arg_name(gen_s, gen_def);
+    if (!nm) return raw;
+    const char* cur = nm;
+    ContainerTypeMeta* m = meta_parse_type_name(&cur, 0);
+    if (!m) return raw;
+    if (handled) *handled = 1;
+    Value v = json_coerce_by_meta(raw, m, gen_s, gen_def);
+    meta_free_type_name(m);
+    return v;
 }
 
 // ★ 2026-11-15：按字段的**完整声明类型树**递归转换（容器套容器）。
@@ -924,7 +1031,12 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m,
         case TYPE_GENERIC_PARAM: {
             TypeKind gk = TYPE_UNKNOWN;
             const char* gs = NULL;
-            if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) return raw;  // 多类型参数 ⇒ 不猜
+            if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) {
+                // 容器实参（`Array[int]` / `Dict[K, V]`）⇒ 按类型名还原类型树再递归转
+                int handled = 0;
+                Value cv = generic_container_coerce(raw, gen_s, gen_def, &handled);
+                return handled ? cv : raw;
+            }
             if (gk == TYPE_STRUCT) {
                 if (!gs) return raw;
                 if (!val_is_obj(raw) || val_as_obj(raw)->type != OBJ_DICT) return raw;
@@ -966,7 +1078,12 @@ static Value json_coerce_to_field(Value raw, StructFieldInfo* f,
     if (f->type == TYPE_GENERIC_PARAM) {
         TypeKind gk = TYPE_UNKNOWN;
         const char* gs = NULL;
-        if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) return raw;   // 多类型参数 ⇒ 不猜
+        if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) {
+            // 容器实参（`Array[int]` / `Dict[K, V]`）⇒ 按类型名还原类型树再递归转
+            int handled = 0;
+            Value cv = generic_container_coerce(raw, gen_s, gen_def, &handled);
+            return handled ? cv : raw;
+        }
         if (gk == TYPE_STRUCT) {
             if (!gs) return raw;
             return json_coerce_dict_value(raw, TYPE_STRUCT, gs);

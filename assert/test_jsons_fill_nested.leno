@@ -65,6 +65,15 @@ struct Gen[T] {
     Array[T] items = []
 }
 
+// ⑬ 泛型实参本身是容器 / struct / any 的载体
+struct GenArg[T] {
+    T v = null
+}
+
+struct Inner[T] {
+    T w = null
+}
+
 const DOC = "{\"m\":{\"a\":[\"1\",2]},\"n\":{\"x\":{\"k\":\"7\"},\"bad\":5},"
           + "\"a\":[{\"k\":\"3\"}],\"aa\":[[\"1\",\"2\"],[3]],"
           + "\"items\":{\"first\":{\"name\":\"pen\",\"qty\":\"5\"},\"bad\":9},"
@@ -185,6 +194,42 @@ main() {
     assert_eq(type(g.items[0]), "int", "⑫泛型字段按实参 int 转换")
     assert_eq(g.items[0], 1, "⑫字符串数字转 int")
     assert_eq(g.items[1], 2, "⑫原本是 int 的不动")
+
+    // ⑬ 泛型实参**本身是容器**（2026-12-04 压测修复）
+    //   运行期只把类型实参存成名字（"Array[int]" / "Dict[string, Array[int]]"）。
+    //   此前 generic_arg_kind 只认标量 / 裸 struct 名 ⇒ 容器实参整类原样：
+    //   `Box[Array[int]]` 的 `T v` 字段里会留下 string / float（静态类型说谎）。
+    //   现在把类型名字符串还原成声明类型树再递归转；解析不了的形态（泛型 struct）
+    //   保持原样（不猜、也不丢数据）。
+    var ga = new GenArg[Array[int]]()
+    jsons.fill(ga, "{\"v\":[\"1\",2.9]}")
+    Array[int] av = ga.v
+    assert_eq(type(av[0]), "int", "⑬Array[int] 实参：\"1\" ⇒ int")
+    assert_eq(av[0], 1, "⑬值正确")
+    assert_eq(type(av[1]), "int", "⑬Array[int] 实参：2.9 ⇒ int")
+    assert_eq(av[1], 2, "⑬截断正确")
+
+    var gd = new GenArg[Dict[string, Array[int]]]()
+    jsons.fill(gd, "{\"v\":{\"k\":[\"3\",4.8]}}")
+    Dict[string, Array[int]] gdv = gd.v
+    assert_eq(type(gdv["k"][0]), "int", "⑬Dict[K,Array[int]] 实参：内层元素也转")
+    assert_eq(gdv["k"][0], 3, "⑬值正确")
+    assert_eq(type(gdv["k"][1]), "int", "⑬float ⇒ int")
+
+    var gs = new GenArg[Item]()
+    jsons.fill(gs, "{\"v\":{\"name\":\"pen\",\"qty\":\"5\"}}")
+    Item gi0 = gs.v
+    assert_true(gi0 is Item, "⑬struct 实参：自动 new")
+    assert_eq(gi0.qty, 5, "⑬struct 字段递归按声明类型转")
+
+    var gany = new GenArg[any]()
+    jsons.fill(gany, "{\"v\":\"raw\"}")
+    assert_eq(type(gany.v), "string", "⑬any 实参：原样（不丢成 null）")
+    assert_eq(gany.v, "raw", "⑬any 值保留")
+
+    var ginner = new GenArg[Inner[int]]()
+    jsons.fill(ginner, "{\"v\":{\"w\":\"7\"}}")
+    assert_eq(type(ginner.v), "Dict[string, string]", "⑬泛型 struct 实参：解析不了 ⇒ 原样（不猜）")
 
     print("test_jsons_fill_nested passed")
 }
