@@ -1660,5 +1660,20 @@ main() {
     var outg2ok = ce.expect_ok(m15g2ok, "约束 [T: int] 时 T 流入 int 不得误报", "5")
     ce.expect_no_warning(outg2ok, "约束匹配时不应出现「泛型值流入具体类型」", "泛型值流入具体类型")
 
-    print("test_diag_error_batteries passed（180 例）")
+    // ---- 实参位置也要查：T 传进具体形参（2026-12-04 压测）----
+    //   `func f[T](T x) { take(x) }`（take(int)）在 `f("a")` 下真的把 string 交给 int 形参；
+    //   方法调用同理。变量/字段/return 已覆盖，实参这条此前仍空。
+    var m15garg = dirs.join(m15dir, "m15_generic_arg.leno")
+    files.write(m15garg,
+        "func take(int n) { print(_str(n)) }\nfunc f[T](T x) { take(x) }\n"
+        + "main() { f(\"a\") }\n")
+    ce.expect_warning(m15garg, "泛型值传进具体形参（函数）⇒ 警告", "泛型值流入具体类型", 2)
+    var m15gargM = dirs.join(m15dir, "m15_generic_arg_method.leno")
+    files.write(m15gargM,
+        "struct S { func take(int n) { print(_str(n)) } }\n"
+        + "func f[T](S s, T x) { s.take(x) }\n"
+        + "main() { f(new S(), \"a\") }\n")
+    ce.expect_warning(m15gargM, "泛型值传进具体形参（方法）⇒ 警告", "泛型值流入具体类型", 2)
+
+    print("test_diag_error_batteries passed（182 例）")
 }

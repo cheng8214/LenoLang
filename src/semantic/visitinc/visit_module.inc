@@ -1551,6 +1551,17 @@
                                                             format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
                                                                 check_type, arg_type,
                                                                 owner_buf, idx_str, NULL));
+                                                    } else if (!is_generic &&
+                                                               semantic_generic_to_concrete(check_type, arg_type)) {
+                                                        // ★ 2026-12-04（压测）：泛型值传入具体形参（方法版）
+                                                        char gsc_eb[128], gsc_ab[128];
+                                                        snprintf(gsc_eb, sizeof(gsc_eb), "%s", type_to_string(check_type));
+                                                        snprintf(gsc_ab, sizeof(gsc_ab), "%s", type_to_string(arg_type));
+                                                        warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                                            "%s.%s 第 %d 个参数是具体类型 '%s'，实参类型 '%s' 含类型参数 —— "
+                                                            "实例化成别的类型时会静默传入不匹配的值；请显式转换",
+                                                            (obj_type && obj_type->struct_name) ? obj_type->struct_name : "?",
+                                                            method_name, i + 1, gsc_eb, gsc_ab);
                                                     }
                                                 }
                                                 if (arg_type) type_free(arg_type);
