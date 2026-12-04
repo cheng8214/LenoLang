@@ -1,0 +1,99 @@
+// 复合赋值 `+=`/`-=`/… 与 bool 操作数（2026-12-04 压测）
+// ----------------------------------------------------------------------------
+// 背景：`x op= y` 的运算部分等价 `x = x op y`，必须与普通二元运算同口径地拒绝
+//   bool 参与算术/位运算。此前 `AST_COMPOUND_ASSIGN` 只查 `type_is_compatible`，
+//   而 `int ← bool` 属于允许的隐式加宽 ⇒
+//     · `int e = 10; e += true` 静默通过，通用 OP_ADD 把 int+bool 退化成字符串拼接
+//       ⇒ e 变成 "10true"（int 槽位里躺字符串，类型撒谎）；
+//     · `e -= true` / `e *= true` 编译通过、运行期才报「操作数必须是数字」。
+//   而 `e = e + true` 一直是编译错误 ⇒ 两条路径口径不一致。
+// 本用例钉住：数字/bool/enum 目标的复合赋值只要一侧是 bool 就必须**编译失败**；
+//   同时确认 `+= int` / `float += int` / 显式 `_int(flag)` 仍然正常。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+import strings
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_compound_bool")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // ① int += true（原静默变 "10true"）
+    var f1 = dirs.join(work, "int_add.leno")
+    files.write(f1, @"main() {
+    int x = 10
+    x += true
+}
+")
+    ce.expect_error(f1, "int += true", "bool 类型不能参与算术", 3)
+
+    // ② int -= true（原编译过、运行期报「操作数必须是数字」）
+    var f2 = dirs.join(work, "int_sub.leno")
+    files.write(f2, @"main() {
+    int x = 10
+    x -= true
+}
+")
+    ce.expect_error(f2, "int -= true", "bool 类型不能参与算术", 3)
+
+    // ③ float += true（原静默丢弃 bool，f 保持原值）
+    var f3 = dirs.join(work, "float_add.leno")
+    files.write(f3, @"main() {
+    float f = 1.5
+    f += true
+}
+")
+    ce.expect_error(f3, "float += true", "bool 类型不能参与算术", 3)
+
+    // ④ bool 左值 += int
+    var f4 = dirs.join(work, "bool_lhs.leno")
+    files.write(f4, @"main() {
+    bool b = true
+    b += 1
+}
+")
+    ce.expect_error(f4, "bool += int", "bool 类型不能参与算术", 3)
+
+    // ⑤ 位运算复合 &= true
+    var f5 = dirs.join(work, "int_band.leno")
+    files.write(f5, @"main() {
+    int x = 6
+    x &= true
+}
+")
+    ce.expect_error(f5, "int &= true", "bool 类型不能参与算术", 3)
+
+    // ⑥ int += int 仍然正常
+    var ok1 = dirs.join(work, "int_ok.leno")
+    files.write(ok1, @"main() {
+    int x = 10
+    x += 2
+    print(""X="" + _str(x))
+}
+")
+    ce.expect_ok(ok1, "int += int 正常", "X=12")
+
+    // ⑦ float += int 仍然正常
+    var ok2 = dirs.join(work, "float_ok.leno")
+    files.write(ok2, @"main() {
+    float f = 1.5
+    f += 2
+    print(""F="" + _str(f))
+}
+")
+    ce.expect_ok(ok2, "float += int 正常", "F=3.5")
+
+    // ⑧ 显式 _int(flag) 是推荐改法
+    var ok3 = dirs.join(work, "explicit_int.leno")
+    files.write(ok3, @"main() {
+    int x = 10
+    x += _int(true)
+    print(""Y="" + _str(x))
+}
+")
+    ce.expect_ok(ok3, "int += _int(true) 正常", "Y=11")
+
+    print("=== test_diag_compound_bool ALL passed ===")
+}

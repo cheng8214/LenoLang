@@ -1357,7 +1357,25 @@
             if (sym && sym->type) {
                 TypeInfo* value_type = infer_expr_type(s, ast->u.compound_assign.value);
                 if (value_type) {
-                    if (!type_is_compatible(sym->type, value_type)) {
+                    // ★ 2026-12-04（压测）：`x op= y` 的运算部分**等价于** `x = x op y`，
+                    //   必须与普通二元运算**同口径**地拒绝 bool 参与算术/位运算。
+                    //   此前这里只查 `type_is_compatible`，而 `int ← bool` 属于允许的隐式加宽
+                    //   ⇒ `int e = 10; e += true` 静默通过，codegen 的通用 OP_ADD 把 int+bool
+                    //   退化成**字符串拼接** ⇒ e 变成 `"10true"`（仍是 int 槽位，类型撒谎）；
+                    //   `e -= true` / `e *= true` 则编译通过、运行期才报「操作数必须是数字」✗
+                    //   （`e = e + true` 一直是编译错误 —— 两条路径口径不一致）。
+                    //   判据：非空值合并赋值、且左侧是数值/bool/enum、任一侧是 bool ⇒ 报错。
+                    TypeKind lk = sym->type->kind;
+                    int bool_arith =
+                        ast->u.compound_assign.op != TOK_COALESCE_ASSIGN &&
+                        (value_type->kind == TYPE_BOOL || lk == TYPE_BOOL) &&
+                        (lk == TYPE_INT || lk == TYPE_FLOAT || lk == TYPE_BIGINT ||
+                         lk == TYPE_ENUM || lk == TYPE_BOOL);
+                    if (bool_arith) {
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "bool 类型不能参与算术/位运算（复合赋值与 `x + bool` 同口径）"
+                            " —— 数值请先 `_int(flag)` 显式转换");
+                    } else if (!type_is_compatible(sym->type, value_type)) {
                         error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "%s",
                             format_detailed_type_error_ex_text(sym->type, value_type,
                                 "复合赋值类型不匹配", ast->u.compound_assign.name));
