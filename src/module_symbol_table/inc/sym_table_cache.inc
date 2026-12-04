@@ -6,7 +6,9 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x00000039  // v57 (2026-12-03): 模块函数段在 `param_type_infos`
+#define LENOSYMC_VERSION 0x0000003A  // v58 (2026-12-04): struct/扩展方法段在方法自己的
+                                     //   `type_param_names` 之后追加 `type_param_constraints`
+                                     //   （方法级泛型约束跨模块校验用）
                                      //   之后追加「泛型约束名（逐位；NULL 写空串）」——
                                      //   跨模块 `m.show(new Rock())`（show[T: Named]）此前
                                      //   不校验约束、运行期才炸「不存在方法 name」✗。旧缓存
@@ -533,6 +535,14 @@ sym_cache_write_string(f, table->funcs[i].type_param_constraints
             for (uint32_t k = 0; k < mtpc; k++) {
                 sym_cache_write_string(f, sm->type_param_names ? sm->type_param_names[k] : NULL);
             }
+            // v58：方法自己的类型形参约束（与 type_param_names 按下标对齐；空串 = 无约束）
+            for (uint32_t k = 0; k < mtpc; k++) {
+                if (sm->type_param_constraints && sm->type_param_constraints[k]) {
+                    sym_cache_write_string(f, sm->type_param_constraints[k]);
+                } else {
+                    sym_cache_write_string(f, "");
+                }
+            }
         }
         uint8_t is_cs = (uint8_t)ss->is_cstruct;
         fwrite(&is_cs, 1, 1, f);
@@ -633,6 +643,14 @@ sym_cache_write_string(f, table->funcs[i].type_param_constraints
             fwrite(&etpc, 4, 1, f);
             for (uint32_t k = 0; k < etpc; k++) {
                 sym_cache_write_string(f, m->type_param_names ? m->type_param_names[k] : NULL);
+            }
+            // v58：扩展方法的类型形参约束（与 type_param_names 按下标对齐）
+            for (uint32_t k = 0; k < etpc; k++) {
+                if (m->type_param_constraints && m->type_param_constraints[k]) {
+                    sym_cache_write_string(f, m->type_param_constraints[k]);
+                } else {
+                    sym_cache_write_string(f, "");
+                }
             }
         }
     }
@@ -1157,6 +1175,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                         sm->type_param_names[k] = sym_cache_read_string(f);
                     }
                 }
+                // v58：方法自己的类型形参约束（空串 = 无约束）
+                sm->type_param_constraints = mtpc2 > 0 ? (char**)calloc(mtpc2, sizeof(char*)) : NULL;
+                for (uint32_t k = 0; k < mtpc2; k++) {
+                    char* cons = sym_cache_read_string(f);
+                    if (cons && cons[0] != '\0') {
+                        sm->type_param_constraints[k] = cons;
+                    } else if (cons) {
+                        free(cons);
+                    }
+                }
             }
         }
         uint8_t is_cs; if (fread(&is_cs, 1, 1, f) != 1) goto fail;
@@ -1282,6 +1310,16 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
                     m->type_param_names = (char**)calloc(etpc2, sizeof(char*));
                     for (uint32_t k = 0; k < etpc2; k++) {
                         m->type_param_names[k] = sym_cache_read_string(f);
+                    }
+                }
+                // v58：扩展方法的类型形参约束（空串 = 无约束）
+                m->type_param_constraints = etpc2 > 0 ? (char**)calloc(etpc2, sizeof(char*)) : NULL;
+                for (uint32_t k = 0; k < etpc2; k++) {
+                    char* cons = sym_cache_read_string(f);
+                    if (cons && cons[0] != '\0') {
+                        m->type_param_constraints[k] = cons;
+                    } else if (cons) {
+                        free(cons);
                     }
                 }
             }

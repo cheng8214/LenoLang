@@ -192,6 +192,19 @@ void module_symbol_table_add_struct(ModuleSymbolTable* table, const char* name, 
                     }
                 }
             }
+            // v58：方法自己的类型形参约束（与 type_param_names 按下标对齐）
+            st->methods[i].type_param_constraints = NULL;
+            if (methods[i].type_param_count > 0 && methods[i].type_param_constraints) {
+                st->methods[i].type_param_constraints =
+                    (char**)calloc((size_t)methods[i].type_param_count, sizeof(char*));
+                if (st->methods[i].type_param_constraints) {
+                    for (int ti = 0; ti < methods[i].type_param_count; ti++) {
+                        st->methods[i].type_param_constraints[ti] =
+                            methods[i].type_param_constraints[ti]
+                                ? strdup(methods[i].type_param_constraints[ti]) : NULL;
+                    }
+                }
+            }
             // 深拷贝默认参数（2026-10-02：漏了它 = 跨模块方法调用补不出默认值 ⇒ 静默垃圾 ✗）
             st->methods[i].default_count = methods[i].default_count;
             if (methods[i].param_count > 0 && methods[i].param_default_texts) {
@@ -832,6 +845,20 @@ ModuleExtendSymbol* module_symbol_table_add_extend(ModuleSymbolTable* table,
                     for (int ti = 0; ti < src->type_param_count; ti++) {
                         if (src->type_param_names[ti]) {
                             dst->type_param_names[ti] = strdup(src->type_param_names[ti]);
+                        }
+                    }
+                }
+            }
+            // v58：扩展方法的类型形参约束（同 struct 方法）
+            dst->type_param_constraints = NULL;
+            if (src->type_param_count > 0 && src->type_param_constraints) {
+                dst->type_param_constraints =
+                    (char**)calloc((size_t)src->type_param_count, sizeof(char*));
+                if (dst->type_param_constraints) {
+                    for (int ti = 0; ti < src->type_param_count; ti++) {
+                        if (src->type_param_constraints[ti]) {
+                            dst->type_param_constraints[ti] =
+                                strdup(src->type_param_constraints[ti]);
                         }
                     }
                 }

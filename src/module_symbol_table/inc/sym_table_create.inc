@@ -155,6 +155,13 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
                 }
                 free(table->structs[i].methods[j].type_param_names);
             }
+            // v58：方法自己的类型形参约束
+            if (table->structs[i].methods[j].type_param_constraints) {
+                for (int pi = 0; pi < table->structs[i].methods[j].type_param_count; pi++) {
+                    free(table->structs[i].methods[j].type_param_constraints[pi]);
+                }
+                free(table->structs[i].methods[j].type_param_constraints);
+            }
             // 释放默认值文本（v36）
             if (table->structs[i].methods[j].param_default_texts) {
                 for (int pi = 0; pi < table->structs[i].methods[j].param_count; pi++) {
@@ -236,6 +243,13 @@ static void sym_table_clear_symbols(ModuleSymbolTable* table) {
                     free(table->extends[i].methods[j].type_param_names[k]);
                 }
                 free(table->extends[i].methods[j].type_param_names);
+            }
+            // v58：扩展方法的类型形参约束
+            if (table->extends[i].methods[j].type_param_constraints) {
+                for (int k = 0; k < table->extends[i].methods[j].type_param_count; k++) {
+                    free(table->extends[i].methods[j].type_param_constraints[k]);
+                }
+                free(table->extends[i].methods[j].type_param_constraints);
             }
         }
         free(table->extends[i].methods);

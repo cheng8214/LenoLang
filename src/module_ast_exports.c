@@ -1937,6 +1937,19 @@ static void ast_fill_one_struct_meta(ModuleSymbolTable* table, Ast* sd, int is_e
                             ? strdup(fn->u.func.type_params[ti]) : NULL;
                     }
                 }
+                // ★ 2026-12-04（压测，v58）：方法自己的类型形参**约束**（跨模块调用点校验用）
+                if (fn->u.func.type_param_constraints) {
+                    methods[i].type_param_constraints =
+                        (char**)calloc((size_t)mtp, sizeof(char*));
+                    if (methods[i].type_param_constraints) {
+                        for (int ti = 0; ti < mtp; ti++) {
+                            if (fn->u.func.type_param_constraints[ti]) {
+                                methods[i].type_param_constraints[ti] =
+                                    strdup(fn->u.func.type_param_constraints[ti]);
+                            }
+                        }
+                    }
+                }
             }
             // v38：参数列表文本（悬停/参数提示用）——与 ModuleFuncSymbol 同一套重建
             //   （`param_types`+`param_struct_names` 表达不了元素类型 ⇒ `Array[Button]` 只能是 `Array`）
@@ -2087,6 +2100,18 @@ static void ast_fill_one_extend(ModuleSymbolTable* table, Ast* ext) {
                 for (int ti = 0; ti < mtp; ti++) {
                     m->type_param_names[ti] = fn->u.func.type_params[ti]
                         ? strdup(fn->u.func.type_params[ti]) : NULL;
+                }
+            }
+            // ★ 2026-12-04（压测，v58）：扩展方法自己的类型形参约束（同 struct 方法）
+            if (fn->u.func.type_param_constraints) {
+                m->type_param_constraints = (char**)calloc((size_t)mtp, sizeof(char*));
+                if (m->type_param_constraints) {
+                    for (int ti = 0; ti < mtp; ti++) {
+                        if (fn->u.func.type_param_constraints[ti]) {
+                            m->type_param_constraints[ti] =
+                                strdup(fn->u.func.type_param_constraints[ti]);
+                        }
+                    }
                 }
             }
         }

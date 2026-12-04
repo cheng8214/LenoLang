@@ -1292,6 +1292,52 @@ static TypeInfo* method_param_substitute_generics(TypeInfo* t, char** names,
     return cur;
 }
 
+// ★ 2026-12-04（压测）：方法自己的类型形参**约束**校验（`func id[U: Named](U x)`）。
+//   此前同文件 / 跨模块都只推断返回类型、**不校验约束** ⇒ `s.id(123)` 编译通过，
+//   运行期才炸「类型 object 上不存在方法 name」（函数侧 v57 已修，方法侧补齐）。
+//   数据来源与调用点无关：constraints/names 由调用方从符号表或本地方法 AST 取；
+//   类型实参优先用**显式** `[T]`，否则从实参按形参类型树绑定（裸泛型 + 容器都能绑）。
+void semantic_check_method_type_arg_constraints(Semantic* s, char** constraints, char** names,
+                                              int count, TypeInfo** param_types,
+                                              char** param_generic_names, int self_off,
+                                              AstList* args, TypeInfo** explicit_args,
+                                              int explicit_n, int line, int column) {
+    if (!constraints || count <= 0 || !names) return;
+    TypeInfo** binds = (TypeInfo**)calloc((size_t)count, sizeof(TypeInfo*));
+    if (!binds) return;
+    if (explicit_args && explicit_n > 0) {
+        int n = count < explicit_n ? count : explicit_n;
+        for (int i = 0; i < n; i++) {
+            if (explicit_args[i]) binds[i] = type_copy(explicit_args[i]);
+        }
+    } else if (args) {
+        int lim = (int)args->count;
+        for (int i = 0; i < lim; i++) {
+            TypeInfo* pt = (param_types && param_types[i + self_off])
+                               ? param_types[i + self_off] : NULL;
+            TypeInfo* at = infer_expr_type(s, args->items[i]);
+            if (!at) continue;
+            if (pt) {
+                infer_generic_bindings(pt, at, names, binds, count);
+            } else if (param_generic_names && param_generic_names[i]) {
+                // 裸泛型形参槽位（`func id[U](U x)` 的 param_type_infos 是 NULL）
+                for (int gi = 0; gi < count; gi++) {
+                    if (names[gi] && strcmp(names[gi], param_generic_names[i]) == 0) {
+                        if (!binds[gi]) binds[gi] = type_copy(at);
+                        break;
+                    }
+                }
+            }
+            type_free(at);
+        }
+    }
+    semantic_check_inferred_type_arg_constraints(s, constraints, count, binds, line, column);
+    for (int i = 0; i < count; i++) {
+        if (binds[i]) type_free(binds[i]);
+    }
+    free(binds);
+}
+
 int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_name,
                                                 const char* method_name, AstList* args,
                                                 int line, int column, TypeInfo* receiver_type,
@@ -1312,6 +1358,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
     //   （此前只查导入符号表 ⇒ 链式/安全访问调**同文件**泛型方法时 `[SongRow]` 无处可代，
     //   `mkBox().putarr[int](["a"])` 静默通过）。
     char** mp_names = NULL;
+    char** mp_constraints = NULL;   // ★ 2026-12-04（v58）：方法自己的类型形参约束名
     int mp_count = 0;
     int declared_tp_count = 0;   // 方法声明的类型形参个数（个数校验用；-1 = 没找到声明）
     int method_decl_found = 0;
@@ -1329,6 +1376,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                 method_decl_found = 1;
                 if (ss->methods[k].type_param_count > 0 && ss->methods[k].type_param_names) {
                     mp_names = ss->methods[k].type_param_names;
+                    mp_constraints = ss->methods[k].type_param_constraints;
                     mp_count = ss->methods[k].type_param_count;
                     declared_tp_count = mp_count;
                 }
@@ -1347,6 +1395,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                     method_decl_found = 1;
                     if (ex->methods[k].type_param_count > 0 && ex->methods[k].type_param_names) {
                         mp_names = ex->methods[k].type_param_names;
+                        mp_constraints = ex->methods[k].type_param_constraints;
                         mp_count = ex->methods[k].type_param_count;
                         declared_tp_count = mp_count;
                     }
@@ -1364,6 +1413,7 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
         //   不算方法泛型（占位 AST 同理，已按注入标记）。
         if (sem_method_own_type_params(ph, &mp_names, &mp_count)) {
             declared_tp_count = mp_count;
+            mp_constraints = ph->u.func.type_param_constraints;
         }
     }
     // 类型实参**个数**校验（与自由函数的 "泛型函数 'f' 需要 N 个类型参数" 同一口径）
@@ -1432,6 +1482,12 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
             return 1;
         }
     }
+    // ★ 2026-12-04（压测）：方法自己的类型形参**约束**（`func id[U: Named](U x)`）。
+    //   用 declared_tp_count（不因显式实参个数被截断）；显式实参优先，否则从实参绑定。
+    semantic_check_method_type_arg_constraints(s, mp_constraints, mp_names, declared_tp_count,
+                                      ph->u.func.param_types, NULL, 1,
+                                      args, explicit_type_args, explicit_type_arg_count,
+                                      line, column);
 
     for (int i = 0; i < arity; i++) {
         TypeInfo* expected_raw = ph->u.func.param_types[i + 1];   // +1 跳过 self
@@ -1546,6 +1602,14 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                     return 1;
                 }
             }
+            // ★ 2026-12-04（压测）：方法自己的类型形参约束（无占位符这条分支）
+            semantic_check_method_type_arg_constraints(s, ssym->methods[k].type_param_constraints,
+                                              ssym->methods[k].type_param_names,
+                                              ssym->methods[k].type_param_count,
+                                              ssym->methods[k].param_type_infos,
+                                              ssym->methods[k].param_generic_names, 0,
+                                              args, explicit_type_args, explicit_type_arg_count,
+                                              line, column);
 
             for (int i = 0; i < arity; i++) {
                 // ★ v52（M15 第二段）：有**完整**参数类型就按它判（能覆盖 `Array[SongRow]`

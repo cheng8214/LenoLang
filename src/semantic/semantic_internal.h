@@ -431,6 +431,17 @@ void semantic_free_generic_requirements(Semantic* s);
 //   推断不出的槽位用**同名泛型形参**占位（代入是恒等变换 ⇒ 保持原有宽松行为）。
 TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* func_sym, AstList* args);
 
+// ★ 2026-12-04（压测）：方法自己的类型形参**约束**校验（`func id[U: Named](U x)`）。
+//   调用点需要三处接：占位符路径、无占位符路径、**同文件 struct 方法 AST 路径**
+//   （visit_expr.inc）。类型实参优先取显式 `[T]`，否则从实参按形参类型树绑定；
+//   绑定不出的槽位跳过（宁漏不误报）。param_types 的 self_off 表示接收者占几个槽位
+//   （占位符/方法 AST 是 1，符号表的 param_type_infos 是 0）。
+void semantic_check_method_type_arg_constraints(Semantic* s, char** constraints, char** names,
+                                                int count, TypeInfo** param_types,
+                                                char** param_generic_names, int self_off,
+                                                AstList* args, TypeInfo** explicit_args,
+                                                int explicit_n, int line, int column);
+
 // ★ 2026-12-04（压测）：类型树里是否出现泛型形参（`T v` / `Array[T]` …）。
 //   用于「泛型字段的默认值」那条诊断 —— 声明类型里带 T 时，具体默认值的类型检查会
 //   被 TYPE_GENERIC_PARAM 的"什么都收"放行 ⇒ 实例化成别的类型就静默装错值。

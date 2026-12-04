@@ -1503,5 +1503,47 @@ main() {
         + "main() {\n    Wrap[int] w = m.wrap[int](1)\n    print(_str(w.v))\n}\n")
     ce.expect_ok(m15gwrapEx, "显式写 [int] 的跨模块泛型调用保持正常", "1")
 
-    print("test_diag_error_batteries passed（163 例）")
+    // ---- 方法自己的类型形参约束：同文件 / 跨模块调用点都要校验（2026-12-04 压测）----
+    //   此前只推断返回类型、**不校验约束** ⇒ `s.id(123)`（`func id[U: Named](U x)`）
+    //   编译通过，运行期才炸「类型 object 上不存在方法 name」。函数侧 v57 已修。
+    var m15mtSame = dirs.join(m15dir, "m15_mcon_same.leno")
+    files.write(m15mtSame,
+        "face Named { func name(): string }\n"
+        + "struct Dog impl Named { func name(): string { return \"dog\" } }\n"
+        + "struct S {\n"
+        + "    func id[U: Named](U x): string { return x.name() }\n"
+        + "}\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(123))\n"
+        + "}\n")
+    ce.expect_error(m15mtSame, "同文件方法级泛型约束：s.id(123) 要报错",
+        "不满足约束 'Named'", 8)
+    files.write(dirs.join(m15dir, "m15_mcon_mod.leno"),
+        "export face Named { func name(): string }\n"
+        + "export struct Dog impl Named { func name(): string { return \"dog\" } }\n"
+        + "export struct S {\n"
+        + "    func id[U: Named](U x): string { return x.name() }\n"
+        + "}\n")
+    var m15mtX = dirs.join(m15dir, "m15_mcon_xmod.leno")
+    files.write(m15mtX,
+        "import \"m15_mcon_mod.leno\" as m\n"
+        + "use m.S\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(123))\n"
+        + "}\n")
+    ce.expect_error(m15mtX, "跨模块方法级泛型约束：s.id(123) 要报错",
+        "不满足约束 'Named'", 5)
+    var m15mtOk = dirs.join(m15dir, "m15_mcon_ok.leno")
+    files.write(m15mtOk,
+        "import \"m15_mcon_mod.leno\" as m\n"
+        + "use m.(S, Dog)\n"
+        + "main() {\n"
+        + "    S s = new S()\n"
+        + "    print(s.id(new Dog()))\n"
+        + "}\n")
+    ce.expect_ok(m15mtOk, "满足约束的泛型方法调用不得误报", "dog")
+
+    print("test_diag_error_batteries passed（166 例）")
 }

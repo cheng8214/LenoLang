@@ -1475,6 +1475,19 @@
                                                 }
                                             }
 
+                                            // ★ 2026-12-04（压测）：方法自己的类型形参**约束**
+                                            //   （`func id[U: Named](U x)`）。变量接收者这条分支
+                                            //   （`s.id(123)`）自己做参数检查 ⇒ 约束也在这里补；
+                                            //   否则编译通过、运行期才炸「类型 object 上不存在方法」。
+                                            semantic_check_method_type_arg_constraints(
+                                                s, method_ast->u.func.type_param_constraints,
+                                                mtp_names, mtp_count,
+                                                method_ast->u.func.param_types, NULL, self_off,
+                                                &ast->u.module_call.args,
+                                                ast->u.module_call.generic_type_args,
+                                                ast->u.module_call.generic_type_count,
+                                                ast->line, ast->column);
+
                                             // ★ 泛型需求校验（B 第二步，2026-10-02）：模块限定形态的 struct 方法调用，
                                             //   用**接收者（struct）的类型实参**逐条判（与同文件 visit_expr 那条对称 ✓）
                                             //   ⚠ 必须与上面**填充循环同条件**（type_params 非空）—— 否则 gp_names/gp_types

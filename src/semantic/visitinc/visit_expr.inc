@@ -1876,6 +1876,18 @@
                                                 }
                                             }
 
+                                            // ★ 2026-12-04（压测）：方法自己的类型形参**约束**
+                                            //   （`func id[U: Named](U x)`）。同文件调用走这条分支
+                                            //   （不经过占位符检查）⇒ 在这里补；函数侧 v57 已修，
+                                            //   方法侧此前 `s.id(123)` 编译通过、运行期才炸
+                                            //   「类型 object 上不存在方法 name」。
+                                            semantic_check_method_type_arg_constraints(
+                                                s, method_ast->u.func.type_param_constraints,
+                                                mtp_names, mtp_count,
+                                                method_ast->u.func.param_types, NULL, self_off,
+                                                &ast->u.call.args, ast->u.call.generic_type_args,
+                                                ast->u.call.generic_type_count, ast->line, ast->column);
+
                                             // ★ 泛型需求校验（B 第二步，2026-10-02）：该 struct 方法的体内把 T 用在了
                                             //   native 形参上 ⇒ 用**接收者的类型实参**逐条判 ✓
                                             //   背景：`Cell[T] { T value  func bad():string { return strings.to_hex(self.value) } }`

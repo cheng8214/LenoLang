@@ -95,6 +95,12 @@ typedef struct {
     // 与 ModuleFuncSymbol::type_param_names 同口径：顺序 = 声明 `[U, V]` 的顺序。
     int type_param_count;
     char** type_param_names;
+    // ★ 2026-12-04（压测，`.lenosymc` v58）：与 type_param_names **按下标对齐**的泛型约束名
+    //   （如 ["Named"]；NULL/空串 = 无约束）。struct 的 type_param_constraints、模块函数的
+    //   同名字段早就有，**方法自己的**类型形参一直没有 ⇒ 跨模块（以及同文件调用点）
+    //   `s.id(123)`（`func id[U: Named](U x)`）不校验约束，运行期才炸
+    //   「类型 object 上不存在方法 name」。方法/扩展方法共用本结构 ⇒ 两处都随缓存往返。
+    char** type_param_constraints;
     // ---- ★ 2026-12-02（M15 第二段，`.lenosymc` v52）：参数**完整**类型 ----
     // 与 ModuleFuncSymbol::param_type_infos 同因同口径：`param_types`(Kind) +
     //   `param_struct_names` 表达不了元素/键值类型 ⇒ `func load(Array[SongRow] jobs)`
