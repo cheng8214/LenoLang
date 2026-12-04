@@ -334,7 +334,13 @@ static Value native_async_timeout(int arg_count, Value* args) {
     int timeout_ms = val_is_int(args[1]) ? val_as_int(args[1]) : (int)val_as_num(args[1]);
     
     if (target->completed) {
-        return target->result;
+        // ★ 2026-12-05（压测）：已完成时也必须返回 **Future 对象本身**（不能返回 target->result）——
+        //   本函数声明返回 Future，调用方写的是 `await asyncs.timeout(f, ms)`。
+        //   旧实现返回裸结果 ⇒ 已完成的情况（**任务很快结束**就会命中，典型的时序竞态）
+        //   `await` 收到的是 int/null 而不是 Future ⇒ 报「await 只能等待 Future 对象」
+        //   （失败的 Future 更糟：真正的错误被这条误报盖掉）。
+        //   await 自己会对已完成的 Future 立即取结果 / 重抛错误 ✓
+        return val_obj((Object*)target);
     }
     
     target->waiter = current;

@@ -88,6 +88,10 @@ async func ind_work(int n): int {
     return n * 2
 }
 
+// 测试10 用：一个很快成功、一个很快失败的协程
+async func timeout_ok(): int { return 11 }
+async func timeout_boom(): int { throw "qb" }
+
 // 注：这里**不能**写 `: int` 返回类型 —— `await cb(7)` 的类型推断目前给的是
 // func()（C5，两边都有），标了会被类型检查挡下来。运行期行为是对的。
 async func ind_call(func cb) {
@@ -157,6 +161,24 @@ async func run_tests() {
     assert_eq(type(af(9)), "object")       // 不 await 时拿到的也必须是 Future
     assert_eq(await ind_call(ind_work), 14)
     io.print("[PASS] 测试9: async 函数经一等值调用")
+
+    // === 测试10: asyncs.timeout 对**已完成** Future 也必须返回 Future（2026-12-05 压测）===
+    //   修前：已完成分支返回 `target->result`（裸值），而函数声明返回 Future ⇒
+    //     `await asyncs.timeout(已完成的 f, 1000)` 收到 int/null，报「await 只能等待 Future 对象」；
+    //     失败的 Future 更糟：真正的错误被这条误报盖掉。
+    //   任务**很快结束**时必现（时序竞态：跑得快的机器更容易踩）。
+    var q_ok = timeout_ok()
+    var q_boom = timeout_boom()
+    await asyncs.sleep(5)                          // 让两个都先完成
+    assert_eq(await asyncs.timeout(q_ok, 1000), 11, "已完成成功的 Future 仍能 await 出值")
+    var boom_msg = ""
+    try {
+        var _z = await asyncs.timeout(q_boom, 1000)
+    } catch eT {
+        boom_msg = _str(eT)
+    }
+    assert_eq(boom_msg, "qb", "已完成失败的 Future 应 rethrow 原错误（不是 await 类型误报）")
+    io.print("[PASS] 测试10: timeout 对已完成 Future 仍可用")
 }
 
 main() {
