@@ -336,12 +336,27 @@
                     ObjArray* arr = (ObjArray*)val_as_obj(collection);
                     for (int i = 0; i < arr->count; i++) {
                         Value elem = arr->elements[i];
+                        // ★ 2026-12-04（压测）：**数值（int/float/bigint）与 bool 跨类型按值比较**，
+                        //   与 `==`（value_eq_stdlib：`1 == 1.0`、`true == 1` 都为真）及
+                        //   `Array[int].has(true)`（实参 bool→int 隐式加宽）同口径。
+                        //   原来先做 `val_get_type` 守卫会把不同数值/bool 类型直接 continue ⇒
+                        //   `1.0 in [1,2]`、`true in [1]` 静默 false，且把下面 `value_to_double`
+                        //   的跨比较变成了**死代码**（作者本意显然要它生效）。
+                        //   bool-bool 走这里结果不变（true/false 映射 1/0）。
+                        {
+                            int item_num = val_is_num(item) || val_is_bool(item);
+                            int elem_num = val_is_num(elem) || val_is_bool(elem);
+                            if (item_num && elem_num) {
+                                double di = val_is_bool(item)
+                                    ? (val_as_bool(item) ? 1.0 : 0.0) : value_to_double(item);
+                                double de = val_is_bool(elem)
+                                    ? (val_as_bool(elem) ? 1.0 : 0.0) : value_to_double(elem);
+                                if (di == de) { found = 1; break; }
+                                continue;
+                            }
+                        }
                         if (val_get_type(item) != val_get_type(elem)) continue;
-                        if (val_is_num(item) && val_is_num(elem)) {
-                            if (value_to_double(item) == value_to_double(elem)) { found = 1; break; }
-                        } else if (val_is_bool(item) && val_as_bool(item) == val_as_bool(elem)) {
-                            found = 1; break;
-                        } else if (val_is_string(item) && val_is_string(elem)) {
+                        if (val_is_string(item) && val_is_string(elem)) {
                             ObjString* istr = (ObjString*)val_as_obj(item);
                             ObjString* estr = (ObjString*)val_as_obj(elem);
                             if (istr->len == estr->len && strcmp(istr->chars, estr->chars) == 0) { found = 1; break; }

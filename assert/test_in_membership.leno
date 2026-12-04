@@ -1,0 +1,78 @@
+// `in` / `not in` 成员测试（2026-12-04 压测）
+// ----------------------------------------------------------------------------
+// 修复：OP_IN 数组分支先做 `val_get_type(item) != val_get_type(elem) continue`，
+//   把**数值跨类型**（int/float/bigint）与 **bool↔数值** 的相等直接跳过 ⇒
+//     `1.0 in [1,2]`、`true in [1]` 静默 false，
+//   而 `1 == 1.0` / `true == 1` 为 true、`Array[int].has(true)` 也为 true（实参加宽）
+//   —— 同一个"相等"三个口径不一致。且该守卫把 value_to_double 的跨比较变成死代码。
+// 现按 `==`（value_eq_stdlib）口径：数值与 bool 跨类型按值比较。
+// 注：Dict 的数值键仍是 int/float **不同键**（与 "float 不能作键" 一致，见 module_arrays/jsons），
+//     数组比的是"值"，字典比的是"键"，两者口径不同属有意设计。
+
+func assert_eq(any a, any b, string label) {
+    if a == b {
+        print("  [PASS] " + label)
+    } else {
+        print("  [FAIL] " + label + ": expected " + _str(b) + ", got " + _str(a))
+        assert(false, label)
+    }
+}
+
+main() {
+    print("=== in / not in ===")
+
+    // 数组：同类型
+    Array[int] a = [1, 2, 3]
+    assert_eq(2 in a, true, "2 in [1,2,3]")
+    assert_eq(4 in a, false, "4 in [1,2,3]")
+    assert_eq(4 not in a, true, "4 not in [1,2,3]")
+    assert_eq(3 not in a, false, "3 not in [1,2,3]")
+
+    // 数值跨类型（与 == 同口径）
+    assert_eq(1 == 1.0, true, "baseline 1 == 1.0")
+    Array[float] af = [1.0, 2.5]
+    assert_eq(1 in af, true, "int 1 in [1.0,2.5]")
+    assert_eq(2.5 in af, true, "2.5 in [1.0,2.5]")
+    assert_eq(3 in af, false, "3 in [1.0,2.5]")
+    assert_eq(1.0 in a, true, "float 1.0 in [1,2,3]")
+    assert_eq(1.5 in a, false, "1.5 in [1,2,3]")
+
+    // bool ↔ 数值（与 == / has 同口径）
+    assert_eq(true == 1, true, "baseline true == 1")
+    Array[int] b = [0, 1, 2]
+    assert_eq(true in b, true, "true in [0,1,2]")
+    assert_eq(false in b, true, "false in [0,1,2]")
+    assert_eq(1 in [true, false], true, "1 in [true,false]")
+    assert_eq(2 in [true, false], false, "2 in [true,false]")
+    assert_eq(true in [false], false, "true in [false]")
+
+    // bool 同类型仍正确
+    assert_eq(true in [true, false], true, "true in [true,false]")
+
+    // 字典：键（int/float 不同键 —— 与 float 不能作键一致）
+    Dict[string, int] d = {"a": 1}
+    assert_eq("a" in d, true, "key 'a' in d")
+    assert_eq("z" in d, false, "key 'z' in d")
+    assert_eq("z" not in d, true, "key 'z' not in d")
+
+    // 字符串：子串
+    string s = "hello world"
+    assert_eq("world" in s, true, "substr 'world'")
+    assert_eq("xyz" in s, false, "substr 'xyz'")
+    assert_eq("" in s, true, "空串是任意串子串")
+
+    // 区间：闭区间
+    assert_eq(0 in 0:9, true, "0 in 0:9")
+    assert_eq(9 in 0:9, true, "9 in 0:9")
+    assert_eq(-1 in 0:9, false, "-1 in 0:9")
+    assert_eq(10 in 0:9, false, "10 in 0:9")
+
+    // struct 数组：按引用（与 has 一致）
+    struct P { int x = 0 }
+    P p = new P(x = 7)
+    Array[P] ps = [p]
+    assert_eq(p in ps, true, "同一引用 in")
+    assert_eq((new P(x = 7)) in ps, false, "值相同但不同引用 in（按引用）")
+
+    print("test_in_membership passed")
+}
