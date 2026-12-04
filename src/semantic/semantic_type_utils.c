@@ -2704,6 +2704,9 @@ static void format_detailed_type_error_ex(char* buf, size_t buf_size,
         }
         return;
     }
+    // 说明：face「实现了但类型实参不一致」的定向提示在**调用点**（visit_var.inc /
+    //   visit_expr.inc 的 face_hint 尾串）区分 —— 那里已经能拿到 struct/face 名，
+    //   放在这里会和尾串**重复两遍**（实测）✓
     // 添加转换建议
     if (expected && actual) {
         const char* hint = get_type_conversion_hint(expected->kind, actual->kind);
@@ -3801,4 +3804,45 @@ int semantic_type_compatible_loose(TypeInfo* want, TypeInfo* got) {
         return semantic_type_compatible_loose(want->return_type, got->return_type);
     }
     return type_is_compatible(want, got);
+}
+
+// ============================================================================
+// impl 声明的 face **类型实参**登记（2026-12-04，压测发现）
+// ----------------------------------------------------------------------------
+// 场景：`struct IntCmp impl Cmp[int]` ⇒ `Cmp[string] c = new IntCmp()` 必须报错
+//   （运行期 `c.cmp("x")` 会进 `cmp(int)`）。此前 `struct_implements_face` 只比名字 ⇒ 静默通过。
+// 做法：把每项实参**先深拷贝、再 resolve_alias_in_type**（别名/模块限定名与检查点同口径），
+//   然后交给 object_face.c 的旁路表（type.c 的 struct→face 分支查它）。
+// 为什么拷一份：不能改 AST 里的 TypeInfo（同一份 AST 可能被多次读）；旁路表自己要活到
+//   编译结束（type_copy + type_free 自管）。
+// 只登记**本模块**（跨模块 module_symbol_table 目前不存 impl 实参 ⇒ 那边"未知就放行"）。
+// ============================================================================
+void semantic_register_struct_impl_args(Semantic* s, Ast* sd) {
+    if (!s || !sd || sd->kind != AST_STRUCT_DEF) return;
+    if (!sd->u.struct_def.name) return;
+    int ic = sd->u.struct_def.impl_count;
+    if (ic <= 0 || !sd->u.struct_def.impl_names || !sd->u.struct_def.impl_type_args) return;
+
+    for (int i = 0; i < ic; i++) {
+        const char* fname = sd->u.struct_def.impl_names[i];
+        TypeInfo** src = sd->u.struct_def.impl_type_args[i];
+        int n = sd->u.struct_def.impl_type_arg_counts ? sd->u.struct_def.impl_type_arg_counts[i] : 0;
+        if (!fname || n <= 0 || !src) continue;   // 非泛型 face（`impl Speaker`）⇒ 不登记
+
+        TypeInfo** cps = (TypeInfo**)calloc((size_t)n, sizeof(TypeInfo*));
+        if (!cps) continue;
+        int ok = 1;
+        for (int k = 0; k < n; k++) {
+            cps[k] = type_copy(src[k]);
+            if (!cps[k]) { ok = 0; break; }
+            resolve_alias_in_type(s, &cps[k], sd->line);   // 原地替换（可能 type_free 旧值）
+        }
+        if (ok) {
+            face_impl_args_register(sd->u.struct_def.name, fname, cps, n);
+        }
+        for (int k = 0; k < n; k++) {
+            if (cps[k]) type_free(cps[k]);
+        }
+        free(cps);
+    }
 }

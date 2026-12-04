@@ -265,6 +265,12 @@
                 TypeInfo* struct_type = type_new(TYPE_STRUCT);
                 struct_type->struct_name = strdup(ast->u.struct_def.name);
 
+                // ★ 2026-12-04（压测发现）：先把 `impl Cmp[int]` 的**类型实参**登记进旁路表
+                //   —— `Cmp[string] c = new IntCmp()` 要在下面的赋值/实参检查里被拦住。
+                //   必须在这里做：本分支是"本模块 struct 声明"的语义入口，且先于任何使用点；
+                //   登记时对类型副本跑 resolve_alias_in_type（与检查点同口径）✓
+                semantic_register_struct_impl_args(s, ast);
+
                 // ★ 与 native 类型**同名**的编译期诊断（2026-09-27）：
                 //   类型名两边共用同一个全局名字空间，而字段解析是"先查符号表" ⇒ 脚本定义会
                 //   **静默遮蔽** native 规格：同一个名字下，字段按脚本定义解析、native 值却按

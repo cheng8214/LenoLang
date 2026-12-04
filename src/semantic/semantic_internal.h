@@ -333,6 +333,13 @@ void transform_method_body(Ast* ast, char** field_names, int field_count, char**
 // ============================================================================
 int resolve_alias_in_type(Semantic* s, TypeInfo** type_ptr, int line);
 
+// ★ 2026-12-04：把 struct 的 `impl` 声明的**类型实参**登记进旁路表
+//   （`impl Cmp[int]` ⇒ ("IntCmp","Cmp",[int])），供 `type_is_compatible` 的
+//   struct → face 分支校验 —— 否则 `Cmp[string] c = new IntCmp()` 静默通过。
+//   只覆盖**本模块** AST（跨模块符号表不存 impl 实参 ⇒ 那里"未知就放行"）。
+//   调用点：visit_type_def.inc 的 `case AST_STRUCT_DEF`（每次 visit 都幂等覆盖）。
+void semantic_register_struct_impl_args(Semantic* s, Ast* sd);
+
 // （已删除，2026-11-25）曾声明 `semantic_rewrite_for_iterable()`：按方法名把 `for c to v`
 // 改写成 `c.to_array()/c.keys()/c.raw()`。删除理由见 semantic_visit_func.c 里的说明 ——
 // 编译器不该靠方法名猜测语义（同名方法会被静默劫持）。

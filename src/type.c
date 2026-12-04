@@ -1451,7 +1451,12 @@ int type_is_compatible(TypeInfo* target, TypeInfo* source) {
             if (fdef) {
                 ObjStructDef* sdef = struct_def_find(source->struct_name);
                 if (sdef) {
-                    return struct_implements_face(sdef, fdef);
+                    if (!struct_implements_face(sdef, fdef)) return 0;
+                    // ★ 2026-12-04（压测发现）：impl 声明的**泛型实参**也要对得上 ——
+                    //   `Cmp[string] c = new IntCmp()`（`IntCmp impl Cmp[int]`）此前只比
+                    //   face 名 ⇒ 静默通过，运行期 `c.cmp("x")` 才炸。数据来自语义层登记的
+                    //   旁路表（只有**本模块** AST 有；跨模块查不到 ⇒ 返回 1 放行，宁漏不误报）
+                    return face_impl_args_compatible(source->struct_name, target->struct_name, target);
                 }
             }
             return 0;

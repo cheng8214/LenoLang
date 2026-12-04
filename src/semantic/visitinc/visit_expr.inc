@@ -2548,9 +2548,20 @@
                                     face_hint[0] = '\0';
                                     if (check_type->kind == TYPE_FACE && arg_type->kind == TYPE_STRUCT
                                         && check_type->struct_name && arg_type->struct_name) {
-                                        snprintf(face_hint, sizeof(face_hint), " (struct '%s' 未实现 face '%s'，请添加 impl: struct %s impl %s { ... })",
-                                            arg_type->struct_name, check_type->struct_name,
-                                            arg_type->struct_name, check_type->struct_name);
+                                        // ★ 2026-12-04（压测发现）：先分辨"没实现"与"实现了但**类型实参**不一致"
+                                        //   （后者提示"请添加 impl"会让人加重复 impl ⇒ 再报重复定义 ✗）
+                                        ObjFaceDef* afdef = face_def_find(check_type->struct_name);
+                                        ObjStructDef* asdef = struct_def_find(arg_type->struct_name);
+                                        if (afdef && asdef && struct_implements_face(asdef, afdef)) {
+                                            snprintf(face_hint, sizeof(face_hint),
+                                                " (struct '%s' 实现了 face '%s'，但**类型实参**不一致 —— "
+                                                "检查它的 `impl` 声明，或把这里改成一致的实参)",
+                                                arg_type->struct_name, check_type->struct_name);
+                                        } else {
+                                            snprintf(face_hint, sizeof(face_hint), " (struct '%s' 未实现 face '%s'，请添加 impl: struct %s impl %s { ... })",
+                                                arg_type->struct_name, check_type->struct_name,
+                                                arg_type->struct_name, check_type->struct_name);
+                                        }
                                     }
                                     // ★ 2026-10-24（round5 的 N3/Q6）：**函数类型参数**不匹配时的定向提示。
                                     //   实测三条都让人无从下手：`func(int)` 与 `func(int):int` 永不相等；

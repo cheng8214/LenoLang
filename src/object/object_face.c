@@ -132,3 +132,130 @@ void face_def_mark_all(void) {
         gc_mark_object((Object*)face_def_table[i]);
     }
 }
+
+// ============================================================================
+// impl 声明的 face **类型实参**（2026-12-04，压测发现）
+// ----------------------------------------------------------------------------
+// 为什么要有这张表：`struct_implements_face` 只按**名字**判断"这个 struct 实现了该 face"
+//   ⇒ `Cmp[string] c = new IntCmp()`（`IntCmp impl Cmp[int]`）静默通过，运行期
+//   `c.cmp("x")` 进 `cmp(int)` 才炸（同文件也一样）。
+// 为什么放旁路表而不是 ObjStructDef：TypeInfo 的所有权/释放要接进 GC（obj 是 GC 对象，
+//   而 TypeInfo 是 malloc 的树），接错就是泄漏或双重释放；且这份数据**只有编译期用**
+//   （运行期不校验 face 实参）。旁路表由本文件独占，`type_copy` / `type_free` 自己管。
+// ⚠ 只登记**本模块** AST 上的 impl（跨模块符号表目前不存 impl 实参）⇒ 消费方"查不到就放行"。
+// ============================================================================
+typedef struct {
+    char* struct_name;
+    char* face_name;
+    TypeInfo** args;    // 深拷贝（type_copy），本表拥有
+    int arg_count;
+} FaceImplArgsEntry;
+
+#define FACE_IMPL_ARGS_MAX 512
+static THREAD_LOCAL FaceImplArgsEntry face_impl_args_tbl[FACE_IMPL_ARGS_MAX];
+static THREAD_LOCAL int face_impl_args_count = 0;
+
+static void face_impl_args_free_entry(FaceImplArgsEntry* e) {
+    if (!e) return;
+    free(e->struct_name);
+    free(e->face_name);
+    if (e->args) {
+        for (int i = 0; i < e->arg_count; i++) {
+            if (e->args[i]) type_free(e->args[i]);
+        }
+        free(e->args);
+    }
+    e->struct_name = NULL;
+    e->face_name = NULL;
+    e->args = NULL;
+    e->arg_count = 0;
+}
+
+void face_impl_args_register(const char* struct_name, const char* face_name,
+                             TypeInfo* const* args, int arg_count) {
+    if (!struct_name || !face_name) return;
+
+    // 同 (struct, face) 覆盖（多轮 visit / 重复编译同一文件 ⇒ 幂等）
+    for (int i = 0; i < face_impl_args_count; i++) {
+        FaceImplArgsEntry* e = &face_impl_args_tbl[i];
+        if (e->struct_name && e->face_name &&
+            strcmp(e->struct_name, struct_name) == 0 && strcmp(e->face_name, face_name) == 0) {
+            face_impl_args_free_entry(e);
+            break;
+        }
+    }
+
+    if (arg_count <= 0 || !args) return;   // 非泛型 face ⇒ 不需要登记（也不占位）
+    if (face_impl_args_count >= FACE_IMPL_ARGS_MAX) return;   // 表满：静默放弃（宁漏）
+
+    // 找空槽（覆盖后可能留下空洞）或追加
+    int slot = -1;
+    for (int i = 0; i < face_impl_args_count; i++) {
+        if (!face_impl_args_tbl[i].struct_name) { slot = i; break; }
+    }
+    if (slot < 0) slot = face_impl_args_count++;
+
+    FaceImplArgsEntry* e = &face_impl_args_tbl[slot];
+    e->struct_name = strdup(struct_name);
+    e->face_name = strdup(face_name);
+    e->arg_count = arg_count;
+    e->args = (TypeInfo**)calloc((size_t)arg_count, sizeof(TypeInfo*));
+    if (!e->args) {
+        e->arg_count = 0;
+        return;
+    }
+    for (int i = 0; i < arg_count; i++) {
+        e->args[i] = type_copy(args[i]);
+    }
+}
+
+// want 的某一层是否"未知"（any / 未约束形参 / 缺元素）⇒ 该位不判
+static int face_arg_unknown(TypeInfo* t, int depth) {
+    if (!t || depth > 6) return 1;
+    if (t->kind == TYPE_ANY || t->kind == TYPE_INFER || t->kind == TYPE_GENERIC_PARAM) return 1;
+    switch (t->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+        case TYPE_THREAD:
+        case TYPE_CHANNEL:
+        case TYPE_FUTURE:
+            return face_arg_unknown(t->element_type, depth + 1);
+        case TYPE_DICT:
+            return face_arg_unknown(t->key_type, depth + 1) ||
+                   face_arg_unknown(t->value_type, depth + 1);
+        default:
+            break;
+    }
+    for (int i = 0; i < t->generic_count; i++) {
+        if (face_arg_unknown(t->generic_args ? t->generic_args[i] : NULL, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+int face_impl_args_compatible(const char* struct_name, const char* face_name, TypeInfo* want_face) {
+    if (!struct_name || !face_name || !want_face) return 1;
+    // 裸 face 名（`Cmp c`）⇒ 不约束实参
+    if (want_face->generic_count <= 0 || !want_face->generic_args) return 1;
+
+    FaceImplArgsEntry* e = NULL;
+    for (int i = 0; i < face_impl_args_count; i++) {
+        FaceImplArgsEntry* c = &face_impl_args_tbl[i];
+        if (c->struct_name && c->face_name &&
+            strcmp(c->struct_name, struct_name) == 0 && strcmp(c->face_name, face_name) == 0) {
+            e = c;
+            break;
+        }
+    }
+    if (!e || e->arg_count <= 0 || !e->args) return 1;   // 未登记（跨模块/未泛型）⇒ 放行
+
+    if (e->arg_count != want_face->generic_count) return 0;
+    for (int i = 0; i < e->arg_count; i++) {
+        TypeInfo* w = want_face->generic_args[i];
+        TypeInfo* got = e->args[i];
+        if (!w || !got) return 1;
+        if (face_arg_unknown(w, 0)) return 1;
+        // 双向兼容才算一致（别名/可空两边口径都收）
+        if (!type_is_compatible(w, got) || !type_is_compatible(got, w)) return 0;
+    }
+    return 1;
+}

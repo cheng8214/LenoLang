@@ -1987,6 +1987,18 @@ ObjFaceDef* face_def_find(const char* name);
 int struct_implements_face(ObjStructDef* struct_def, ObjFaceDef* face_def);
 int struct_def_has_face_method(const char* struct_name, const char* method_name, int* out_param_count, TypeKind* out_return_type);
 
+// ---- ★ 2026-12-04：impl 声明的 **face 类型实参**（`impl Cmp[int]` 的 [int]）----
+// 为什么需要：`struct_implements_face` 只比 face **名字** ⇒ `Cmp[string] c = new IntCmp()`
+//   （IntCmp 只 impl Cmp[int]）静默通过，运行期 `c.cmp("x")` 才在 `cmp(int)` 里炸。
+// 数据来源：语义层从**本模块 AST**（`ast->u.struct_def.impl_type_args`）登记，
+//   登记前先过 `resolve_alias_in_type`（别名/模块限定名归一，与检查点同口径）。
+// 口径：**未知就放行**（宁漏不误报）—— 跨模块 import 的 struct 没有这份数据（符号表
+//   目前不存 impl 实参），以及任一侧实参缺失/含类型形参时都不判。
+void face_impl_args_register(const char* struct_name, const char* face_name,
+                             TypeInfo* const* args, int arg_count);
+// 返回 1 = 兼容（或信息不足）；0 = **明确**不兼容（实参个数或某一位对不上）
+int face_impl_args_compatible(const char* struct_name, const char* face_name, TypeInfo* want_face);
+
 // ============================================================================
 // enum 定义管理
 // ============================================================================

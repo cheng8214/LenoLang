@@ -1347,5 +1347,34 @@ main() {
         + "main() { var f = B.malloc(); f.a = 1; f.b = 2; f.c = 5; print(_str(f.a) + _str(f.b) + _str(f.c)); f.free() }\n")
     ce.expect_ok(m15bfok, "合法位域宽度 1..64 不得误报", "125")
 
-    print("test_diag_error_batteries passed（146 例）")
+    // ---- impl 声明的 face **类型实参**（2026-12-04 压测）----
+    //   此前 `struct_implements_face` 只比 face **名字** ⇒ `Cmp[string] c = new IntCmp()`
+    //   （`IntCmp impl Cmp[int]`）静默通过，运行期 `c.cmp("x")` 才在 `cmp(int)` 里炸。
+    //   现在语义层把 impl 实参（已 resolve_alias_in_type）登记进旁路表，type.c 的
+    //   struct→face 分支逐位比对；**查不到就放行**（跨模块符号表不存 impl 实参 ⇒ 宁漏不误报）。
+    var fimplBad = dirs.join(m15dir, "m15_fimpl_bad.leno")
+    files.write(fimplBad,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n\n"
+        + "main() {\n    Cmp[string] c = new IntCmp()\n    print(\"R=\" + _str(c.cmp(\"x\")))\n}\n")
+    ce.expect_error(fimplBad, "face 泛型实参不匹配要报（impl Cmp[int] 不能当 Cmp[string]）",
+        "类型实参", 7)
+    var fimplOk = dirs.join(m15dir, "m15_fimpl_ok.leno")
+    files.write(fimplOk,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n\n"
+        + "main() {\n    Cmp[int] c = new IntCmp()\n    print(\"R=\" + _str(c.cmp(5)))\n}\n")
+    ce.expect_ok(fimplOk, "face 泛型实参一致时不得误报", "R=0")
+    // 实参位置的提示也必须说"类型实参不一致"，不能再说"未实现 face"（会让人加重复 impl）
+    var fimplArg = dirs.join(m15dir, "m15_fimpl_arg.leno")
+    files.write(fimplArg,
+        "face Cmp[T] { func cmp(T other): int }\n"
+        + "struct IntCmp impl Cmp[int] {\n    func cmp(int other): int { return 0 }\n}\n"
+        + "struct StrCmp impl Cmp[string] {\n    func cmp(string other): int { return 0 }\n}\n"
+        + "func take(Cmp[int] c): int { return 1 }\n\n"
+        + "main() {\n    print(\"R=\" + _str(take(new StrCmp())))\n}\n")
+    ce.expect_error(fimplArg, "实参位置：face 泛型实参不匹配要报，且提示指向 impl 而不是\"未实现\"",
+        "实现了 face 'Cmp'，但**类型实参**不一致", 11)
+
+    print("test_diag_error_batteries passed（149 例）")
 }

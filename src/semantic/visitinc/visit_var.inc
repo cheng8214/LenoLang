@@ -334,9 +334,20 @@
                             //     不是"没实现 face"（实测误报「struct 'P' 未实现 face 'Named'」✗）
                             if (!init_type->frozen && ast->u.var_decl.type->kind == TYPE_FACE && init_type->kind == TYPE_STRUCT
                                 && ast->u.var_decl.type->struct_name && init_type->struct_name) {
-                                snprintf(face_hint, sizeof(face_hint), " (struct '%s' 未实现 face '%s'，请添加 impl: struct %s impl %s { ... })",
-                                    init_type->struct_name, ast->u.var_decl.type->struct_name,
-                                    init_type->struct_name, ast->u.var_decl.type->struct_name);
+                                // ★ 2026-12-04（压测发现）：先分辨"没实现"与"实现了但**类型实参**不一致"。
+                                //   后者若也提示"请添加 impl"，读者会去加重复 impl（再报重复定义）✗
+                                ObjFaceDef* vfdef = face_def_find(ast->u.var_decl.type->struct_name);
+                                ObjStructDef* vsdef = struct_def_find(init_type->struct_name);
+                                if (vfdef && vsdef && struct_implements_face(vsdef, vfdef)) {
+                                    snprintf(face_hint, sizeof(face_hint),
+                                        " (struct '%s' 实现了 face '%s'，但**类型实参**不一致 —— "
+                                        "检查它的 `impl` 声明，或把这里改成一致的实参)",
+                                        init_type->struct_name, ast->u.var_decl.type->struct_name);
+                                } else {
+                                    snprintf(face_hint, sizeof(face_hint), " (struct '%s' 未实现 face '%s'，请添加 impl: struct %s impl %s { ... })",
+                                        init_type->struct_name, ast->u.var_decl.type->struct_name,
+                                        init_type->struct_name, ast->u.var_decl.type->struct_name);
+                                }
                             }
                             error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "%s%s",
                                 format_detailed_type_error_text(ast->u.var_decl.type, init_type, context),
