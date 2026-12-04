@@ -1640,5 +1640,25 @@ main() {
     // 期待输出「1a」：若 k 仍被当成 string，`int n = k` 会先报错
     ce.expect_ok(m15iterOk, "int 键字典双变量遍历：k 是 int、v 是 string", "1a")
 
-    print("test_diag_error_batteries passed（177 例）")
+    // ---- 反方向：泛型值（T）流入具体类型（2026-12-04 压测）----
+    //   `func f[T](T x) { string s = x }` 在 `f(1)` 下 s 里真的是 int；
+    //   `func name(): string { return self.v }`（v 是 T）在 `Box[int]` 上返回 int。
+    //   T 到调用点才知道 ⇒ 定义处用警告点名（约束匹配不报）。
+    var m15g2c = dirs.join(m15dir, "m15_generic_to_concrete.leno")
+    files.write(m15g2c,
+        "func f[T](T x) {\n    string s = x\n    print(s)\n}\nmain() { f(1) }\n")
+    ce.expect_warning(m15g2c, "泛型值流入具体局部量 ⇒ 警告", "泛型值流入具体类型", 2)
+    var m15g2r = dirs.join(m15dir, "m15_generic_to_concrete_ret.leno")
+    files.write(m15g2r,
+        "struct Box[T] {\n    T v = null\n    func name(): string { return self.v }\n}\n"
+        + "main() { Box[int] b = new Box[int](v = 3); print(b.name()) }\n")
+    ce.expect_warning(m15g2r, "泛型值从具体返回类型返回 ⇒ 警告", "泛型值流入具体类型", 3)
+    var m15g2ok = dirs.join(m15dir, "m15_generic_to_concrete_ok.leno")
+    files.write(m15g2ok,
+        "func z[T: int](T x): int {\n    int n = x\n    return n\n}\n"
+        + "main() { print(_str(z[int](5))) }\n")
+    var outg2ok = ce.expect_ok(m15g2ok, "约束 [T: int] 时 T 流入 int 不得误报", "5")
+    ce.expect_no_warning(outg2ok, "约束匹配时不应出现「泛型值流入具体类型」", "泛型值流入具体类型")
+
+    print("test_diag_error_batteries passed（180 例）")
 }

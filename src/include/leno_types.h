@@ -321,6 +321,12 @@ typedef enum {
                                 //   写 5 变 -3。截断是**有意支持**的语义（assert/
                                 //   test_cstruct_bitfield 就断言这一点）⇒ 用警告提示，
                                 //   不打断既有代码。
+    WARN_GENERIC_TO_CONCRETE,   // **泛型值流入具体类型**（2026-12-04 加）：
+                                //   泛型函数/方法体里 `string s = x`（x 的类型是 T）、
+                                //   `func name(): string { return self.v }`（v 是 T）——
+                                //   编译通过，实例化成 `f(1)` / `Box[int]` 后，局部量/返回值
+                                //   里真的装着 int（静默错值）。T 到调用点才知道 ⇒ 定义处
+                                //   用警告点名；约束匹配（`[T: int]` 流入 int）不报。
     WARN_GENERIC_CONCRETE_VALUE, // **具体值流入类型形参 T**（2026-12-04 加）：
                                 //   泛型函数/方法体里 `func f[T](...): T { return 0 }`、
                                 //   `self.v = 0`（v 的类型是 T）—— 编译通过，实例化成

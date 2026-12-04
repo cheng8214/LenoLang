@@ -353,6 +353,18 @@
                                 format_detailed_type_error_text(ast->u.var_decl.type, init_type, context),
                                 face_hint);
                             sym->type = type_copy(ast->u.var_decl.type);
+                        } else if (semantic_generic_to_concrete(ast->u.var_decl.type, init_type)) {
+                            // ★ 2026-12-04（压测）：反方向 —— `func f[T](T x) { string s = x }`
+                            //   在 `f(1)` 下 s 里真的装着 int（静默错值）。定义处用警告点名。
+                            char gsc_dbuf[128], gsc_ibuf[128];
+                            snprintf(gsc_dbuf, sizeof(gsc_dbuf), "%s", type_to_string(ast->u.var_decl.type));
+                            snprintf(gsc_ibuf, sizeof(gsc_ibuf), "%s", type_to_string(init_type));
+                            warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                "变量 '%s' 是具体类型 '%s'，初始化值类型 '%s' 含类型参数 —— "
+                                "实例化成别的类型时变量里会静默装着不匹配的值；请显式转换"
+                                "（_str / _int …）或把变量类型改成类型参数本身",
+                                ast->u.var_decl.name, gsc_dbuf, gsc_ibuf);
+                            sym->type = type_copy(ast->u.var_decl.type);
                         } else {
                             // 检查是否需要更新类型（如 Dict -> Dict[string, any]）
                             int need_update = 0;
@@ -1062,6 +1074,16 @@
                                 error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column, "%s",
                                     format_detailed_type_error_ex_text(sym->type, value_type,
                                         "无法将值赋值给变量", ast->u.assign.names[i]));
+                            } else if (semantic_generic_to_concrete(sym->type, value_type)) {
+                                // ★ 2026-12-04（压测）：`int n; n = x`（x 是 T）
+                                char gsc_db[128], gsc_vb[128];
+                                snprintf(gsc_db, sizeof(gsc_db), "%s", type_to_string(sym->type));
+                                snprintf(gsc_vb, sizeof(gsc_vb), "%s", type_to_string(value_type));
+                                warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                    "变量 '%s' 是具体类型 '%s'，这里赋的值类型 '%s' 含类型参数 —— "
+                                    "实例化成别的类型时变量里会静默装着不匹配的值；请显式转换，"
+                                    "或把变量类型改成类型参数本身",
+                                    ast->u.assign.names[i], gsc_db, gsc_vb);
                             } else {
                                 // var 声明的变量（类型为 any），第一次赋非 null 值时锁定类型
                                 if (sym->type->kind == TYPE_ANY && value_type->kind != TYPE_NULL) {
@@ -1192,6 +1214,16 @@
                                             "实例化成别的类型时字段里会静默装着不匹配的值；请从类型参数取值，"
                                             "或把字段类型写成具体类型",
                                             field_name, gsv_ebuf, gsv_vbuf);
+                                    } else if (check_type &&
+                                               semantic_generic_to_concrete(check_type, value_type)) {
+                                        char gsc_db[128], gsc_vb[128];
+                                        snprintf(gsc_db, sizeof(gsc_db), "%s", type_to_string(check_type));
+                                        snprintf(gsc_vb, sizeof(gsc_vb), "%s", type_to_string(value_type));
+                                        warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                            "字段 '%s' 是具体类型 '%s'，这里写入的值类型 '%s' 含类型参数 —— "
+                                            "实例化成别的类型时字段里会静默装着不匹配的值；请显式转换，"
+                                            "或把字段类型改成类型参数本身",
+                                            field_name, gsc_db, gsc_vb);
                                     }
                                     if (check_owned) type_free(check_type);
                                     break;
@@ -1222,6 +1254,15 @@
                                         "实例化成别的类型时字段里会静默装着不匹配的值；请从类型参数取值，"
                                         "或把字段类型写成具体类型",
                                         field_name, gsv_ebuf, gsv_vbuf);
+                                } else if (semantic_generic_to_concrete(field_type, value_type)) {
+                                    char gsc_db[128], gsc_vb[128];
+                                    snprintf(gsc_db, sizeof(gsc_db), "%s", type_to_string(field_type));
+                                    snprintf(gsc_vb, sizeof(gsc_vb), "%s", type_to_string(value_type));
+                                    warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                        "字段 '%s' 是具体类型 '%s'，这里写入的值类型 '%s' 含类型参数 —— "
+                                        "实例化成别的类型时字段里会静默装着不匹配的值；请显式转换，"
+                                        "或把字段类型改成类型参数本身",
+                                        field_name, gsc_db, gsc_vb);
                                 }
                                 type_free(field_type);
                             }

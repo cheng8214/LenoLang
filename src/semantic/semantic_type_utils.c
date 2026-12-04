@@ -4103,6 +4103,29 @@ int semantic_generic_concrete_value(TypeInfo* declared, TypeInfo* actual) {
     return 1;
 }
 
+// ★ 2026-12-04（压测）：**泛型值流入具体类型**的判据（警告用，见 WARN_GENERIC_TO_CONCRETE）。
+//   镜像 semantic_generic_concrete_value：`func f[T](T x) { string s = x }`、
+//   `func name(): string { return self.v }`（v 的类型是 T）—— 编译通过，实例化成
+//   `f(1)` / `Box[int]` 后局部量/返回值里真的装着 int（静默错值）。
+//   两侧都含泛型参数 / 目标 any / var / 约束匹配（`[T: int]` → int）⇒ 不报。
+int semantic_generic_to_concrete(TypeInfo* declared, TypeInfo* actual) {
+    if (!declared || !actual) return 0;
+    if (!type_utils_mentions_generic_param(actual)) return 0;
+    if (type_utils_mentions_generic_param(declared)) return 0;
+    if (declared->kind == TYPE_ANY || declared->kind == TYPE_INFER) return 0;
+    if (actual->kind == TYPE_GENERIC_PARAM && actual->constraint_name) {
+        TypeKind ck = semantic_constraint_builtin_kind(actual->constraint_name);
+        if (ck != TYPE_UNKNOWN &&
+            (ck == declared->kind ||
+             (ck == TYPE_INT && (declared->kind == TYPE_FLOAT ||
+                                 declared->kind == TYPE_BIGINT)) ||
+             (ck == TYPE_BIGINT && declared->kind == TYPE_FLOAT))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 // ★ 2026-12-04（压测）：跨模块泛型函数**未写显式类型实参**时的"返回类型推断"。
 //   为什么需要：返回类型代入（visit_module.inc）原先只认 `generic_type_args` ⇒
 //   `Wrap[string] w = m.wrap(1)` 的静态类型停在 `Wrap[T]`，而 T 是"什么都收"的泛型形参

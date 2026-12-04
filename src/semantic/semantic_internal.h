@@ -435,6 +435,9 @@ TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* f
 //   `self.v = 0`，v 的类型是 T）—— 返回 1 表示"只对部分类型实参成立"。
 //   安全值（null / any / 泛型形参 / 空容器）与约束匹配（`[T: int]` + 0）返回 0。
 int semantic_generic_concrete_value(TypeInfo* declared, TypeInfo* actual);
+// ★ 2026-12-04（压测）：反方向 —— 泛型值流入具体类型（`string s = x`，x 是 T；
+//   `func name(): string { return self.v }`，v 是 T）—— 返回 1 表示"只对部分类型实参成立"。
+int semantic_generic_to_concrete(TypeInfo* declared, TypeInfo* actual);
 
 // ★ 2026-12-04（压测）：方法自己的类型形参**约束**校验（`func id[U: Named](U x)`）。
 //   调用点需要三处接：占位符路径、无占位符路径、**同文件 struct 方法 AST 路径**

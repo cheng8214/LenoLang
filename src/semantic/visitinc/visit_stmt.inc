@@ -148,6 +148,17 @@
                             "实例化成别的类型时返回值会与声明不符（静默错值）；请返回类型参数本身，"
                             "或把返回类型写成具体类型",
                             gsv_ebuf, gsv_abuf);
+                    } else if (semantic_generic_to_concrete(expected_type, return_type_info)) {
+                        // ★ 2026-12-04（压测）：反方向 —— `func name(): string { return self.v }`
+                        //   （v 的类型是 T）在 `Box[int]` 上返回值真的是 int（静默错值）。
+                        char gsc_ebuf[128], gsc_abuf[128];
+                        snprintf(gsc_ebuf, sizeof(gsc_ebuf), "%s", type_to_string(expected_type));
+                        snprintf(gsc_abuf, sizeof(gsc_abuf), "%s", type_to_string(return_type_info));
+                        warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                            "返回类型 '%s' 是具体类型，这里返回的值类型 '%s' 含类型参数 —— "
+                            "实例化成别的类型时返回值会与声明不符（静默错值）；请显式转换"
+                            "（_str / _int …）或把返回类型改成类型参数本身",
+                            gsc_ebuf, gsc_abuf);
                     } else if (expected_type->kind != TYPE_MULTI_RET &&
                                return_type_info->kind == TYPE_MULTI_RET &&
                                return_type_info->param_count > 1) {

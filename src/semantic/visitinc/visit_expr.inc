@@ -684,6 +684,17 @@
                                 "实例化成别的类型时字段里会静默装着不匹配的值；请从类型参数取值，"
                                 "或把字段类型写成具体类型",
                                 field_name, gsv_ebuf, gsv_vbuf);
+                        } else if (value_type &&
+                                   semantic_generic_to_concrete(expected_type, value_type)) {
+                            // ★ 2026-12-04（压测）：反方向 —— `self.x = self.v`（x 是 int、v 是 T）
+                            char gsc_ebuf[128], gsc_vbuf[128];
+                            snprintf(gsc_ebuf, sizeof(gsc_ebuf), "%s", type_to_string(expected_type));
+                            snprintf(gsc_vbuf, sizeof(gsc_vbuf), "%s", type_to_string(value_type));
+                            warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                "字段 '%s' 是具体类型 '%s'，这里写入的值类型 '%s' 含类型参数 —— "
+                                "实例化成别的类型时字段里会静默装着不匹配的值；请显式转换，"
+                                "或把字段类型改成类型参数本身",
+                                field_name, gsc_ebuf, gsc_vbuf);
                         }
 
                         if (value_type) type_free(value_type);
