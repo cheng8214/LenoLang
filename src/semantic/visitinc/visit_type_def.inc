@@ -924,12 +924,23 @@
                         }
                     }
                     if (fdef) {
-                        if (fdef->type_param_count > 0 && impl_argc != fdef->type_param_count) {
+                        // ⚠ `use` 导入的 face 建 ObjFaceDef 时**没带 type_param_count**（本地记为 0），
+                        //   直接用它判"是否泛型"会把导入的泛型 face 误判成非泛型 ⇒ 回查导入模块符号表。
+                        int face_tp = fdef->type_param_count;
+                        if (face_tp == 0) {
+                            for (int mi = 0; mi < s->imported_module_count; mi++) {
+                                ImportedModuleInfo* im = &s->imported_modules[mi];
+                                if (!im->sym_table) continue;
+                                ModuleFaceSymbol* mf = module_symbol_table_find_face(im->sym_table, face_name);
+                                if (mf && mf->type_param_count > 0) { face_tp = mf->type_param_count; break; }
+                            }
+                        }
+                        if (face_tp > 0 && impl_argc != face_tp) {
                             error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
                                 "struct '%s' 实现泛型 face '%s' 需要 %d 个类型实参（如 `impl %s[...]`），实际给了 %d 个",
-                                ast->u.struct_def.name, face_name, fdef->type_param_count,
+                                ast->u.struct_def.name, face_name, face_tp,
                                 face_name, impl_argc);
-                        } else if (fdef->type_param_count == 0 && impl_argc > 0) {
+                        } else if (face_tp == 0 && impl_argc > 0) {
                             error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
                                 "face '%s' 不是泛型，不能带类型实参（写成 `impl %s`）",
                                 face_name, face_name);

@@ -1423,5 +1423,19 @@ main() {
         + "main() { Ptr[f32] p = ffi.malloc(16); p[0] = 1; p[1] = 2.5; print(_str(p[0] + p[1])); ffi.free(p) }\n")
     ce.expect_ok(fptrOk, "Ptr[f32] 写 int/float 属 C 隐式转换，不得误报", "3.5")
 
-    print("test_diag_error_batteries passed（155 例）")
+    // ---- 跨模块泛型 face：impl 带类型实参不得被误判"不是泛型"（2026-12-04 回归）----
+    //   `use` 导入的 face 建 ObjFaceDef 时不带 type_param_count（本地记 0）⇒ 直接用它会
+    //   把导入的泛型 face 误判成非泛型，`impl Cmp[int]` 被报"不是泛型，不能带类型实参"。
+    //   修复后改为回查导入模块符号表拿真实泛型个数。
+    files.write(dirs.join(m15dir, "m15_gface_mod.leno"),
+        "export face Cmp[T] { func cmp(T o): int }\n")
+    var m15gfaceOk = dirs.join(m15dir, "m15_gface_ok.leno")
+    files.write(m15gfaceOk,
+        "import \"m15_gface_mod.leno\" as m\n"
+        + "use m.Cmp\n"
+        + "struct S impl Cmp[int] { func cmp(int o): int { return 0 } }\n"
+        + "main() { Cmp[int] c = new S(); print(\"R=\" + _str(c.cmp(5))) }\n")
+    ce.expect_ok(m15gfaceOk, "use 导入的泛型 face 带类型实参 impl 不得误报", "R=0")
+
+    print("test_diag_error_batteries passed（156 例）")
 }
