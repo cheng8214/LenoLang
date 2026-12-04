@@ -780,6 +780,22 @@
             // 检查数组 / Typed Ptr 索引赋值的元素类型
             else if (obj_type && (obj_type->kind == TYPE_ARRAY || obj_type->kind == TYPE_PTR_GENERIC)) {
                 TypeInfo* value_type = infer_expr_type(s, ast->u.index_assign.value);
+                // ★ 2026-12-04（压测）：`a[i] op= bool` 与 `x op= bool` 同口径拒绝。
+                //   索引复合赋值带独立 `op`、codegen 做「读旧值 → 通用 OP_ADD → 写回」，
+                //   而 `int ← bool` 属允许的隐式加宽 ⇒ `a[0] += true` 静默变 "5true" ✗
+                //   （`a[0] = true` 是普通赋值，op == TOK_EQ，仍按元素类型 CAST，不受影响）。
+                if (value_type && obj_type->element_type &&
+                    ast->u.index_assign.op != TOK_EQ &&
+                    ast->u.index_assign.op != TOK_COALESCE_ASSIGN &&
+                    value_type->kind == TYPE_BOOL) {
+                    TypeKind ek = obj_type->element_type->kind;
+                    if (ek == TYPE_INT || ek == TYPE_FLOAT || ek == TYPE_BIGINT ||
+                        ek == TYPE_ENUM || ek == TYPE_BOOL) {
+                        error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                            "bool 类型不能参与算术/位运算（复合赋值与 `x + bool` 同口径）"
+                            " —— 数值请先 `_int(flag)` 显式转换");
+                    }
+                }
                 type_utils_check_array_index_assignment(obj_type, value_type, ast->line, ast->column);
                 if (value_type) type_free(value_type);
             }
@@ -794,6 +810,19 @@
                     
                     if (sym) {
                         TypeInfo* assign_type = infer_expr_type(s, ast->u.index_assign.value);
+                        // ★ 2026-12-04（压测）：`d["k"] op= bool` 同上（值槽是数值/bool/enum 时拒绝）。
+                        if (assign_type && obj_type->value_type &&
+                            ast->u.index_assign.op != TOK_EQ &&
+                            ast->u.index_assign.op != TOK_COALESCE_ASSIGN &&
+                            assign_type->kind == TYPE_BOOL) {
+                            TypeKind vk = obj_type->value_type->kind;
+                            if (vk == TYPE_INT || vk == TYPE_FLOAT || vk == TYPE_BIGINT ||
+                                vk == TYPE_ENUM || vk == TYPE_BOOL) {
+                                error_add_at_fmt(ERR_TYPE_MISMATCH, ast->line, ast->column,
+                                    "bool 类型不能参与算术/位运算（复合赋值与 `x + bool` 同口径）"
+                                    " —— 数值请先 `_int(flag)` 显式转换");
+                            }
+                        }
                         type_utils_check_dict_index_assignment(sym, assign_type, ast->line, ast->column);
                         if (assign_type) type_free(assign_type);
                     }

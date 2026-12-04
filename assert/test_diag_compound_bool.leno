@@ -95,5 +95,43 @@ main() {
 ")
     ce.expect_ok(ok3, "int += _int(true) 正常", "Y=11")
 
+    // ⑨ 数组下标复合 += bool（原静默变 "1true"）
+    var f6 = dirs.join(work, "arr_add.leno")
+    files.write(f6, @"main() {
+    Array[int] a = [1]
+    a[0] += true
+}
+")
+    ce.expect_error(f6, "a[0] += true", "bool 类型不能参与算术", 3)
+
+    // ⑩ 字典值复合 += bool（原静默变 "1true"）
+    var f7 = dirs.join(work, "dict_add.leno")
+    files.write(f7, @"main() {
+    Dict[string, int] d = {""k"": 1}
+    d[""k""] += true
+}
+")
+    ce.expect_error(f7, "d[k] += true", "bool 类型不能参与算术", 3)
+
+    // ⑪ 普通下标赋值 a[0] = true 仍按元素类型 CAST（不受影响）
+    var ok4 = dirs.join(work, "arr_plain.leno")
+    files.write(ok4, @"main() {
+    Array[int] a = [0]
+    a[0] = true
+    print(""A="" + _str(a[0]))
+}
+")
+    ce.expect_ok(ok4, "a[0] = true 正常", "A=1")
+
+    // ⑫ dict.set(k, true) 仍按值类型 CAST（不受影响）
+    var ok5 = dirs.join(work, "dict_set.leno")
+    files.write(ok5, @"main() {
+    Dict[string, int] d = {}
+    d.set(""k"", true)
+    print(""D="" + _str(d.get(""k"", 0)))
+}
+")
+    ce.expect_ok(ok5, "d.set(k, true) 正常", "D=1")
+
     print("=== test_diag_compound_bool ALL passed ===")
 }
