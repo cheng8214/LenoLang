@@ -908,6 +908,33 @@
                 for (int i = 0; i < ast->u.struct_def.impl_count; i++) {
                     const char* face_name = ast->u.struct_def.impl_names[i];
                     ObjFaceDef* fdef = face_def_find(face_name);
+                    // ★ 2026-12-04（压测）：impl 的类型实参校验。
+                    //   此前 `impl Cmp`（漏实参）、`impl Cmp[int,string]`（多给）、
+                    //   `impl Cmp[Nope]`（未定义类型）全部静默通过 —— 泛型 face 的契约根本没定下来。
+                    //   ① 每个实参必须是已定义类型（复用 check_undefined_type）；
+                    //   ② 个数必须与 face 的类型形参数量一致（见下面两条分支）。
+                    int impl_argc = (ast->u.struct_def.impl_type_args && i < ast->u.struct_def.impl_count)
+                                    ? ast->u.struct_def.impl_type_arg_counts[i] : 0;
+                    if (ast->u.struct_def.impl_type_args && ast->u.struct_def.impl_type_args[i]) {
+                        for (int gi = 0; gi < impl_argc; gi++) {
+                            if (ast->u.struct_def.impl_type_args[i][gi]) {
+                                check_undefined_type(s, ast->u.struct_def.impl_type_args[i][gi],
+                                                     ast->line, ast->column);
+                            }
+                        }
+                    }
+                    if (fdef) {
+                        if (fdef->type_param_count > 0 && impl_argc != fdef->type_param_count) {
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                "struct '%s' 实现泛型 face '%s' 需要 %d 个类型实参（如 `impl %s[...]`），实际给了 %d 个",
+                                ast->u.struct_def.name, face_name, fdef->type_param_count,
+                                face_name, impl_argc);
+                        } else if (fdef->type_param_count == 0 && impl_argc > 0) {
+                            error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                "face '%s' 不是泛型，不能带类型实参（写成 `impl %s`）",
+                                face_name, face_name);
+                        }
+                    }
                     if (!fdef) {
                         int found_in_module = 0;
                         for (int mi = 0; mi < s->imported_module_count && !found_in_module; mi++) {
@@ -916,6 +943,17 @@
                                 ModuleFaceSymbol* mface = module_symbol_table_find_face(m->sym_table, face_name);
                                 if (mface) {
                                     found_in_module = 1;
+                                    // ★ 2026-12-04（压测）：跨模块 face 的类型实参个数校验（同上）
+                                    if (mface->type_param_count > 0 && impl_argc != mface->type_param_count) {
+                                        error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                            "struct '%s' 实现泛型 face '%s' 需要 %d 个类型实参（如 `impl %s[...]`），实际给了 %d 个",
+                                            ast->u.struct_def.name, face_name, mface->type_param_count,
+                                            face_name, impl_argc);
+                                    } else if (mface->type_param_count == 0 && impl_argc > 0) {
+                                        error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                            "face '%s' 不是泛型，不能带类型实参（写成 `impl %s`）",
+                                            face_name, face_name);
+                                    }
                                     for (int j = 0; j < mface->method_count; j++) {
                                         const char* mname = mface->methods[j].name;
                                         int found = 0;
@@ -1133,20 +1171,44 @@
                                                                ? ast->u.struct_def.methods[k]->u.func.param_types[pi + 1]
                                                                : NULL;
                                             if (!ft || !it) continue;
-                                            // 泛型参数 / any / infer 不猜（与返回类型那条同口径 ✓）
-                                            if (ft->kind == TYPE_GENERIC_PARAM || it->kind == TYPE_GENERIC_PARAM ||
-                                                ft->kind == TYPE_ANY || it->kind == TYPE_ANY ||
-                                                ft->kind == TYPE_INFER || it->kind == TYPE_INFER) continue;
+                                            // ★ 2026-12-04（压测）：face 形参里的泛型形参（裸 `T` / 嵌套 `Array[T]`）
+                                            //   先按 impl 声明的类型实参替换，再比较 —— 否则裸 `T` 被直接跳过、
+                                            //   `Array[T]` 里的 `T` 被当通配 ⇒ `impl Cmp[int]` 却写 `cmp(string)` /
+                                            //   `load(Array[string])` 都静默通过（运行期才炸或静默按错类型用）。
+                                            TypeInfo* ft_owned = NULL;
+                                            if (fdef->type_param_count > 0 && ast->u.struct_def.impl_type_args &&
+                                                ast->u.struct_def.impl_type_args[i]) {
+                                                ft_owned = type_copy(ft);
+                                                int ng = fdef->type_param_count < ast->u.struct_def.impl_type_arg_counts[i]
+                                                         ? fdef->type_param_count
+                                                         : ast->u.struct_def.impl_type_arg_counts[i];
+                                                for (int gi = 0; gi < ng; gi++) {
+                                                    if (!fdef->type_param_names[gi] ||
+                                                        !ast->u.struct_def.impl_type_args[i][gi]) continue;
+                                                    TypeInfo* nxt = semantic_substitute_generic_param(ft_owned,
+                                                        fdef->type_param_names[gi],
+                                                        ast->u.struct_def.impl_type_args[i][gi]);
+                                                    if (nxt) { type_free(ft_owned); ft_owned = nxt; }
+                                                }
+                                            }
+                                            TypeInfo* ftc = ft_owned ? ft_owned : ft;
+                                            // 泛型参数 / any / infer 不猜（与返回类型那条同口径 ✓；替换后仍判不了就跳过）
+                                            if (ftc->kind == TYPE_GENERIC_PARAM || it->kind == TYPE_GENERIC_PARAM ||
+                                                ftc->kind == TYPE_ANY || it->kind == TYPE_ANY ||
+                                                ftc->kind == TYPE_INFER || it->kind == TYPE_INFER) {
+                                                if (ft_owned) type_free(ft_owned);
+                                                continue;
+                                            }
                                             // 双向兼容：只允许**互可赋值**的类型（单向放宽会把收窄放过）✓
-                                            int pmatch = type_is_compatible(ft, it) &&
-                                                         type_is_compatible(it, ft);
+                                            int pmatch = type_is_compatible(ftc, it) &&
+                                                         type_is_compatible(it, ftc);
                                             // face 名在 face 自身的签名里可能还没归一化成 TYPE_FACE
                                             // （仍是 TYPE_STRUCT + 名字）⇒ 同名聚合类型视为同一个类型 ✓
-                                            if (!pmatch && ft->struct_name && it->struct_name &&
-                                                strcmp(ft->struct_name, it->struct_name) == 0 &&
-                                                ((ft->kind == TYPE_STRUCT || ft->kind == TYPE_FACE ||
-                                                  ft->kind == TYPE_ENUM || ft->kind == TYPE_CSTRUCT ||
-                                                  ft->kind == TYPE_CLIB) &&
+                                            if (!pmatch && ftc->struct_name && it->struct_name &&
+                                                strcmp(ftc->struct_name, it->struct_name) == 0 &&
+                                                ((ftc->kind == TYPE_STRUCT || ftc->kind == TYPE_FACE ||
+                                                  ftc->kind == TYPE_ENUM || ftc->kind == TYPE_CSTRUCT ||
+                                                  ftc->kind == TYPE_CLIB) &&
                                                  (it->kind == TYPE_STRUCT || it->kind == TYPE_FACE ||
                                                   it->kind == TYPE_ENUM || it->kind == TYPE_CSTRUCT ||
                                                   it->kind == TYPE_CLIB))) {
@@ -1156,9 +1218,10 @@
                                                 error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
                                                          "struct '%s' 的方法 '%s' 第 %d 个参数类型与 face '%s' 不匹配: 期望 %s, 实际 %s",
                                                          ast->u.struct_def.name, mname, pi + 1, face_name,
-                                                         type_kind_to_string(ft->kind),
+                                                         type_kind_to_string(ftc->kind),
                                                          type_kind_to_string(it->kind));
                                             }
+                                            if (ft_owned) type_free(ft_owned);
                                         }
                                     }
                                 }

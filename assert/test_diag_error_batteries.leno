@@ -1376,5 +1376,37 @@ main() {
     ce.expect_error(fimplArg, "实参位置：face 泛型实参不匹配要报，且提示指向 impl 而不是\"未实现\"",
         "实现了 face 'Cmp'，但**类型实参**不一致", 11)
 
-    print("test_diag_error_batteries passed（149 例）")
+    // ---- impl 泛型 face 的**类型实参个数/未定义/签名替换**（2026-12-04 压测）----
+    //   此前 `impl Cmp`（漏实参）、`impl Cmp[int,string]`（多给）、`impl Cmp[Nope]`（未定义）
+    //   全部静默通过；`impl Cmp[int]` 却写 `cmp(string)` 也不查（face 形参是裸 `T`，被跳过）。
+    var fimplFew = dirs.join(m15dir, "m15_fimpl_few.leno")
+    files.write(fimplFew,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplFew, "impl 泛型 face 漏类型实参要报错",
+        "需要 1 个类型实参", 2)
+    var fimplMany = dirs.join(m15dir, "m15_fimpl_many.leno")
+    files.write(fimplMany,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[int, string] { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplMany, "impl 泛型 face 多给类型实参要报错",
+        "需要 1 个类型实参", 2)
+    var fimplUndef = dirs.join(m15dir, "m15_fimpl_undef.leno")
+    files.write(fimplUndef,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[Nope] { func cmp(int o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplUndef, "impl 泛型 face 的类型实参未定义要报错",
+        "未定义的类型: Nope", 2)
+    var fimplParam = dirs.join(m15dir, "m15_fimpl_param.leno")
+    files.write(fimplParam,
+        "face Cmp[T] { func cmp(T o): int }\n"
+        + "struct S impl Cmp[int] { func cmp(string o): int { return 0 } }\n"
+        + "main() { print(\"x\") }\n")
+    ce.expect_error(fimplParam, "impl 方法形参要按类型实参替换后与 face 比对（T=int ⇒ 不能写 string）",
+        "第 1 个参数类型与 face 'Cmp' 不匹配", 2)
+
+    print("test_diag_error_batteries passed（153 例）")
 }
