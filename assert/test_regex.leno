@@ -482,5 +482,27 @@ main() {
     assert_eq(q2[2], "y")
     assert_eq(regexs.groups("y", "(x?)(y)")[1], "", "可选组未参与 ⇒ 空串")
 
+    // ========== 字面量里的非 ASCII 字符 + 量词（2026-12-05 压测修复）==========
+    //   修前：非 ASCII 字面量在解析期被拆成**逐字节**的 RE_CHAR 链 ⇒ 量词只绑到**最后一个字节**。
+    //     `中` = E4 B8 AD，`中+` 编成 `E4 B8 AD+`（只让 AD 重复）⇒
+    //     `extract("中中","中+")` 给 "中"、`extract("中中中","中{2}")` 给 null（静默错值/失配）。
+    //   现在每个非 ASCII 字面量作为**整字符**一个节点（RE_CHAR_UTF8），量词作用于整个字符 ✓
+    assert_eq(regexs.extract("中中中", "中+"), "中中中", "汉字字面量 + 贪婪量词")
+    assert_eq(regexs.extract("中中中", "中+").byte_len(), 9, "结果必须是 3 个完整汉字")
+    assert_eq(regexs.extract("中中中", "中{2}"), "中中", "汉字字面量 + {n}")
+    assert_eq(regexs.extract("中中中", "中{1,2}"), "中中", "汉字字面量 + {n,m}")
+    assert_eq(regexs.extract("中中", "中*"), "中中", "汉字字面量 + *")
+    assert_eq(regexs.extract("中中", "中?"), "中", "汉字字面量 + ?")
+    assert_eq(regexs.extract("", "中?"), "", "可选汉字可整体跳过")
+    assert_eq(regexs.extract("中中中文字", "中+文"), "中中中文", "汉字量词后接字面量")
+    assert_eq(regexs.extract_all("中中中", "中+").len(), 1, "find_all 把连续汉字当一段")
+    assert_eq(regexs.replace_all("中中中", "中+", "X"), "X", "replace_all 整段替换")
+    assert_eq(regexs.split("a中中b", "中+").join(","), "a,b", "split 用整段汉字分隔")
+    var zg = regexs.groups("中中中", "(中)+")
+    assert_eq(zg[0], "中中中", "分组 + 量词的整体匹配")
+    assert_eq(zg[1], "中", "分组 + 量词的捕获")
+    assert_eq(regexs.extract("😀😀😀", "😀{2}"), "😀😀", "4 字节字符（emoji）+ 量词")
+    assert_eq(regexs.extract("中中", "中"), "中", "无接量词时行为不变（仍按整字匹配）")
+
     print("\n=== 所有测试通过! ===")
 }

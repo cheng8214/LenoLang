@@ -31,7 +31,8 @@ static void arr_push_custom(ObjArray* arr, Value value) {
 // 支持：. ^ $ * + ? {n} {n,} {n,m} [] () |
 
 typedef enum {
-    RE_CHAR,         // 普通字符
+    RE_CHAR,         // 普通 ASCII 字符（单字节）
+    RE_CHAR_UTF8,    // 字面量里的**非 ASCII 字符**（按整字符匹配；见 parse_factor 的说明）
     RE_ANY,          // .
     RE_START,        // ^
     RE_END,          // $
@@ -55,7 +56,13 @@ typedef enum {
 
 typedef struct ReNode {
     ReOp op;
-    char ch;            // RE_CHAR 用
+    char ch;            // RE_CHAR 用（单字节）
+    // RE_CHAR_UTF8 用：一个字面量字符的完整 UTF-8 字节序列（1~4 字节，无 NUL）。
+    //   ★ 2026-12-05：字面量里的非 ASCII 字符必须**整字符**占一个节点，否则量词只绑到
+    //     最后一个字节上 —— `中+` 曾编译成 `E4 B8 AD+`，只会多吃一个 AD 字节，
+    //     `extract("中中","中+")` 静默给 "中"、`extract("中中中","中{2}")` 静默给 null ✗。
+    char u8[4];
+    int u8len;
     // RE_CLASS/RE_CLASS_NEG 用：**码点区间**数组，每项 2 个 int（lo, hi）。
     //   ★ 2026-11-30：字符类由"字节集合"改成"码点区间集合"——按**字符**匹配（与 `.` 同口径）。
     //     旧的字节集合会把 `[^,]` 用在中文上切成**半个汉字**（extract 返回非法 UTF-8、
@@ -696,8 +703,24 @@ static ReNode* parse_factor(const char** pp) {
     } else if (*p && strchr("*+?|)", *p) == NULL) {
         node = re_alloc_node();
         if (!node) return NULL;
-        node->op = RE_CHAR;
-        node->ch = *p++;
+        // ★ 2026-12-05：非 ASCII 字面量必须按**整字符**做一个节点（否则量词只绑到末字节）——
+        //   读完整 UTF-8 序列存进 u8；非法/截断序列退回原来的"单字节 RE_CHAR"口径 ✓
+        if ((unsigned char)*p >= 0x80) {
+            int n = 0;
+            re_decode_cp(p, &n);              // 校验续字节；非法/截断时给 n = 1
+            if (n > 1 && n <= 4) {
+                node->op = RE_CHAR_UTF8;
+                node->u8len = n;
+                for (int k = 0; k < n; k++) node->u8[k] = p[k];
+                p += n;
+            } else {
+                node->op = RE_CHAR;
+                node->ch = *p++;
+            }
+        } else {
+            node->op = RE_CHAR;
+            node->ch = *p++;
+        }
     } else {
         return NULL;
     }
@@ -857,6 +880,12 @@ static bool m_chain(ReNode* node, const char* pos, ReCtx* ctx, const char** out)
     switch (node->op) {
         case RE_CHAR:
             if (*pos && *pos == node->ch) ok = m_chain(node->next, pos + 1, ctx, out);
+            break;
+        case RE_CHAR_UTF8:
+            // 整字符比较：strncmp 碰到 '\0' 即停 ⇒ 串尾不足一整字符时失败、不会越界 ✓
+            if (*pos && strncmp(pos, node->u8, (size_t)node->u8len) == 0) {
+                ok = m_chain(node->next, pos + node->u8len, ctx, out);
+            }
             break;
         case RE_ANY:
             // ★ 2026-11-11：`.` 按**字符**走（吃掉一整个 UTF-8 序列），不再按字节。
