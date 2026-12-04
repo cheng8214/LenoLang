@@ -438,6 +438,14 @@ void semantic_check_module_call_generic_conflict(Semantic* s, ModuleFuncSymbol* 
                                                  const char* callee_name, AstList* args,
                                                  int line, int column);
 
+// ★ 2026-12-04（压测）：同款，但用于**方法自己的类型形参**（`func merge[T](T a, T b)`）。
+//   param_types 里 self 在 self_off 处（占位符是 1、符号表是 0）；裸泛型形参的
+//   param_type_infos 为 NULL，靠 param_generic_names 定位。只在没有显式 `[T]` 时调用。
+void semantic_check_method_generic_conflict(Semantic* s, char** names, int n,
+                                            TypeInfo** param_types, char** param_generic_names,
+                                            int param_count, int self_off, AstList* args,
+                                            const char* callee_name, int line, int column);
+
 // ★ 2026-12-04（压测）：具体值流入类型形参 T（`func f[T](): T { return 0 }` /
 //   `self.v = 0`，v 的类型是 T）—— 返回 1 表示"只对部分类型实参成立"。
 //   安全值（null / any / 泛型形参 / 空容器）与约束匹配（`[T: int]` + 0）返回 0。

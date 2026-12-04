@@ -1487,6 +1487,22 @@
                                             char** mtp_names = NULL;
                                             int mtp_count = 0;
                                             sem_method_own_type_params(method_ast, &mtp_names, &mtp_count);
+                                            // ★ 2026-12-04（压测）：方法自己的类型形参从多个实参
+                                            //   推断出矛盾绑定（`u.merge(1, "x")`）⇒ 报错。
+                                            //   没有这条时，下面会把未写的类型实参填成 any，检查整类跳过。
+                                            if (mtp_count > 0 &&
+                                                (!ast->u.module_call.generic_type_args ||
+                                                 ast->u.module_call.generic_type_count <= 0)) {
+                                                char callee_buf[192];
+                                                snprintf(callee_buf, sizeof(callee_buf), "%s.%s",
+                                                         obj_type->struct_name, method_name);
+                                                semantic_check_method_generic_conflict(
+                                                    s, mtp_names, mtp_count,
+                                                    method_ast->u.func.param_types, NULL,
+                                                    method_param_count, self_off,
+                                                    &ast->u.module_call.args,
+                                                    callee_buf, ast->line, ast->column);
+                                            }
                                             int gp_cap = obj_type->generic_count + mtp_count;
                                             gp_names = (char**)malloc(sizeof(char*) * (gp_cap > 0 ? gp_cap : 1));
                                             gp_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * (gp_cap > 0 ? gp_cap : 1));

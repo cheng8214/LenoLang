@@ -1488,6 +1488,15 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                                       ph->u.func.param_types, NULL, 1,
                                       args, explicit_type_args, explicit_type_arg_count,
                                       line, column);
+    // ★ 2026-12-04（压测）：方法自己的类型形参从多个实参推断出矛盾绑定 ⇒ 报错。
+    //   ⚠ 用 declared_tp_count（`mp_count` 在没写显式实参时已被上一行截成 0）。
+    if (declared_tp_count > 0 && mp_names && explicit_type_arg_count <= 0) {
+        char callee_buf[192];
+        snprintf(callee_buf, sizeof(callee_buf), "%s.%s", struct_name, method_name);
+        semantic_check_method_generic_conflict(s, mp_names, declared_tp_count,
+                                               ph->u.func.param_types, NULL,
+                                               param_count, 1, args, callee_buf, line, column);
+    }
 
     for (int i = 0; i < arity; i++) {
         TypeInfo* expected_raw = ph->u.func.param_types[i + 1];   // +1 跳过 self
@@ -1622,6 +1631,18 @@ int semantic_check_method_args_from_placeholder(Semantic* s, const char* struct_
                                               ssym->methods[k].param_generic_names, 0,
                                               args, explicit_type_args, explicit_type_arg_count,
                                               line, column);
+            // ★ 2026-12-04（压测）：方法自己的类型形参从多个实参推断出矛盾绑定 ⇒ 报错
+            if (ssym->methods[k].type_param_count > 0 && ssym->methods[k].type_param_names &&
+                explicit_type_arg_count <= 0) {
+                char callee_buf[192];
+                snprintf(callee_buf, sizeof(callee_buf), "%s.%s", struct_name, method_name);
+                semantic_check_method_generic_conflict(s, ssym->methods[k].type_param_names,
+                                                       ssym->methods[k].type_param_count,
+                                                       ssym->methods[k].param_type_infos,
+                                                       ssym->methods[k].param_generic_names,
+                                                       m_param_count, 0, args,
+                                                       callee_buf, line, column);
+            }
 
             for (int i = 0; i < arity; i++) {
                 // ★ v52（M15 第二段）：有**完整**参数类型就按它判（能覆盖 `Array[SongRow]`
@@ -4303,6 +4324,77 @@ void semantic_check_module_call_generic_conflict(Semantic* s, ModuleFuncSymbol* 
                  conflict_new ? type_to_string(conflict_new) : "?");
         error_add_at_fmt(ERR_SEMANTIC, line, column,
             "泛型函数 '%s' 的类型参数 '%s' 从实参推断出互不兼容的类型："
+            "第 %d 个实参 ⇒ %s，第 %d 个实参 ⇒ %s —— 没有哪个类型实参能同时满足；"
+            "请显式写类型实参（如 `[%s]`）或统一实参类型",
+            callee_name ? callee_name : "?", pn, prev_arg + 1, t1, cur_arg + 1, t2, pn);
+    }
+    for (int i = 0; i < n; i++) {
+        if (bind[i]) type_free(bind[i]);
+    }
+    if (conflict_new) type_free(conflict_new);
+    free(bind);
+    free(bind_arg);
+}
+
+// ★ 2026-12-04（压测）：上一条的**方法版** —— 方法自己的类型形参
+//   （`func merge[T](T a, T b)`）从多个实参推断出互相矛盾的具体类型时同样报错。
+//   跨模块方法此前只认显式 `[T]`；不写时两个形参各自"宽松"通过 ⇒ `u.merge(1, "x")`
+//   静默编过（返回类型若是 T，还会按第一个绑定成 int，运行期却可能是 string）。
+//   裸泛型形参的 param_type_infos 为 NULL（符号表）⇒ 用 param_generic_names 定位。
+void semantic_check_method_generic_conflict(Semantic* s, char** names, int n,
+                                            TypeInfo** param_types, char** param_generic_names,
+                                            int param_count, int self_off, AstList* args,
+                                            const char* callee_name, int line, int column) {
+    if (!s || !names || n <= 0 || !args || param_count <= 0) return;
+    TypeInfo** bind = (TypeInfo**)calloc((size_t)n, sizeof(TypeInfo*));
+    int* bind_arg = (int*)calloc((size_t)n, sizeof(int));
+    if (!bind || !bind_arg) { free(bind); free(bind_arg); return; }
+
+    int conflict_gi = -1;
+    int prev_arg = -1;
+    int cur_arg = -1;
+    TypeInfo* conflict_new = NULL;
+    int argn = (int)args->count;
+    if (argn > param_count) argn = param_count;
+    for (int pi = 0; pi < argn && conflict_gi < 0; pi++) {
+        TypeInfo* pt = param_types ? param_types[pi + self_off] : NULL;
+        const char* bare_gen = param_generic_names ? param_generic_names[pi + self_off] : NULL;
+        if (!pt && !bare_gen) continue;
+        TypeInfo* at = infer_expr_type(s, args->items[pi]);
+        if (!at) continue;
+        if (pt) {
+            // 仅在形参涉及泛型占位时才推断（具体形参与本检查无关）
+            if (semantic_type_has_placeholder_param(pt)) {
+                mod_infer_walk_conflict(pt, at, names, bind, bind_arg, pi, n,
+                                        &conflict_gi, &prev_arg, &cur_arg, &conflict_new);
+            }
+        } else if (bare_gen) {
+            for (int i = 0; i < n; i++) {
+                if (!names[i] || strcmp(names[i], bare_gen) != 0) continue;
+                if (!bind[i]) {
+                    bind[i] = type_copy(at);
+                    bind_arg[i] = pi;
+                } else if (conflict_gi < 0 && bind[i]->kind != TYPE_ANY &&
+                           at->kind != TYPE_ANY &&
+                           !type_is_compatible(bind[i], at) &&
+                           !type_is_compatible(at, bind[i])) {
+                    conflict_gi = i;
+                    prev_arg = bind_arg[i];
+                    cur_arg = pi;
+                    if (!conflict_new) conflict_new = type_copy(at);
+                }
+                break;
+            }
+        }
+        type_free(at);
+    }
+    if (conflict_gi >= 0 && bind[conflict_gi]) {
+        const char* pn = names[conflict_gi] ? names[conflict_gi] : "T";
+        char t1[128], t2[128];
+        snprintf(t1, sizeof(t1), "%s", type_to_string(bind[conflict_gi]));
+        snprintf(t2, sizeof(t2), "%s", conflict_new ? type_to_string(conflict_new) : "?");
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
+            "方法 '%s' 的类型参数 '%s' 从实参推断出互不兼容的类型："
             "第 %d 个实参 ⇒ %s，第 %d 个实参 ⇒ %s —— 没有哪个类型实参能同时满足；"
             "请显式写类型实参（如 `[%s]`）或统一实参类型",
             callee_name ? callee_name : "?", pn, prev_arg + 1, t1, cur_arg + 1, t2, pn);

@@ -1716,5 +1716,28 @@ main() {
         + "main() {\n    print(_str(g.pick([1, 2], 3)))\n}\n")
     ce.expect_ok(m15confOk, "同一 T 的实参类型一致时不得误报", "1")
 
-    print("test_diag_error_batteries passed（186 例）")
+    // ---- 同款但类型形参是**方法自己的**（2026-12-04 压测）----
+    //   同文件 / 跨模块（use、限定名、链式）四条路径此前都把未写的类型实参填成 any，
+    //   检查整类跳过 ⇒ `u.merge(1, "x")` 静默编过。
+    var m15meth = dirs.join(m15gx, "method_conflict.leno")
+    files.write(m15meth,
+        "struct Util {\n    func merge[T](T a, T b): int { return 0 }\n}\n\n"
+        + "main() {\n    var u = new Util()\n    print(_str(u.merge(1, \"x\")))\n}\n")
+    ce.expect_error(m15meth, "同文件方法级泛型推断冲突要报错",
+        "从实参推断出互不兼容的类型", 7)
+    files.write(dirs.join(m15gx, "gmeth.leno"),
+        "export struct UtilM {\n    func merge[T](T a, T b): int { return 0 }\n}\n")
+    var m15methX = dirs.join(m15gx, "method_conflict_x.leno")
+    files.write(m15methX,
+        "import \"gmeth.leno\" as g\nuse g.UtilM\n\n"
+        + "main() {\n    UtilM u = new UtilM()\n    print(_str(u.merge(1, \"x\")))\n}\n")
+    ce.expect_error(m15methX, "跨模块方法级泛型推断冲突要报错",
+        "从实参推断出互不兼容的类型", 6)
+    var m15methOk = dirs.join(m15gx, "method_conflict_ok.leno")
+    files.write(m15methOk,
+        "struct UtilC {\n    func merge[T](T a, T b): int { return a }\n}\n\n"
+        + "main() {\n    var u = new UtilC()\n    print(_str(u.merge(2, 3)))\n}\n")
+    ce.expect_ok(m15methOk, "方法级泛型实参类型一致时不得误报", "2")
+
+    print("test_diag_error_batteries passed（189 例）")
 }
