@@ -11,6 +11,13 @@ struct S {
     int n = 0
 }
 
+struct SA {
+    Array[int] arr = []
+}
+
+func retArr(): Array[int] { return [true, false] }
+func takeArr(Array[int] a): any { return a[0] }
+
 func assert_eq(any a, any b, string label) {
     if a == b {
         print("  [PASS] " + label)
@@ -110,6 +117,28 @@ main() {
     checkType(ad[0]["k"], "int", "Array[Dict[string,int]] 内层值")
     assert_eq(ad[0]["k"], 1, "数组内嵌字典 true ⇒ 1")
     print("  [7] 嵌套容器字面量 OK")
+
+    // 8. 容器字面量落到"其它声明类型位置"（return / 实参 / 赋值 / 字段 / struct 初始化 / add）
+    checkType(retArr()[0], "int", "return 容器字面量")
+    assert_eq(retArr()[0], 1, "return [true,...] 元素 ⇒ 1")
+    checkType(takeArr([true]), "int", "实参容器字面量")
+    assert_eq(takeArr([true]), 1, "实参 [true] 元素 ⇒ 1")
+    Array[int] bb = [0]
+    bb = [true]
+    checkType(bb[0], "int", "赋值容器字面量")
+    assert_eq(bb[0], 1, "赋值 [true] 元素 ⇒ 1")
+    SA sa = new SA()
+    sa.arr = [true]
+    checkType(sa.arr[0], "int", "字段赋值容器字面量")
+    assert_eq(sa.arr[0], 1, "字段赋值 [true] 元素 ⇒ 1")
+    SA sa2 = new SA(arr = [true])
+    checkType(sa2.arr[0], "int", "new 初始化容器字面量")
+    assert_eq(sa2.arr[0], 1, "new 初始化 [true] 元素 ⇒ 1")
+    Array[Array[int]] cc = []
+    cc.add([true])
+    checkType(cc[0][0], "int", "add 嵌套容器字面量")
+    assert_eq(cc[0][0], 1, "add [true] 内层 ⇒ 1")
+    print("  [8] 其它声明类型位置 OK")
 
     print("test_bool_int_widen passed")
 }

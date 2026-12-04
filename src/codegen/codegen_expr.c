@@ -2107,8 +2107,9 @@ static void gen_method_call(CodeGen* gen, Ast* obj_ast, const char* mname,
         int is_array_recv = (recv_type && recv_type->kind == TYPE_ARRAY);
         if (is_array_recv) {
             int obj_reg = gen_expr(gen, obj_ast);
-            int val_reg = gen_expr(gen, args->items[0]);
-            // ★ 2026-12-04（压测）：按数组元素声明类型补 CAST（`a.add(true)` 存成 bool 的洞）
+            int val_reg = reg_alloc(gen);
+            // ★ 2026-12-04（压测）：容器字面量按元素类型逐项转换（`Array[Array[int]] a; a.add([true])`）
+            cg_gen_typed_initializer(gen, args->items[0], val_reg, recv_type->element_type);
             if (recv_type->element_type) {
                 cg_cast_value_to(gen, recv_type->element_type->kind, args->items[0], val_reg, line);
             }
@@ -2246,8 +2247,15 @@ static void gen_method_call(CodeGen* gen, Ast* obj_ast, const char* mname,
                 }
             }
             if (target_t && aidx >= 0 && aidx < nargs) {
-                cg_cast_value_to(gen, target_t->kind, args->items[aidx],
-                                 base + arg_slot0 + aidx, line);
+                Ast* av = args->items[aidx];
+                int slot = base + arg_slot0 + aidx;
+                if ((target_t->kind == TYPE_ARRAY || target_t->kind == TYPE_DICT) && av &&
+                    (av->kind == AST_ARRAY || av->kind == AST_DICT)) {
+                    // 容器字面量：重新按声明元素/值类型生成（覆盖刚才的裸生成）
+                    cg_gen_typed_initializer(gen, av, slot, target_t);
+                } else {
+                    cg_cast_value_to(gen, target_t->kind, av, slot, line);
+                }
             }
             if (owned) type_free(rt);
         }
@@ -2367,12 +2375,19 @@ static void gen_call_args_to(CodeGen* gen, Ast* ast, int base, Ast* fdef) {
     if (ast->u.call.arg_eval && ast->u.call.arg_eval_slots &&
         ast->u.call.arg_eval_count > 0) {
         for (int e = 0; e < ast->u.call.arg_eval_count; e++) {
-            gen_expr_to(gen, ast->u.call.arg_eval[e],
-                        base + 1 + ast->u.call.arg_eval_slots[e]);
+            int slot = ast->u.call.arg_eval_slots[e];
+            TypeInfo* pt = (fdef && fdef->kind == AST_FUNC_DEF && fdef->u.func.param_types &&
+                            slot >= 0 && slot < fdef->u.func.pcnt)
+                               ? fdef->u.func.param_types[slot] : NULL;
+            // ★ 2026-12-04（压测）：`take([true])`（形参 Array[int]）也要逐元素转换
+            cg_gen_typed_initializer(gen, ast->u.call.arg_eval[e], base + 1 + slot, pt);
         }
     } else {
         for (int i = 0; i < ast->u.call.args.count; i++) {
-            gen_expr_to(gen, ast->u.call.args.items[i], base + 1 + i);
+            TypeInfo* pt = (fdef && fdef->kind == AST_FUNC_DEF && fdef->u.func.param_types &&
+                            i < fdef->u.func.pcnt)
+                               ? fdef->u.func.param_types[i] : NULL;
+            cg_gen_typed_initializer(gen, ast->u.call.args.items[i], base + 1 + i, pt);
         }
     }
 
@@ -3256,17 +3271,19 @@ void gen_struct_init(CodeGen* gen, Ast* ast, int dst) {
     TypeInfo* sit = infer_expr_type(gen->sem, ast);
     for (int i = 0; i < n; i++) {
         Ast* fv = ast->u.struct_init.field_values[i];
-        gen_expr_to(gen, fv, base + 1 + i);
+        TypeInfo* ft = NULL;
         if (sit && ast->u.struct_init.field_names) {
             const char* fname = ast->u.struct_init.field_names[i];
             if (fname && fname[0]) {
                 int fi = -1;
-                TypeInfo* ft = infer_field_type(gen->sem, sit, fname, &fi);
-                if (ft) {
-                    cg_cast_value_to(gen, ft->kind, fv, base + 1 + i, ast->line);
-                    type_free(ft);
-                }
+                ft = infer_field_type(gen->sem, sit, fname, &fi);
             }
+        }
+        // ★ 2026-12-04（压测）：`new S(arr = [true])`（字段是 Array[int]）逐元素转换
+        cg_gen_typed_initializer(gen, fv, base + 1 + i, ft);
+        if (ft) {
+            cg_cast_value_to(gen, ft->kind, fv, base + 1 + i, ast->line);
+            type_free(ft);
         }
     }
     if (sit) type_free(sit);

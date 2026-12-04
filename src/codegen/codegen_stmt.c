@@ -1428,6 +1428,15 @@ static void emit_cast_for_return(CodeGen* gen, Ast* ret_ast, int reg, int line) 
     }
 }
 
+// ★ 2026-12-04（压测）：当前函数的声明返回类型（供 "return 容器字面量" 带类型生成）。
+//   没有声明/构造/析构 ⇒ NULL（调用方退回普通 gen_expr_to）。
+static TypeInfo* current_return_type(CodeGen* gen) {
+    Ast* fn = gen->current_func_ast;
+    if (!fn || fn->kind != AST_FUNC_DEF) return NULL;
+    if (fn->u.func.is_ctor) return NULL;
+    return fn->u.func.return_type;
+}
+
 // 本次 return 是否需要按声明类型插 CAST（判据与 emit_cast_for_return 完全一致）
 static int return_cast_needed(CodeGen* gen, Ast* ret_ast) {
     if (!ret_ast) return 0;
@@ -1488,7 +1497,8 @@ static void gen_return(CodeGen* gen, Ast* ast) {
     if (gen->dtor_count > 0) {
         int r = reg_alloc(gen);
         if (ast->u.ret) {
-            gen_expr_to(gen, ast->u.ret, r);
+            // ★ 2026-12-04（压测）：`return [true]`（返回类型 Array[int]）也要逐元素转换
+            cg_gen_typed_initializer(gen, ast->u.ret, r, current_return_type(gen));
             emit_cast_for_return(gen, ast->u.ret, r, ast->line);   // C1
         } else {
             emit_loadnil_to(gen, r, ast->line);
@@ -1534,7 +1544,8 @@ static void gen_return(CodeGen* gen, Ast* ast) {
             //   ⇒ 不能直落的它内部会退回"临时 + MOV"，语义不变 ✓（构造/字面量/算术
             //   这些只吃 A 字段的值则直接落进返回寄存器 ✓）。
             r = reg_alloc(gen);
-            gen_expr_to(gen, ast->u.ret, r);
+            // ★ 2026-12-04（压测）：`return [true]` 按声明返回类型逐元素转换
+            cg_gen_typed_initializer(gen, ast->u.ret, r, current_return_type(gen));
         }
         emit_cast_for_return(gen, ast->u.ret, r, ast->line);   // C1：返回值按声明类型规范化
         emit_return(gen, r, 1, ast->line);
@@ -2062,6 +2073,21 @@ TypeInfo* cg_decl_type_of(CodeGen* gen, Ast* e) {
     return NULL;
 }
 
+// 求值一次赋值的右值：容器字面量 + 容器声明类型 ⇒ 带类型生成；否则普通 gen_expr。
+//   `*is_temp` 表示调用方负责 reg_free。
+static int gen_rhs_for_decl_type(CodeGen* gen, Ast* value, TypeInfo* dt, int pre_reg, int* is_temp) {
+    if (pre_reg >= 0) { *is_temp = 0; return pre_reg; }
+    if (dt && (dt->kind == TYPE_ARRAY || dt->kind == TYPE_DICT) && value &&
+        (value->kind == AST_ARRAY || value->kind == AST_DICT)) {
+        int r = reg_alloc(gen);
+        cg_gen_typed_initializer(gen, value, r, dt);
+        *is_temp = 1;
+        return r;
+    }
+    *is_temp = 1;
+    return gen_expr(gen, value);
+}
+
 void gen_assign(CodeGen* gen, Ast* ast) {
     int n = ast->u.assign.name_count;
     if (n <= 0 || !ast->u.assign.targets) return;
@@ -2117,7 +2143,10 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                             emit_cast_for_target(gen, ref->type_kind, value, pre_reg, ast->line);
                             if (ref->index != pre_reg) emit_mov(gen, ref->index, pre_reg, ast->line);
                         } else {
-                            gen_expr_to(gen, value, ref->index);
+                            // ★ 2026-12-04（压测）：`b = [true]`（b 是 Array[int]）也要逐元素转换
+                            TypeInfo* dt = (ref->index >= 0 && ref->index < MAX_REG)
+                                               ? gen->decl_local_type[ref->index] : NULL;
+                            cg_gen_typed_initializer(gen, value, ref->index, dt);
                             emit_cast_for_target(gen, ref->type_kind, value, ref->index, ast->line);
                         }
                         // ★ 2026-11-11（P1 压测发现）：`Ptr[u8] p = ffi.malloc(8)` 之后
@@ -2163,7 +2192,9 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                         }
                         break;
                     case SYM_GLOBAL: {
-                        int r = ASSIGN_VAL();
+                        int r_temp = 0;
+                        int r = gen_rhs_for_decl_type(gen, value, cg_decl_type_of(gen, target),
+                                                      pre_reg, &r_temp);
                         emit_cast_for_target(gen, ref->type_kind, value, r, ast->line);
                         // ★ 2026-11-12：**全局变量**的 Ptr 元素类型标注同样按目标静态类型补发
                         //   （局部量那条早就有，全局这条一直没有 ⇒ `Ptr[V3] gp = null;
@@ -2187,7 +2218,7 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                             }
                         }
                         emit_setglobal(gen, r, ref->index, ast->line);
-                        ASSIGN_FREE_VAL(r);
+                        if (r_temp) reg_free(gen, r);
                         break;
                     }
                     case SYM_UPVALUE: {
@@ -2198,10 +2229,12 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                         break;
                     }
                     case SYM_MODULE: {
-                        int r = ASSIGN_VAL();
+                        int r_temp = 0;
+                        int r = gen_rhs_for_decl_type(gen, value, cg_decl_type_of(gen, target),
+                                                      pre_reg, &r_temp);
                         emit_cast_for_target(gen, ref->type_kind, value, r, ast->line);
                         reg_encode_iABx(gen->chunk, OP_SET_MODULE_VAR, r, ref->index, ast->line);
-                        ASSIGN_FREE_VAL(r);
+                        if (r_temp) reg_free(gen, r);
                         break;
                     }
                     default:
@@ -2303,7 +2336,27 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                 else if (idx_slot >= 0) { idx_reg = idx_slot; }
                 else { idx_reg = gen_expr(gen, idx_ast); idx_is_temp = 1; }
                 if (val_slot >= 0) { val_reg = val_slot; }
-                else { val_reg = ASSIGN_VAL(); val_is_temp = 1; }
+                else {
+                    int handled = 0;
+                    if (pre_reg < 0) {
+                        TypeInfo* ob = cg_decl_type_of(gen, obj_ast);
+                        int owned = 0;
+                        if (!ob) { ob = infer_expr_type(gen->sem, obj_ast); owned = 1; }
+                        if (ob) {
+                            TypeInfo* etb = (ob->kind == TYPE_ARRAY) ? ob->element_type
+                                             : (ob->kind == TYPE_DICT) ? ob->value_type : NULL;
+                            if (etb && (etb->kind == TYPE_ARRAY || etb->kind == TYPE_DICT) &&
+                                value && (value->kind == AST_ARRAY || value->kind == AST_DICT)) {
+                                // ★ 2026-12-04（压测）：`arr[i] = [true]`（元素是 Array[int]）逐元素转换
+                                val_reg = reg_alloc(gen); val_is_temp = 1;
+                                cg_gen_typed_initializer(gen, value, val_reg, etb);
+                                handled = 1;
+                            }
+                            if (owned) type_free(ob);
+                        }
+                    }
+                    if (!handled) { val_reg = ASSIGN_VAL(); val_is_temp = 1; }
+                }
                 // ★ 2026-12-04（压测）：`a[i] = v` / `d[k] = v` / `s["f"] = v` 也按**元素/字段
                 //   声明类型**补 CAST（此前 `Array[int] a = []; a[0] = true` 把 bool 存进数组，
                 //   静态类型却说是 int ⇒ `a[0] > 0` 运行期报「操作数不可比较」✗）。
@@ -2360,17 +2413,22 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                 if (obj_slot >= 0 && ast_may_write_slot(value, obj_slot)) { obj_slot = -1; val_slot = -1; }
                 int obj_reg, val_reg;
                 int obj_is_temp = 0, val_is_temp = 0;
+                TypeInfo* ft = infer_expr_type(gen->sem, target);
                 if (obj_slot >= 0) { obj_reg = obj_slot; }
                 else { obj_reg = gen_expr(gen, fo); obj_is_temp = 1; }
                 if (val_slot >= 0) { val_reg = val_slot; }
-                else { val_reg = ASSIGN_VAL(); val_is_temp = 1; }
+                else if (pre_reg < 0 && ft && (ft->kind == TYPE_ARRAY || ft->kind == TYPE_DICT) &&
+                         value && (value->kind == AST_ARRAY || value->kind == AST_DICT)) {
+                    // ★ 2026-12-04（压测）：`s.arr = [true]`（字段是 Array[int]）逐元素转换
+                    val_reg = reg_alloc(gen); val_is_temp = 1;
+                    cg_gen_typed_initializer(gen, value, val_reg, ft);
+                } else { val_reg = ASSIGN_VAL(); val_is_temp = 1; }
                 // ★ 2026-11-12：`obj.ptr字段 = ffi.malloc(...)` 的 Ptr 元素类型补发。
                 //   字段的静态类型编译期就知道（如 `Ptr[f32] bxFill`），但赋过去的指针对象
                 //   是**裸 Ptr** ⇒ `obj.field[i]` 会报「需要 Ptr[T] 类型指针（不支持无类型 Ptr）」，
                 //   模块只能退而用 `ffi.write_float(buf, 字节偏移, …)`（LenoSDL3 的批处理缓冲
                 //   一直这么写，就因为这里没标注）。口径与局部量/全局量那两处完全一致。
                 {
-                    TypeInfo* ft = infer_expr_type(gen->sem, target);
                     // ★ 2026-12-04（压测）：字段写入也按**字段声明类型**补规范化 CAST。
                     //   此前 `s.n = true`（n 是 int 字段）把 bool 原样存进字段：静态类型说是 int，
                     //   运行期 `s.n > 0` 报「操作数不可比较」✗（与数组/字典字面量同族）。
@@ -2378,7 +2436,7 @@ void gen_assign(CodeGen* gen, Ast* ast) {
                     if (ft && ft->kind == TYPE_PTR_GENERIC && ft->element_type) {
                         emit_ptr_elem_annotation(gen, val_reg, ft->element_type, ast->line);
                     }
-                    if (ft) type_free(ft);
+                    if (ft) { type_free(ft); ft = NULL; }
                 }
                 // SET_FIELD: R[B].field(C) = R[A]（字段索引 >255 时由 emit_field_op 改发宽索引版）
                 emit_field_op(gen, OP_SET_FIELD, val_reg, obj_reg,
@@ -3480,22 +3538,15 @@ void gen_default_value(CodeGen* gen, Ast* default_expr) {
 
 void gen_array_add(CodeGen* gen, Ast* receiver_ast, Ast* arg_ast, int need_result, int line) {
     int obj_reg = gen_expr(gen, receiver_ast);
-    int val_reg = gen_expr(gen, arg_ast);
-    // ★ 2026-12-04（压测）：按**数组元素声明类型**补 CAST（`Array[int] a; a.add(true)`）
-    {
-        TypeInfo* rt = cg_decl_type_of(gen, receiver_ast);
-        if (rt) {
-            if (rt->kind == TYPE_ARRAY && rt->element_type) {
-                cg_cast_value_to(gen, rt->element_type->kind, arg_ast, val_reg, line);
-            }
-        } else {
-            rt = infer_expr_type(gen->sem, receiver_ast);
-            if (rt && rt->kind == TYPE_ARRAY && rt->element_type) {
-                cg_cast_value_to(gen, rt->element_type->kind, arg_ast, val_reg, line);
-            }
-            if (rt) type_free(rt);
-        }
-    }
+    // ★ 2026-12-04（压测）：按**数组元素声明类型**生成实参（容器字面量逐元素转换）+ 标量 CAST
+    TypeInfo* rt = cg_decl_type_of(gen, receiver_ast);
+    int rt_owned = 0;
+    if (!rt) { rt = infer_expr_type(gen->sem, receiver_ast); rt_owned = 1; }
+    TypeInfo* elem = (rt && rt->kind == TYPE_ARRAY) ? rt->element_type : NULL;
+    int val_reg = reg_alloc(gen);
+    cg_gen_typed_initializer(gen, arg_ast, val_reg, elem);
+    if (elem) cg_cast_value_to(gen, elem->kind, arg_ast, val_reg, line);
+    if (rt_owned && rt) type_free(rt);
     // ARRAY_APPEND: append R[A] to R[B], R[A] = new len
     reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, val_reg, obj_reg, need_result, line);
     reg_free(gen, val_reg);
@@ -3503,12 +3554,11 @@ void gen_array_add(CodeGen* gen, Ast* receiver_ast, Ast* arg_ast, int need_resul
 }
 
 void gen_array_add_by_symbol(CodeGen* gen, Symbol* var_sym, Ast* arg_ast, int need_result, int line) {
-    int val_reg = gen_expr(gen, arg_ast);
-    // ★ 2026-12-04（压测）：同 gen_array_add —— 按接收者符号的数组元素类型补 CAST
-    if (var_sym && var_sym->type && var_sym->type->kind == TYPE_ARRAY &&
-        var_sym->type->element_type) {
-        cg_cast_value_to(gen, var_sym->type->element_type->kind, arg_ast, val_reg, line);
-    }
+    TypeInfo* elem = (var_sym && var_sym->type && var_sym->type->kind == TYPE_ARRAY)
+                         ? var_sym->type->element_type : NULL;
+    int val_reg = reg_alloc(gen);
+    cg_gen_typed_initializer(gen, arg_ast, val_reg, elem);
+    if (elem) cg_cast_value_to(gen, elem->kind, arg_ast, val_reg, line);
     // ARRAY_APPEND: append R[A] to R[B]
     reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, val_reg, var_sym->index, need_result, line);
     reg_free(gen, val_reg);
