@@ -1545,5 +1545,27 @@ main() {
         + "}\n")
     ce.expect_ok(m15mtOk, "满足约束的泛型方法调用不得误报", "dog")
 
-    print("test_diag_error_batteries passed（166 例）")
+    // ---- jsons.fill 要按**实例的类型实参**转换泛型字段（2026-12-04 压测）----
+    //   运行期字段表只记 TYPE_GENERIC_PARAM；此前 fill 当"未记录 ⇒ 原样"⇒
+    //   `Box[int]` 的 `T v` 被填进 string（静态类型却说 int，静默错值）。
+    var m15gfill = dirs.join(m15dir, "m15_gfill.leno")
+    files.write(m15gfill,
+        "import jsons\n"
+        + "struct Box[T] { T v = null }\n"
+        + "struct Bag[T] { Array[T] xs = [] }\n"
+        + "main() {\n"
+        + "    Box[int] b = new Box[int]()\n"
+        + "    jsons.fill(b, \"{\\\"v\\\":\\\"abc\\\"}\")\n"
+        + "    string out = _str(b.v) + \"|\"\n"
+        + "    jsons.fill(b, \"{\\\"v\\\":\\\"42\\\"}\")\n"
+        + "    out = out + _str(b.v) + \"|\"\n"
+        + "    Bag[int] g = new Bag[int]()\n"
+        + "    jsons.fill(g, \"{\\\"xs\\\":[\\\"1\\\",\\\"2\\\",3]}\")\n"
+        + "    out = out + _str(g.xs[0] + g.xs[1] + g.xs[2])\n"
+        + "    print(out)\n"
+        + "}\n")
+    ce.expect_ok(m15gfill, "泛型字段的 fill 要按实参转换（坏值保留默认、字符串数字转 int、Array[T] 逐元素）",
+        "null|42|6")
+
+    print("test_diag_error_batteries passed（167 例）")
 }

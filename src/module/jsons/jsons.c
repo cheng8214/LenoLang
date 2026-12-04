@@ -804,6 +804,35 @@ static Value json_coerce_dict_value(Value raw, TypeKind vtype, const char* vstru
     return json_coerce_to_elem(raw, vtype);
 }
 
+// ★ 2026-12-04（压测）：泛型字段的**运行期实参**解析（只对单类型参数、无歧义的情况）。
+//   `struct Box[T] { T v }` 上 `jsons.fill(new Box[int](), "{\"v\":\"abc\"}")` 此前把
+//   TYPE_GENERIC_PARAM 当"未记录 ⇒ 原样" ⇒ 字段里静默装着 string（静态类型却说 int）。
+//   运行期字段表只记 `TYPE_GENERIC_PARAM`、**没记参数名**；但实例上有 generic_type_args，
+//   单类型参数（Box[T]）必然对得上 ⇒ 用实参类型名解析成 TypeKind。
+//   多类型参数（Pair[K,V]）无法判断该字段是 K 还是 V ⇒ 不猜（保持原样，与 reflect 同口径）。
+//   `Array[T]` / `Dict[K,T]` 的声明类型树里同样是 TYPE_GENERIC_PARAM 叶子 ⇒ 一并解析。
+static int generic_arg_kind(ObjStruct* s, ObjStructDef* def, TypeKind* out_kind,
+                            const char** out_struct) {
+    if (out_kind) *out_kind = TYPE_UNKNOWN;
+    if (out_struct) *out_struct = NULL;
+    if (!s || !def) return 0;
+    if (def->type_param_count != 1 || s->generic_type_arg_count != 1) return 0;
+    const char* nm = (s->generic_type_args && s->generic_type_args[0])
+                         ? s->generic_type_args[0] : NULL;
+    if (!nm) return 0;
+    if (strcmp(nm, "int") == 0) { if (out_kind) *out_kind = TYPE_INT; return 1; }
+    if (strcmp(nm, "float") == 0) { if (out_kind) *out_kind = TYPE_FLOAT; return 1; }
+    if (strcmp(nm, "bool") == 0) { if (out_kind) *out_kind = TYPE_BOOL; return 1; }
+    if (strcmp(nm, "string") == 0) { if (out_kind) *out_kind = TYPE_STRING; return 1; }
+    if (strcmp(nm, "bigint") == 0) { if (out_kind) *out_kind = TYPE_BIGINT; return 1; }
+    if (strncmp(nm, "struct ", 7) == 0) nm += 7;
+    // 容器实参（`Array[...]` / `Dict[...]`）与裸名字区分：后者当 struct 名
+    if (strchr(nm, '[') || strchr(nm, ']')) return 0;
+    if (out_kind) *out_kind = TYPE_STRUCT;
+    if (out_struct) *out_struct = nm;
+    return 1;
+}
+
 // ★ 2026-11-15：按字段的**完整声明类型树**递归转换（容器套容器）。
 //   规则与下面的单层版本完全同口径（能转就转、转不了 ⇒ null；键转不了 ⇒ 丢掉该项；
 //   `Array[any]` / `Dict[K,any]` 原样），只是逐层往下走：
@@ -812,7 +841,8 @@ static Value json_coerce_dict_value(Value raw, TypeKind vtype, const char* vstru
 //   · `Array[Dict[K, V]]`      ⇒ 元素字典的键/值也转（V 是 struct 时自动 `new` 并递归填）
 //   · `Dict[K, Dict[K2, V2]]`  ⇒ 内层字典的键/值也转
 //   不需要换对象时**返回原对象**（保持身份语义，与单层实现一致）。
-static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
+static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m,
+                                 ObjStruct* gen_s, ObjStructDef* gen_def) {
     if (!m || val_is_null(raw)) return raw;
 
     switch (m->type) {
@@ -822,7 +852,7 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
             ObjArray* src = (ObjArray*)val_as_obj(raw);
             int need = 0;
             for (int i = 0; i < src->count; i++) {
-                Value c = json_coerce_by_meta(src->elements[i], m->element);
+                Value c = json_coerce_by_meta(src->elements[i], m->element, gen_s, gen_def);
                 if (c != src->elements[i]) { need = 1; break; }
             }
             if (!need) return raw;      // 类型本来就对 ⇒ 不换对象
@@ -832,7 +862,7 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
             gc_push_root(&ov);
             int n = 0;
             for (int i = 0; i < src->count; i++) {
-                Value c = json_coerce_by_meta(src->elements[i], m->element);
+                Value c = json_coerce_by_meta(src->elements[i], m->element, gen_s, gen_def);
                 gc_push_root(&c);
                 while (n >= out->capacity) {
                     if (!arr_grow(out)) break;
@@ -853,9 +883,9 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
             for (int i = 0; i < src->order_count && !need; i++) {
                 Value k = src->order[i];
                 if (val_is_null(k)) continue;
-                if (key_scalar && json_coerce_by_meta(k, m->key) != k) { need = 1; break; }
+                if (key_scalar && json_coerce_by_meta(k, m->key, gen_s, gen_def) != k) { need = 1; break; }
                 Value v = dict_get(src, k);
-                if (json_coerce_by_meta(v, m->value) != v) need = 1;
+                if (json_coerce_by_meta(v, m->value, gen_s, gen_def) != v) need = 1;
             }
             if (!need) return raw;
             ObjDict* out = dict_new(src->order_count > 0 ? src->order_count : 1);
@@ -865,10 +895,10 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
             for (int i = 0; i < src->order_count; i++) {
                 Value k = src->order[i];
                 if (val_is_null(k)) continue;
-                Value ck = key_scalar ? json_coerce_by_meta(k, m->key) : k;
+                Value ck = key_scalar ? json_coerce_by_meta(k, m->key, gen_s, gen_def) : k;
                 if (key_scalar && val_is_null(ck)) continue;   // 键转不了 ⇒ 丢掉该项
                 Value v = dict_get(src, k);
-                Value c = json_coerce_by_meta(v, m->value);
+                Value c = json_coerce_by_meta(v, m->value, gen_s, gen_def);
                 gc_push_root(&ck);
                 gc_push_root(&c);
                 dict_set(out, ck, c);
@@ -891,6 +921,23 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
             gc_pop_root();
             return nv;
         }
+        case TYPE_GENERIC_PARAM: {
+            TypeKind gk = TYPE_UNKNOWN;
+            const char* gs = NULL;
+            if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) return raw;  // 多类型参数 ⇒ 不猜
+            if (gk == TYPE_STRUCT) {
+                if (!gs) return raw;
+                if (!val_is_obj(raw) || val_as_obj(raw)->type != OBJ_DICT) return raw;
+                ObjStruct* nested = native_struct_new(gs);
+                if (!nested) return val_null();
+                Value nv = val_obj((Object*)nested);
+                gc_push_root(&nv);
+                json_fill_struct(nested, (ObjDict*)val_as_obj(raw));
+                gc_pop_root();
+                return nv;
+            }
+            return json_coerce_to_elem(raw, gk);   // int/float/bool/string/bigint
+        }
         case TYPE_UNKNOWN:
         case TYPE_INFER:
         case TYPE_ANY:
@@ -905,13 +952,26 @@ static Value json_coerce_by_meta(Value raw, const ContainerTypeMeta* m) {
 
 // 按字段**声明类型**把 JSON 值转成该字段可接受的值。
 //   转不了 ⇒ val_null()（调用方保留字段默认值，而不是塞个错类型进去）。
-static Value json_coerce_to_field(Value raw, StructFieldInfo* f) {
+static Value json_coerce_to_field(Value raw, StructFieldInfo* f,
+                                 ObjStruct* gen_s, ObjStructDef* gen_def) {
     if (val_is_null(raw) || !f) return val_null();
 
     // ★ 2026-11-15：ARRAY / DICT 字段带了**完整声明类型树** ⇒ 递归转换（容器套容器）。
     //   没有树时（未记录）继续走下面的单层分支。
     if (f->container && (f->type == TYPE_ARRAY || f->type == TYPE_DICT)) {
-        return json_coerce_by_meta(raw, f->container);
+        return json_coerce_by_meta(raw, f->container, gen_s, gen_def);
+    }
+
+    // ★ 2026-12-04（压测）：泛型标量字段（`T v`）按实例的类型实参转换
+    if (f->type == TYPE_GENERIC_PARAM) {
+        TypeKind gk = TYPE_UNKNOWN;
+        const char* gs = NULL;
+        if (!generic_arg_kind(gen_s, gen_def, &gk, &gs)) return raw;   // 多类型参数 ⇒ 不猜
+        if (gk == TYPE_STRUCT) {
+            if (!gs) return raw;
+            return json_coerce_dict_value(raw, TYPE_STRUCT, gs);
+        }
+        return json_coerce_to_elem(raw, gk);
     }
 
     switch (f->type) {
@@ -1189,7 +1249,8 @@ static int json_fill_enum_payload(ObjStruct* target, ObjDict* src) {
                     ObjString* iks = (ObjString*)val_as_obj(ik);
                     if ((int)iks->len != nlen || memcmp(iks->chars, q, (size_t)nlen) != 0) continue;
                     Value conv = json_coerce_to_field(dict_get(inner, ik),
-                                                      &def->fields[1 + base + k]);
+                                                      &def->fields[1 + base + k],
+                                                      target, def);
                     if (!val_is_null(conv)) struct_set_field(target, 1 + base + k, conv);
                     break;
                 }
@@ -1232,7 +1293,7 @@ static void json_fill_struct(ObjStruct* target, ObjDict* src) {
         }
         if (fi < 0) continue;                    // 未知字段：忽略（向前兼容）
 
-        Value conv = json_coerce_to_field(dict_get(src, k), &def->fields[fi]);
+        Value conv = json_coerce_to_field(dict_get(src, k), &def->fields[fi], target, def);
         if (val_is_null(conv)) continue;         // 转不了：保留字段默认值
         struct_set_field(target, fi, conv);      // 带 GC 写屏障
     }

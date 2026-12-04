@@ -175,10 +175,15 @@ main() {
     jsons.fill(df2, "{\"m\":5}")
     assert_eq(_str(df2.m), "{keep: [9]}", "⑪类型对不上 ⇒ 保留默认")
 
-    // ⑫ 泛型 struct 的 `Array[T]`：运行时没有具体 T ⇒ 原样（已知限制，钉住不静默退化）
+    // ⑫ 泛型 struct 的 `Array[T]`：**按实例的类型实参转换**（2026-12-04 压测修复）
+    //   运行期字段表只记 TYPE_GENERIC_PARAM，但实例上有 generic_type_args
+    //   （单类型参数必然对得上）⇒ fill 现在按 `Gen[int]` 的 int 逐元素转换。
+    //   修前这里被当"运行时没有具体 T ⇒ 原样"，`["1", 2]` 会在静态声明为 Array[int]
+    //   的字段里留下 string（静默错值）。
     var g = new Gen[int]()
     jsons.fill(g, "{\"items\":[\"1\",2]}")
-    assert_eq(type(g.items[0]), "string", "⑫泛型字段原样（运行时无具体 T）")
+    assert_eq(type(g.items[0]), "int", "⑫泛型字段按实参 int 转换")
+    assert_eq(g.items[0], 1, "⑫字符串数字转 int")
     assert_eq(g.items[1], 2, "⑫原本是 int 的不动")
 
     print("test_jsons_fill_nested passed")
