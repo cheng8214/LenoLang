@@ -747,6 +747,27 @@
                                         ft_buf, dt_buf);
                                 }
                             }
+                            // ★ 2026-12-04（压测）：泛型字段的**具体**默认值无法保证对任意类型实参成立。
+                            //   `struct Box[T] { T v = 0 }` 的上面那条兼容检查走 type_is_compatible(T, int)，
+                            //   TYPE_GENERIC_PARAM 对任何类型都放行 ⇒ 零诊断；但 `new Box[string]()` 的字段
+                            //   里会装 int 0，`string s = b.v` 仍按 string 静态通过（实测打出 "0" ✗）。
+                            //   口径：声明类型含类型参数时，默认值只能取 null / 空容器（`[]` / `{}`）——
+                            //   这两类对任意 T 都不会装出"静态类型说谎"的值；其它具体值一律编译期拒绝。
+                            if (dt && type_utils_mentions_generic_param(ft) &&
+                                !type_utils_is_generic_default_safe(dt)) {
+                                char gft_buf[128], gdt_buf[128];
+                                snprintf(gft_buf, sizeof(gft_buf), "%s", type_to_string(ft));
+                                snprintf(gdt_buf, sizeof(gdt_buf), "%s", type_to_string(dt));
+                                error_add_at_fmt(ERR_TYPE_MISMATCH,
+                                    ast->u.struct_def.field_defaults[i]->line,
+                                    ast->u.struct_def.field_defaults[i]->column,
+                                    "泛型 struct '%s' 的字段 '%s' 类型是 '%s'（含类型参数），"
+                                    "默认值却是具体类型 '%s' —— 这个默认值只对部分类型实参成立，"
+                                    "实例化成别的类型时字段里会静默装着不匹配的值；"
+                                    "请去掉默认值、在 new 时按字段赋值，或改用 null / 空容器（[] / {}）",
+                                    ast->u.struct_def.name, ast->u.struct_def.field_names[i],
+                                    gft_buf, gdt_buf);
+                            }
                             if (dt) type_free(dt);
                         }
                     }

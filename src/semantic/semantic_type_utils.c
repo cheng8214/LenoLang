@@ -3884,3 +3884,43 @@ void semantic_register_struct_impl_args(Semantic* s, Ast* sd) {
         free(cps);
     }
 }
+
+// ★ 2026-12-04（压测）：泛型字段默认值的两条判据（见 semantic_internal.h 的说明）。
+//   为什么需要：`struct Box[T] { T v = 0 }` 的默认值检查走的是 type_is_compatible(T, int)，
+//   而 TYPE_GENERIC_PARAM 对任何类型都兼容 ⇒ 零诊断；实例化成 `Box[string]` 后字段里
+//   装着 int 0，`string s = b.v` 却按 string 静态通过（实测打出 "0" ✗ 静默错值）。
+int type_utils_mentions_generic_param(const TypeInfo* t) {
+    if (!t) return 0;
+    if (t->kind == TYPE_GENERIC_PARAM) return 1;
+    if (type_utils_mentions_generic_param(t->element_type)) return 1;
+    if (type_utils_mentions_generic_param(t->key_type)) return 1;
+    if (type_utils_mentions_generic_param(t->value_type)) return 1;
+    if (type_utils_mentions_generic_param(t->return_type)) return 1;
+    for (int i = 0; i < t->param_count; i++) {
+        if (type_utils_mentions_generic_param(t->param_types[i])) return 1;
+    }
+    for (int i = 0; i < t->generic_count; i++) {
+        if (type_utils_mentions_generic_param(t->generic_args[i])) return 1;
+    }
+    return 0;
+}
+
+int type_utils_is_generic_default_safe(const TypeInfo* t) {
+    if (!t) return 1;                       // 推不出类型 ⇒ 宁漏不误报
+    switch (t->kind) {
+        case TYPE_ANY:
+        case TYPE_NULL:
+        case TYPE_UNKNOWN:
+        case TYPE_GENERIC_PARAM:
+            return 1;
+        case TYPE_ARRAY:                    // `[]` ⇒ Array[any] ✓；`[1,2]` ⇒ Array[int] ✗
+            return type_utils_is_generic_default_safe(t->element_type);
+        case TYPE_DICT:                     // `{}` ✓
+            return type_utils_is_generic_default_safe(t->key_type) &&
+                   type_utils_is_generic_default_safe(t->value_type);
+        case TYPE_PTR_GENERIC:
+            return type_utils_is_generic_default_safe(t->element_type);
+        default:
+            return 0;                       // 具体标量 / struct / 函数 … ⇒ 某个 T 下必错
+    }
+}

@@ -1457,5 +1457,25 @@ main() {
     ce.expect_error(m15gfRet, "face 返回 Array[T] 而 impl 返回 Array[string] 要报错",
         "返回类型与 face 'Conv' 不匹配", 2)
 
-    print("test_diag_error_batteries passed（158 例）")
+    // ---- 泛型字段的具体默认值：只能 null / 空容器（2026-12-04 压测）----
+    //   `struct Box[T] { T v = 0 }`：定义处的兼容检查走 type_is_compatible(T, int)，
+    //   TYPE_GENERIC_PARAM 什么都收 ⇒ 零诊断；`new Box[string]()` 后字段里装 int 0，
+    //   `string s = b.v` 静态通过（实测打出 "0" ✗ 静默错值）。
+    var m15gdf = dirs.join(m15dir, "m15_gdefault.leno")
+    files.write(m15gdf,
+        "struct Box[T] {\n    T v = 0\n}\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdf, "泛型字段 T 带具体默认值要报错（实例化成别的类型会静默错值）",
+        "默认值却是具体类型 'int'", 2)
+    var m15gdfArr = dirs.join(m15dir, "m15_gdefault_arr.leno")
+    files.write(m15gdfArr,
+        "struct Bag[T] {\n    Array[T] items = [1, 2]\n}\nmain() { print(\"x\") }\n")
+    ce.expect_error(m15gdfArr, "泛型字段 Array[T] 带具体元素默认值要报错",
+        "默认值却是具体类型 'Array[int]'", 2)
+    var m15gdfOk = dirs.join(m15dir, "m15_gdefault_ok.leno")
+    files.write(m15gdfOk,
+        "struct Box[T] {\n    T v = null\n    Array[T] items = []\n}\n"
+        + "main() { Box[int] b = new Box[int](v = 3); print(_str(b.v) + \":\" + _str(b.items.len())) }\n")
+    ce.expect_ok(m15gdfOk, "泛型字段的 null / 空容器默认值属合法写法，不得误报", "3:0")
+
+    print("test_diag_error_batteries passed（160 例）")
 }

@@ -425,6 +425,15 @@ void semantic_record_pending_generic_call(Semantic* s, const char* callee_name, 
 void semantic_flush_pending_req_checks(Semantic* s);
 void semantic_free_generic_requirements(Semantic* s);
 
+// ★ 2026-12-04（压测）：类型树里是否出现泛型形参（`T v` / `Array[T]` …）。
+//   用于「泛型字段的默认值」那条诊断 —— 声明类型里带 T 时，具体默认值的类型检查会
+//   被 TYPE_GENERIC_PARAM 的"什么都收"放行 ⇒ 实例化成别的类型就静默装错值。
+int type_utils_mentions_generic_param(const TypeInfo* t);
+// ★ 2026-12-04：默认值类型是否"对任意类型实参都安全"。
+//   安全 = null / any / 泛型形参本身 / 只由这些组成的容器（`[]` / `{}` / `Array[any]`）；
+//   一旦出现具体标量（int/string/struct…）⇒ 某个实例化下必然错，返回 0。
+int type_utils_is_generic_default_safe(const TypeInfo* t);
+
 int type_utils_is_array_element_mutator(const char* method_name);
 int type_utils_get_array_element_param_index(const char* method_name, int is_module_call);
 int type_utils_try_update_array_element_type(Symbol* arr_sym, TypeInfo* elem_type);
