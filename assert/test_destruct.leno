@@ -155,4 +155,29 @@ var d7 = {"a": 100, "b": 200, "c": 300}
 var{"b": int}(pd) = d7
 assert_eq(pd, 200)
 
+// ============================================================================
+// 7. 多返回值：单槽 / 取少于返回数 / 取多于返回数（2026-12-04 压测）
+//    - 单槽 `var[](x) = f()` 曾运行期报「下标访问: 对象不支持索引」：
+//      codegen 只在 `n > 1` 时走多返回值路径，单槽落到"数组解构"对首值做 OP_INDEX ✗
+//    - 取多于返回数 => 多余槽位补 null
+// ============================================================================
+func multi2(): [int, string] { return 7, "b" }
+func multi3(): [int, string, float] { return 1, "a", 1.5 }
+
+var[](one) = multi2()
+assert_eq(one, 7)
+
+var[](ta, tb) = multi2()
+assert_eq(ta, 7)
+assert_eq(tb, "b")
+
+var[](t3a, t3b) = multi3()          // 3 个返回取 2 个
+assert_eq(t3a, 1)
+assert_eq(t3b, "a")
+
+var[](ov_a, ov_b, ov_c) = multi2()  // 2 个返回取 3 个 => 补 null
+assert_eq(ov_a, 7)
+assert_eq(ov_b, "b")
+assert_eq(ov_c, null)
+
 print("test_destruct passed")

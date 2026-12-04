@@ -3322,7 +3322,7 @@ static void gen_destruct_decl(CodeGen* gen, Ast* ast) {
     //   花括号里的键名只是"带键名的多返回值类型"标注，并不是字典解构。
     //   所以这里不看 is_dict，只看 init 是不是一次调用。
     //   跨模块的 `mod.f()` 是 AST_MODULE_CALL，同样要按"结果区连续"处理。
-    if (init->kind == AST_MODULE_CALL && n > 1 && init_is_multi) {
+    if (init->kind == AST_MODULE_CALL && n > 0 && init_is_multi) {   // ★ n>=1：单槽也走多返回值路径
         // 与普通跨模块调用**共用**同一套准备（模块对象解析 / callee / 实参 / 默认参数）。
         // ⚠ 此前这里自带一份简化实现：模块对象只认 lib_ref 与 root_scope 兜底，
         //   于是"模块 A 的方法里调用模块 B 的多返回值函数"解析不到模块对象 ⇒ 发 nil
@@ -3337,7 +3337,8 @@ static void gen_destruct_decl(CodeGen* gen, Ast* ast) {
         return;
     }
 
-    if (init->kind == AST_CALL && n > 1 && init_is_multi) {
+    if (init->kind == AST_CALL && n > 0 && init_is_multi) {   // ★ n>=1：单槽也走多返回值路径
+
         // 走公共的多返回值调用生成：方法调用（GET_METHOD）、默认参数补齐都一致
         int base = gen_call_multi(gen, init, n, line);
         for (int i = 0; i < n; i++) {
