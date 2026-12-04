@@ -31,6 +31,10 @@ static int is_string_value(Value value) {
     return val_is_obj(value) && val_as_obj(value)->type == OBJ_STRING;
 }
 
+// 前向声明：abspath 的 POSIX 回退分支要复用它（定义在 relpath 那一节下方）
+//   把路径规范化成**绝对 + 无 `.`/`..`** 形式（分隔符统一 '/'，无重复/尾随分隔符）
+static int dirs_norm_abs(const char* in, char* out, size_t outsz, char* root, size_t rootsz);
+
 #ifdef _WIN32
 // UTF-16 宽字符转换为 UTF-8 字符串
 // 返回动态分配的内存，调用者需要释放
@@ -175,7 +179,25 @@ static Value native_dirs_abspath(int argCount, Value* args) {
 #else
     char buffer[4096];
     if (realpath(path, buffer) == NULL) {
-        // 如果 realpath 失败，尝试简单拼接
+        // ★ 2026-12-05（压测）：路径**还不存在**时 realpath 必然失败（"先 abspath 拼输出路径再创建"
+        //   是最常见的用法）。旧回退是直接 `cwd + "/" + path` ⇒ **不做词法规范化**：
+        //     abspath("./x")   ⇒ "/cwd/./x"
+        //     abspath("a/../x")⇒ "/cwd/a/../x"
+        //     abspath("")      ⇒ "/cwd/"（多一个尾随分隔符）
+        //   而 Windows 的 `_wfullpath` **不要求存在**且会规范化 ⇒ 同一段代码两平台给出不同字符串 ✗
+        //   （文档示例 `abspath("./test.txt")` 也写着会消掉 "./"）。
+        //   这里改用与 relpath 同一份**纯词法**规范化（dirs_norm_abs）：不查盘、消 `.`/`..`、
+        //   收拢重复分隔符，与 `os.path.abspath` 同口径 ✓
+        char norm[4096];
+        char nroot[8];
+        if (dirs_norm_abs(path, norm, sizeof(norm), nroot, sizeof(nroot))) {
+            char out[4096];
+            int n = snprintf(out, sizeof(out), "%s%s", nroot, norm);
+            if (n > 0 && n < (int)sizeof(out)) {
+                return val_obj((Object*)str_copy(out, n));
+            }
+        }
+        // 规范化不了（UNC / 段数超限）⇒ 退回旧的"简单拼接"口径（宁可没变，不给错答案）
         char cwd[4096];
         if (getcwd(cwd, sizeof(cwd)) == NULL) {
             return val_null();

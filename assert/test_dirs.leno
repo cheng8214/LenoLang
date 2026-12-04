@@ -2,6 +2,7 @@
 
 import dirs
 import files
+import strings
 use dirs.DirEntry      // native 类型可显式 use（v3.2.6）；不写也能用（裸名兜底，v3.2.5）
 use dirs.DirInfo
 
@@ -428,6 +429,23 @@ main()
         assert_eq(files.read(rb), "A")
     }
     dirs.delete(w2)
+
+    // ---- abspath 对**尚不存在**的路径也要规范化（2026-12-05 压测）----
+    //   旧 POSIX 回退是 `cwd + "/" + path`（realpath 要求路径存在）：`./x` 保留 `/./`、
+    //   `a/../x` 不消解、空串多一个尾随分隔符；而 Windows 的 `_wfullpath` 会规范化
+    //   ⇒ 同一段代码两平台给出不同字符串，文档示例（`abspath("./test.txt")`）也对不上。
+    var miss = "leno_abspath_missing_x"
+    assert_eq(dirs.abspath("." + rsep + miss), dirs.abspath(miss), "abspath 要消掉 './'")
+    assert_eq(dirs.abspath("a" + rsep + ".." + rsep + miss), dirs.abspath(miss), "abspath 要消掉 'a/../'")
+    assert_eq(dirs.abspath("x" + rsep + "y" + rsep + ".." + rsep + miss), dirs.abspath("x" + rsep + miss),
+              "abspath 词法消解 '..'")
+    if _os() != "windows" {
+        // POSIX 额外钉：结果里不能残留 `/./` / `/../` / 重复分隔符，空串就是 cwd
+        assert_eq(strings.has(dirs.abspath("." + rsep + miss), "/./"), false, "不能残留 '/./'")
+        assert_eq(strings.has(dirs.abspath("a" + rsep + ".." + rsep + miss), "/../"), false, "不能残留 '/../'")
+        assert_eq(dirs.abspath(""), dirs.cwd(), "空路径绝对化 = cwd（无多余尾随分隔符）")
+    }
+    assert_eq(dirs.exists(dirs.abspath(miss)), false, "不存在的路径仍是 false（规范化不改变存在性）")
 
     print("test_dirs passed")
 }
