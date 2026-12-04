@@ -425,6 +425,12 @@ void semantic_record_pending_generic_call(Semantic* s, const char* callee_name, 
 void semantic_flush_pending_req_checks(Semantic* s);
 void semantic_free_generic_requirements(Semantic* s);
 
+// ★ 2026-12-04（压测）：从**实参**推断跨模块泛型函数的类型实参（不写回 AST；
+//   供"返回类型代入"用 —— 未写 `[T]` 时也使 `m.wrap(1)` 的静态类型成为 `Wrap[int]`）。
+//   返回 malloc 数组（长度 = func_sym->type_param_count；调用方逐个 type_free 后 free）；
+//   推断不出的槽位用**同名泛型形参**占位（代入是恒等变换 ⇒ 保持原有宽松行为）。
+TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* func_sym, AstList* args);
+
 // ★ 2026-12-04（压测）：类型树里是否出现泛型形参（`T v` / `Array[T]` …）。
 //   用于「泛型字段的默认值」那条诊断 —— 声明类型里带 T 时，具体默认值的类型检查会
 //   被 TYPE_GENERIC_PARAM 的"什么都收"放行 ⇒ 实例化成别的类型就静默装错值。

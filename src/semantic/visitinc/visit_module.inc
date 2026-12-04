@@ -934,19 +934,42 @@
                                     //   它现为 `type_substitute` 的转发，唯一实现 ✓；两者都认 TYPE_GENERIC_PARAM
                                     //   与历史遗留的 "TYPE_STRUCT 占位形参" ✓ 而 AST 路径自 2026-10-03 起只产生前者 ✓）。
                                     //   形参名 ↔ 调用实参**按位置**对应（声明 `f[K, V]` 的顺序 = 实参顺序）。
-                                    if (func_sym->type_param_count > 0 && func_sym->type_param_names &&
-                                        ast->u.module_call.generic_type_args) {
-                                        int gp_n = func_sym->type_param_count < ast->u.module_call.generic_type_count
-                                                   ? func_sym->type_param_count
-                                                   : ast->u.module_call.generic_type_count;
-                                        for (int gi = 0; gi < gp_n; gi++) {
-                                            if (!func_sym->type_param_names[gi] ||
-                                                !ast->u.module_call.generic_type_args[gi]) continue;
-                                            TypeInfo* sub = semantic_substitute_generic_param(
-                                                ast->cached_type, func_sym->type_param_names[gi],
-                                                ast->u.module_call.generic_type_args[gi]);
-                                            type_free(ast->cached_type);
-                                            ast->cached_type = sub;
+                                    if (func_sym->type_param_count > 0 && func_sym->type_param_names) {
+                                        // ★ 2026-12-04（压测）：**没写显式实参**时也从实参推断
+                                        //   （局部数组，不写回 AST）—— 否则返回类型停在 `Wrap[T]`，
+                                        //   T 什么都收 ⇒ `Wrap[string] w = m.wrap(1)` 编译全绿、
+                                        //   运行期字段里装 int（静默错值）。
+                                        //   只用于"返回类型代入"：**参数类型检查仍只认显式实参**
+                                        //   （先收紧会误伤依赖"泛型未定 ⇒ 宽松"的既有代码）。
+                                        TypeInfo** eff_args = ast->u.module_call.generic_type_args;
+                                        int eff_n = ast->u.module_call.generic_type_count;
+                                        TypeInfo** inferred = NULL;
+                                        if (!eff_args || eff_n <= 0) {
+                                            inferred = semantic_infer_module_call_type_args(
+                                                s, func_sym, &ast->u.module_call.args);
+                                            if (inferred) {
+                                                eff_args = inferred;
+                                                eff_n = func_sym->type_param_count;
+                                            }
+                                        }
+                                        if (eff_args) {
+                                            int gp_n = func_sym->type_param_count < eff_n
+                                                       ? func_sym->type_param_count : eff_n;
+                                            for (int gi = 0; gi < gp_n; gi++) {
+                                                if (!func_sym->type_param_names[gi] ||
+                                                    !eff_args[gi]) continue;
+                                                TypeInfo* sub = semantic_substitute_generic_param(
+                                                    ast->cached_type, func_sym->type_param_names[gi],
+                                                    eff_args[gi]);
+                                                type_free(ast->cached_type);
+                                                ast->cached_type = sub;
+                                            }
+                                        }
+                                        if (inferred) {
+                                            for (int gi = 0; gi < func_sym->type_param_count; gi++) {
+                                                if (inferred[gi]) type_free(inferred[gi]);
+                                            }
+                                            free(inferred);
                                         }
                                     }
                                 } else {

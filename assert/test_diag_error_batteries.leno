@@ -1477,5 +1477,31 @@ main() {
         + "main() { Box[int] b = new Box[int](v = 3); print(_str(b.v) + \":\" + _str(b.items.len())) }\n")
     ce.expect_ok(m15gdfOk, "泛型字段的 null / 空容器默认值属合法写法，不得误报", "3:0")
 
-    print("test_diag_error_batteries passed（160 例）")
+    // ---- 跨模块泛型函数：**未写**显式类型实参时也要推断并代入返回类型（2026-12-04 压测）----
+    //   此前推断结果只用于约束校验、随后释放 ⇒ 返回类型停在 `Wrap[T]`（泛型形参什么都收）⇒
+    //   `Wrap[string] w = m.wrap(1)` 编译全绿、运行期字段里装 int（静默错值）。
+    //   同文件调用一直有这段推断（visit_expr.inc），跨模块这条补齐。
+    files.write(dirs.join(m15dir, "m15_gwrap_mod.leno"),
+        "export struct Wrap[T] { T v }\n"
+        + "export func wrap[T](T v): Wrap[T] { return new Wrap[T](v = v) }\n")
+    var m15gwrapBad = dirs.join(m15dir, "m15_gwrap_bad.leno")
+    files.write(m15gwrapBad,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "use m.Wrap\n"
+        + "main() {\n    Wrap[string] w = m.wrap(1)\n    print(_str(w.v))\n}\n")
+    ce.expect_error(m15gwrapBad, "跨模块泛型函数推断出的返回类型要参与赋值检查（Wrap[string] = wrap(1)）",
+        "变量 'w' 声明类型与初始化值类型不匹配", 4)
+    var m15gwrapOk = dirs.join(m15dir, "m15_gwrap_ok.leno")
+    files.write(m15gwrapOk,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "main() {\n    var w = m.wrap(1)\n    int n = w.v\n    print(_str(n))\n}\n")
+    ce.expect_ok(m15gwrapOk, "跨模块泛型函数按实参推断后，字段按 int 用不得误报", "1")
+    var m15gwrapEx = dirs.join(m15dir, "m15_gwrap_ex.leno")
+    files.write(m15gwrapEx,
+        "import \"m15_gwrap_mod.leno\" as m\n"
+        + "use m.Wrap\n"
+        + "main() {\n    Wrap[int] w = m.wrap[int](1)\n    print(_str(w.v))\n}\n")
+    ce.expect_ok(m15gwrapEx, "显式写 [int] 的跨模块泛型调用保持正常", "1")
+
+    print("test_diag_error_batteries passed（163 例）")
 }

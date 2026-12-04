@@ -3924,3 +3924,80 @@ int type_utils_is_generic_default_safe(const TypeInfo* t) {
             return 0;                       // 具体标量 / struct / 函数 … ⇒ 某个 T 下必错
     }
 }
+
+// ★ 2026-12-04（压测）：跨模块泛型函数**未写显式类型实参**时的"返回类型推断"。
+//   为什么需要：返回类型代入（visit_module.inc）原先只认 `generic_type_args` ⇒
+//   `Wrap[string] w = m.wrap(1)` 的静态类型停在 `Wrap[T]`，而 T 是"什么都收"的泛型形参
+//   ⇒ 编译全绿、运行期字段里装 int（静默错值）。同文件调用一直有这条推断。
+//
+//   口径刻意**窄**（宁漏不误报）：
+//     · 裸泛型形参槽位：仅**单类型参数**时按实参兜底（符号表没有逐参的泛型名映射，
+//       多类型参数猜不准）；结构化形参走下面的 walk；
+//     · `Array[T]` / `Dict[K,V]` / `Ptr[T]` / 同形 struct 的 generic_args 逐层绑定；
+//     · **不下钻函数类型**：`flatMap(b, func(int v){ … return res.ok[int](v) })` 这类回调
+//       会把 U 推成 int，从而把 `Result[U]` 收成 `Result[int]` —— 实测会误伤依赖
+//       "泛型未定 ⇒ 宽松"的既有代码（LenoSys.orDefault 的错配默认值用例）。
+//     · 推断不出的槽位用**同名泛型形参**占位（代入是恒等变换，保持原有的宽松行为）。
+static void mod_infer_walk(TypeInfo* pt, TypeInfo* at, char** names, TypeInfo** out, int n) {
+    if (!pt || !at || !names || !out) return;
+    if (pt->kind == TYPE_GENERIC_PARAM && pt->type_param_name) {
+        for (int i = 0; i < n; i++) {
+            if (names[i] && strcmp(names[i], pt->type_param_name) == 0) {
+                if (!out[i]) out[i] = type_copy(at);
+                return;
+            }
+        }
+        return;
+    }
+    if (pt->kind != at->kind) return;
+    switch (pt->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+            mod_infer_walk(pt->element_type, at->element_type, names, out, n);
+            break;
+        case TYPE_DICT:
+            mod_infer_walk(pt->key_type, at->key_type, names, out, n);
+            mod_infer_walk(pt->value_type, at->value_type, names, out, n);
+            break;
+        case TYPE_STRUCT:
+            if (pt->struct_name && at->struct_name &&
+                strcmp(pt->struct_name, at->struct_name) == 0 &&
+                pt->generic_count == at->generic_count) {
+                for (int i = 0; i < pt->generic_count; i++) {
+                    mod_infer_walk(pt->generic_args[i], at->generic_args[i], names, out, n);
+                }
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* func_sym, AstList* args) {
+    if (!s || !func_sym || func_sym->type_param_count <= 0) return NULL;
+    int tpc = func_sym->type_param_count;
+    TypeInfo** out = (TypeInfo**)calloc((size_t)tpc, sizeof(TypeInfo*));
+    if (!out) return NULL;
+    int argn = args ? (int)args->count : 0;
+    if (argn > func_sym->param_count) argn = func_sym->param_count;
+    for (int pi = 0; pi < argn; pi++) {
+        TypeInfo* pt = (func_sym->param_type_infos && pi < func_sym->param_count)
+                           ? func_sym->param_type_infos[pi] : NULL;
+        TypeInfo* at = infer_expr_type(s, args->items[pi]);
+        if (!at) continue;
+        if (pt) {
+            mod_infer_walk(pt, at, func_sym->type_param_names, out, tpc);
+        } else if (tpc == 1 && func_sym->param_types && pi < func_sym->param_count &&
+                   func_sym->param_types[pi] == TYPE_GENERIC_PARAM) {
+            if (!out[0]) out[0] = type_copy(at);
+        }
+        type_free(at);
+    }
+    for (int gi = 0; gi < tpc; gi++) {
+        if (!out[gi]) {
+            const char* nm = func_sym->type_param_names ? func_sym->type_param_names[gi] : NULL;
+            out[gi] = nm ? type_generic_param(nm) : type_new(TYPE_ANY);
+        }
+    }
+    return out;
+}
