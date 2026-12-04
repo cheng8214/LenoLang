@@ -753,8 +753,8 @@
                     }
                 }
             }
-            // 检查数组索引赋值的元素类型
-            else if (obj_type && obj_type->kind == TYPE_ARRAY) {
+            // 检查数组 / Typed Ptr 索引赋值的元素类型
+            else if (obj_type && (obj_type->kind == TYPE_ARRAY || obj_type->kind == TYPE_PTR_GENERIC)) {
                 TypeInfo* value_type = infer_expr_type(s, ast->u.index_assign.value);
                 type_utils_check_array_index_assignment(obj_type, value_type, ast->line, ast->column);
                 if (value_type) type_free(value_type);

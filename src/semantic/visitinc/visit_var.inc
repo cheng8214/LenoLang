@@ -1075,7 +1075,9 @@
                 } else if (target->kind == AST_INDEX) {
                     // 数组或字典索引赋值的类型检查
                     TypeInfo* obj_type = infer_expr_type(s, target->u.index.obj);
-                    if (obj_type && obj_type->kind == TYPE_ARRAY) {
+                    if (obj_type && (obj_type->kind == TYPE_ARRAY || obj_type->kind == TYPE_PTR_GENERIC)) {
+                        // ★ 2026-12-04（压测）：Typed Ptr[T] 的下标写也走同一套元素类型检查
+                        //   （修前 `Ptr[int] p; p[0] = "s"` 静默写 0）
                         type_utils_check_array_index_assignment(obj_type, value_type, ast->line, ast->column);
                     } else if (obj_type && obj_type->kind == TYPE_DICT) {
                         // 字典索引赋值

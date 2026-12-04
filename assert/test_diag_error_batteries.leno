@@ -1408,5 +1408,20 @@ main() {
     ce.expect_error(fimplParam, "impl 方法形参要按类型实参替换后与 face 比对（T=int ⇒ 不能写 string）",
         "第 1 个参数类型与 face 'Cmp' 不匹配", 2)
 
-    print("test_diag_error_batteries passed（153 例）")
+    // ---- Typed Ptr[T] 的下标写要校验元素类型（2026-12-04 压测）----
+    //   此前只查 Array / Dict 下标写，`Ptr[int] p; p[0] = "s"`（或 struct）静默写 0、值丢失；
+    //   `Ptr[f32] p; p[0] = "x"` 静默写 0.0。数字之间仍按 C 隐式转换放行（不误报）。
+    var fptrBad = dirs.join(m15dir, "m15_ptr_bad.leno")
+    files.write(fptrBad,
+        "import ffi\n"
+        + "main() { Ptr[int] p = ffi.malloc(16); p[0] = \"s\"; ffi.free(p) }\n")
+    ce.expect_error(fptrBad, "Ptr[int] 元素写字符串要报错（静默写 0）",
+        "Ptr 元素类型不匹配", 2)
+    var fptrOk = dirs.join(m15dir, "m15_ptr_ok.leno")
+    files.write(fptrOk,
+        "import ffi\n"
+        + "main() { Ptr[f32] p = ffi.malloc(16); p[0] = 1; p[1] = 2.5; print(_str(p[0] + p[1])); ffi.free(p) }\n")
+    ce.expect_ok(fptrOk, "Ptr[f32] 写 int/float 属 C 隐式转换，不得误报", "3.5")
+
+    print("test_diag_error_batteries passed（155 例）")
 }

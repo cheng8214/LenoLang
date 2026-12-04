@@ -2830,13 +2830,51 @@ void semantic_check_channel_send_type(Semantic* s, TypeInfo* obj_type, const cha
 // 返回：
 //   1 = 类型兼容，0 = 类型不兼容（已报告错误）
 int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_type, int line, int column) {
-    if (!obj_type || obj_type->kind != TYPE_ARRAY) {
-        return 1;  // 不是数组，不检查
+    // ★ 2026-12-04（压测）：除 Array 外，**Typed Ptr[T]** 的下标写也要校验元素类型。
+    //   此前只判 TYPE_ARRAY ⇒ `Ptr[int] p; p[0] = "s"` / `= new S()` 静默写 0（值丢失），
+    //   `Ptr[f32] p; p[0] = "x"` 静默写 0.0 —— 不报错、读回来就是 0。
+    const char* what = NULL;
+    TypeInfo* elem_type = NULL;
+    if (obj_type && obj_type->kind == TYPE_ARRAY) {
+        what = "数组元素类型不匹配";
+        elem_type = obj_type->element_type;
+    } else if (obj_type && obj_type->kind == TYPE_PTR_GENERIC) {
+        // ★ Ptr[T] 的元素是 **C 类型**（i8..u64 / f32/f64 / c_*）。只拦"明显不是数字"的写入
+        //   （string / struct / 容器 → 数字元素，否则静默写 0）；**数字之间一律放行**
+        //   （C 指针本来就有隐式数值转换，严格比会误报 `Ptr[f32]; p[0] = 1`）。
+        TypeInfo* pe = obj_type->element_type;
+        if (!pe || pe->kind == TYPE_ANY || pe->kind == TYPE_GENERIC_PARAM ||
+            pe->kind == TYPE_INFER || pe->kind == TYPE_UNKNOWN || !value_type) return 1;
+        TypeKind pk = pe->kind;
+        TypeKind vk = value_type->kind;
+        if (vk == TYPE_ANY) return 1;   // 值类型不定 ⇒ 不拦
+        int elem_numeric = (pk == TYPE_INT || pk == TYPE_FLOAT || pk == TYPE_BIGINT ||
+                            pk == TYPE_F32 || pk == TYPE_F64 ||
+                            (pk >= TYPE_I8 && pk <= TYPE_U64) ||
+                            (pk >= TYPE_C_INT && pk <= TYPE_C_SSIZE));
+        int val_numeric = (vk == TYPE_INT || vk == TYPE_FLOAT || vk == TYPE_BIGINT ||
+                           vk == TYPE_BOOL || vk == TYPE_F32 || vk == TYPE_F64);
+        if (elem_numeric) {
+            if (!val_numeric) {
+                error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+                    format_detailed_type_error_text(pe, value_type, "Ptr 元素类型不匹配"));
+                return 0;
+            }
+            return 1;   // 数字 ↔ 数字：C 侧隐式转换，放行
+        }
+        // 非数字元素（指针 / struct / string …）：null 与指针值都合法；同名同 kind 也放行
+        if (vk == TYPE_NULL || vk == TYPE_PTR || vk == TYPE_PTR_GENERIC || vk == pk) return 1;
+        error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
+            format_detailed_type_error_text(pe, value_type, "Ptr 元素类型不匹配"));
+        return 0;
+    } else {
+        return 1;  // 其它类型不在此检查范围
     }
-    
-    TypeInfo* elem_type = obj_type->element_type;
-    if (!elem_type || elem_type->kind == TYPE_ANY) {
-        return 1;  // 数组元素类型未指定或为 any，不检查
+
+    if (!elem_type || elem_type->kind == TYPE_ANY ||
+        elem_type->kind == TYPE_GENERIC_PARAM || elem_type->kind == TYPE_INFER ||
+        elem_type->kind == TYPE_UNKNOWN) {
+        return 1;  // 元素类型未指定 / 泛型形参 / 推断中 ⇒ 判不了，不检查
     }
 
     // ★ 2026-11-03：元素类型是 **null** ⇒ 这个数组是"全 null 字面量"建的
@@ -2854,7 +2892,7 @@ int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_
     // any 不能赋值给具体类型（从不确定到确定需要显式转换）
     if (value_type->kind == TYPE_ANY) {
         error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
-            format_detailed_type_error_text(elem_type, value_type, "数组元素类型不匹配"));
+            format_detailed_type_error_text(elem_type, value_type, what));
         return 0;
     }
     
@@ -2875,7 +2913,7 @@ int type_utils_check_array_index_assignment(TypeInfo* obj_type, TypeInfo* value_
 
     // 类型不兼容，报告错误
     error_add_at_fmt(ERR_SEMANTIC, line, column, "%s",
-        format_detailed_type_error_text(elem_type, value_type, "数组元素类型不匹配"));
+        format_detailed_type_error_text(elem_type, value_type, what));
     
     return 0;
 }
