@@ -340,7 +340,14 @@ static Value threads_start(int argc, Value* args) {
     ObjThread* thread = thread_new_with_args(closure, call_args, call_arg_count);
     if (call_args) free(call_args);
     if (!thread) {
-        native_throw_error("创建线程失败（系统资源或内存不足）");
+        // 参数克隆失败（循环引用 / 不可跨线程类型）时 clone 已登记**具体**异常
+        //   ⇒ 别用"资源不足"把它盖掉（2026-12-05 压测）
+        extern THREAD_LOCAL VM* current_exec_vm;
+        extern VM vm;
+        VM* tvm = current_exec_vm ? current_exec_vm : &vm;
+        if (!tvm->has_exception) {
+            native_throw_error("创建线程失败（系统资源或内存不足）");
+        }
         return val_null();
     }
 

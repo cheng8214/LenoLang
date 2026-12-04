@@ -189,6 +189,16 @@ static THREAD_LOCAL char g_channel_clone_ctx[192] = "";
 //   历史上 dict 的 key 漏克隆、闭包 upvalue 漏克隆都出在这条路上，复制一份就等着漏第二遍。
 static Value channel_clone_value(Value val, int depth, int mode);
 
+// 子值克隆是否失败 —— 用于把"嵌套里出现不可跨线程类型 / 循环超限 / OOM"**向上传导**。
+//   ★ 2026-12-05（压测）：此前只有**顶层**判 `CHANNEL_CLONE_REJECTED(orig, cloned)`，
+//     容器/struct 内部把失败子值当成 null 存下来继续返回一个"成功"的外壳 ⇒
+//     `send([cstruct])` 抛了异常、却仍把 `[null]` 入队（receive 拿到幽灵值、后续消息错位）；
+//     自引用 Array 更是直接无限递归栈溢出（0xC00000FD / SIGSEGV）。
+//     判据：克隆永远不会把非 null 合法地变成 null（唯一来源是拒绝 / OOM）✓
+static bool channel_clone_child_failed(Value orig, Value cloned) {
+    return !val_is_null(orig) && val_is_null(cloned);
+}
+
 static const char* obj_tag_name(int tag);   // 定义在下面（诊断文案用）
 
 // 冻结模式下的拒绝文案（与跨线程那句分开：两种能力支持的类型集合不同）
@@ -349,6 +359,9 @@ static Value channel_clone_struct(ObjStruct* src, int depth, int mode) {
 
         memcpy(g_channel_clone_ctx, saved_ctx, sizeof(g_channel_clone_ctx));
 
+        // 字段克隆失败 ⇒ 整个 struct 克隆失败（否则外层拿到带 null 字段的"成功"副本）
+        if (channel_clone_child_failed(fv, cloned)) return val_null();
+
         if (mode == LENO_CLONE_FREEZE) {
             // 冻结图不可写、不在堆里 ⇒ 不需要边界检查与写屏障，直接填
             copy->field_values[i] = cloned;
@@ -426,6 +439,13 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                     return val_obj((Object*)str_copy(str->chars, str->len));
                 }
                 case OBJ_ARRAY: {
+                    // ★ 2026-12-05（压测）：Array 也要有深度上限 —— 自引用数组（`a.add(a)`）
+                    //   经 send / 线程入口克隆会**无限递归栈溢出**（实测 SIGSEGV）。
+                    //   文件顶上那句"容器同样受这个上限保护"此前只对 struct 生效 ✗
+                    if (depth >= CHANNEL_CLONE_MAX_DEPTH) {
+                        native_throw_error("跨线程传递 Array 失败：嵌套层数超过 64（可能含循环引用）");
+                        return val_null();
+                    }
                     ObjArray* arr = (ObjArray*)obj;
                     ObjArray* copy = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
                     if (!copy) return val_null();
@@ -450,6 +470,7 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                                 need_ctx = (et == OBJ_ARRAY || et == OBJ_DICT ||
                                             et == OBJ_STRUCT || et == OBJ_CLOSURE);
                             }
+                            Value cloned;
                             if (need_ctx) {
                                 char saved_ctx[sizeof(g_channel_clone_ctx)];
                                 memcpy(saved_ctx, g_channel_clone_ctx, sizeof(saved_ctx));
@@ -460,16 +481,27 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                                 snprintf(g_channel_clone_ctx + cl,
                                          sizeof(g_channel_clone_ctx) - cl,
                                          "%s[%d]", cl > 0 ? "" : "数组", i);
-                                copy->elements[i] = channel_clone_value(elem, depth + 1, mode);
+                                cloned = channel_clone_value(elem, depth + 1, mode);
                                 memcpy(g_channel_clone_ctx, saved_ctx, sizeof(g_channel_clone_ctx));
                             } else {
-                                copy->elements[i] = channel_clone_value(elem, depth + 1, mode);
+                                cloned = channel_clone_value(elem, depth + 1, mode);
                             }
+                            // 嵌套失败 ⇒ 整个数组克隆失败（别把半成品交出去）
+                            if (channel_clone_child_failed(elem, cloned)) {
+                                copy->count = i;      // 只标记已填好的前缀，GC 不会扫到未初始化槽
+                                return val_null();
+                            }
+                            copy->elements[i] = cloned;
                         }
                     }
                     return val_obj((Object*)copy);
                 }
                 case OBJ_DICT: {
+                    // ★ 2026-12-05：同 Array —— 自引用字典会无限递归栈溢出
+                    if (depth >= CHANNEL_CLONE_MAX_DEPTH) {
+                        native_throw_error("跨线程传递 Dict 失败：嵌套层数超过 64（可能含循环引用）");
+                        return val_null();
+                    }
                     ObjDict* dict = (ObjDict*)obj;
                     ObjDict* copy = dict_new(dict->capacity > 0 ? dict->capacity : 8);
                     if (!copy) return val_null();
@@ -487,7 +519,9 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                         for (int i = 0; i < dict->asize; i++) {
                             Value elem = dict->array[i];
                             if (val_is_null(elem)) continue;
-                            dict_set(copy, val_int(i), channel_clone_value(elem, depth + 1, mode));
+                            Value cloned = channel_clone_value(elem, depth + 1, mode);
+                            if (channel_clone_child_failed(elem, cloned)) return val_null();
+                            dict_set(copy, val_int(i), cloned);
                         }
                     }
                     // 拷贝哈希表部分
@@ -500,8 +534,15 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                             //   进程收尾时同一块内存被两个堆各释放一次 ⇒ **0xC0000374 堆损坏**。
                             //   实测对照（8 次采样）：跳过接收侧克隆 0/8、保留克隆 6/8；
                             //   消息换成**字符串**（无键）0/8 ⇒ 正是"dict 的键"这一条特有路径。
-                            dict_set(copy, channel_clone_value(entry_key, depth + 1, mode),
-                                    channel_clone_value(dict->entries[i].value, depth + 1, mode));
+                            Value cloned_key = channel_clone_value(entry_key, depth + 1, mode);
+                            Value entry_val = dict->entries[i].value;
+                            Value cloned_val = channel_clone_value(entry_val, depth + 1, mode);
+                            // 键或值任一失败 ⇒ 整个字典克隆失败（别交出带 null 洞的半成品）
+                            if (channel_clone_child_failed(entry_key, cloned_key) ||
+                                channel_clone_child_failed(entry_val, cloned_val)) {
+                                return val_null();
+                            }
+                            dict_set(copy, cloned_key, cloned_val);
                         }
                     }
                     return val_obj((Object*)copy);
@@ -539,6 +580,7 @@ static Value channel_clone_value(Value val, int depth, int mode) {
                         Upvalue* suv = src->upvalues[i];
                         Value captured = suv ? *suv->location : val_null();
                         Value cloned = channel_clone_value(captured, depth + 1, mode);
+                        if (channel_clone_child_failed(captured, cloned)) return val_null();
                         Upvalue* uv = (Upvalue*)gc_alloc(sizeof(Upvalue), OBJ_UPVALUE);
                         if (!uv) {
                             copy->upvalue_count = i;   // 部分初始化（调用时缺捕获会报未定义）
@@ -1189,10 +1231,22 @@ ObjThread* thread_new_with_args(ObjClosure* closure, Value* call_args, int call_
             // 会尝试 lock thread->mutex，但当前线程已持有 → 自死锁。
             int saved_gc_enabled = gc_get_enabled();
             gc_set_enabled(0);
+            bool arg_clone_failed = false;
             for (int i = 0; i < call_arg_count; i++) {
                 thread->pending_args[i] = value_clone_for_channel(call_args[i]);
+                // ★ 2026-12-05（压测）：参数克隆失败（循环引用 / 不可跨线程类型）时**不能启动线程**——
+                //   此前照样起线程、只是参数变成 null ⇒ 主线程抛了错，子线程却带着 null 继续跑
+                //   （实测 worker 仍打印了 "worker ran"）✗
+                if (channel_clone_child_failed(call_args[i], thread->pending_args[i])) {
+                    arg_clone_failed = true;
+                }
             }
             gc_set_enabled(saved_gc_enabled);
+            if (arg_clone_failed) {
+                // 异常已由克隆路径登记；pending_args 交给 GC 释放（OBJ_THREAD 释放时会 free）
+                platform_mutex_unlock(&thread->mutex);
+                return NULL;
+            }
             thread->pending_arg_count = call_arg_count;
         }
         platform_mutex_unlock(&thread->mutex);
@@ -2201,10 +2255,19 @@ ObjThread* thread_new_pool_task(ObjClosure* closure, Value* call_args, int call_
             //   而回收会 lock thread->mutex（我们正持有）⇒ 自死锁（与 start 同款处理）
             int saved_gc_enabled = gc_get_enabled();
             gc_set_enabled(0);
+            bool arg_clone_failed = false;
             for (int i = 0; i < call_arg_count; i++) {
                 t->pending_args[i] = value_clone_for_channel(call_args[i]);
+                // ★ 2026-12-05：同 thread_new_with_args —— 参数克隆失败就不提交任务
+                if (channel_clone_child_failed(call_args[i], t->pending_args[i])) {
+                    arg_clone_failed = true;
+                }
             }
             gc_set_enabled(saved_gc_enabled);
+            if (arg_clone_failed) {
+                platform_mutex_unlock(&t->mutex);
+                return NULL;   // 尚未登记进 active_threads ⇒ GC 直接回收本对象
+            }
             t->pending_arg_count = call_arg_count;
         }
         platform_mutex_unlock(&t->mutex);

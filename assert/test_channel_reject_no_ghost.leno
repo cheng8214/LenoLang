@@ -18,8 +18,11 @@
 // 本用例钉住：被拒后通道仍然**逐条对应**，且 `send(null)` 这种合法 null 照旧。
 import ffi
 import threads
+import strings
 
 cstruct V3 { f32 x; f32 y; f32 z }
+
+func noop(any x) { }
 
 main() {
     var ch = threads.channel(8)
@@ -65,6 +68,54 @@ main() {
     assert_eq(caught, true, "try_send(cstruct) 也必须抛异常（不许静默 false）")
     ch.send(7)
     assert_eq(ch.receive(), 7, "try_send 被拒后通道仍逐条对应")
+
+    // ========== 嵌套拒绝 / 循环引用（2026-12-05 压测）==========
+    //   此前只有**顶层**判"原值非 null 而克隆为 null"：
+    //     · `send([cstruct])` / `send({k:cstruct})` 抛了异常，但容器已把失败元素存成 null
+    //       继续返回"成功"外壳 ⇒ 通道里留下 `[null]` / `{k:null}` 幽灵（后续消息错位）；
+    //     · 自引用 Array / Dict（`a.add(a)`）在克隆里无限递归 ⇒ 栈溢出崩溃（SIGSEGV）。
+    //     现在容器/struct/闭包把子值克隆失败向上传导（整个克隆失败），
+    //     并且 Array/Dict 也有 64 层深度上限（与 struct / 闭包同口径）。
+
+    // ---- ⑥ 嵌套拒绝不留幽灵 ----
+    caught = false
+    try { ch.send([v]) } catch e4 { caught = true }
+    assert_eq(caught, true, "send([cstruct]) 必须抛异常")
+    assert_eq(ch.len(), 0, "被拒的数组不能入队（此前留下 [null] 幽灵）")
+
+    caught = false
+    try { ch.send({"k": v}) } catch e5 { caught = true }
+    assert_eq(caught, true, "send({k:cstruct}) 必须抛异常")
+    assert_eq(ch.len(), 0, "被拒的字典不能入队（此前留下 {k:null}）")
+
+    // ---- ⑦ 自引用容器：明确报错，不崩溃 ----
+    var cyc = []
+    cyc.add(cyc)
+    caught = false
+    try { ch.send(cyc) } catch e6 {
+        caught = true
+        assert_true(strings.has(e6.msg, "循环引用"), "循环引用要在报错里点名（实际：" + e6.msg + "）")
+    }
+    assert_eq(caught, true, "自引用数组必须报错（此前栈溢出）")
+    assert_eq(ch.len(), 0, "自引用数组不能入队")
+
+    var cycd = {}
+    cycd.set("self", cycd)
+    caught = false
+    try { ch.send(cycd) } catch e7 { caught = true }
+    assert_eq(caught, true, "自引用字典必须报错（此前栈溢出）")
+    assert_eq(ch.len(), 0, "自引用字典不能入队")
+
+    // ---- ⑧ threads.start 参数克隆失败：不启动线程，且异常不被"资源不足"盖掉 ----
+    caught = false
+    try {
+        var t = threads.start(noop, cyc)
+        t.join()
+    } catch e8 {
+        caught = true
+        assert_true(strings.has(e8.msg, "循环引用"), "start 的报错要指真因（实际：" + e8.msg + "）")
+    }
+    assert_eq(caught, true, "start(含循环引用参数) 必须报错且不启动线程")
 
     ffi.free(p)
     v.free()
