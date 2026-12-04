@@ -809,6 +809,21 @@
                                 }
                             }
                             if ((func_sym->param_types || func_sym->param_type_infos) && actual_cnt > 0) {
+                                // ★ 2026-12-04（压测）：未写显式类型实参时，同一类型形参从多个
+                                //   实参推断出的绑定若互相矛盾（`m.pick(Array[int], "x")`）⇒
+                                //   任何实例化都满足不了；静态返回类型按第一个实参定，运行期却可能
+                                //   是另一个类型的值（静默错值）。只报确定矛盾，不改宽松口径。
+                                if (func_sym->type_param_count > 0 &&
+                                    (!ast->u.module_call.generic_type_args ||
+                                     ast->u.module_call.generic_type_count <= 0)) {
+                                    char callee_conf[192];
+                                    snprintf(callee_conf, sizeof(callee_conf), "%s.%s",
+                                             ast->u.module_call.module_name,
+                                             ast->u.module_call.method_name);
+                                    semantic_check_module_call_generic_conflict(
+                                        s, func_sym, callee_conf, &ast->u.module_call.args,
+                                        ast->line, ast->column);
+                                }
                                 int judge_cnt = actual_cnt;
                                 if (judge_cnt > (int)ast->u.module_call.args.count) {
                                     judge_cnt = (int)ast->u.module_call.args.count;

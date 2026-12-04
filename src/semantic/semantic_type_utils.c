@@ -4206,6 +4206,115 @@ static void mod_infer_walk(TypeInfo* pt, TypeInfo* at, char** names, TypeInfo** 
     }
 }
 
+// ★ 2026-12-04（压测）：跨模块泛型函数**未写显式 `[T]`** 时，从多个实参推断出的绑定
+//   互相矛盾（`m.pick(Array[int], "x")`：同一个 T 一会儿 int 一会儿 string）——
+//   任何实例化都满足不了 ⇒ 静态返回类型是 int、运行期真的返回 string（静默错值）。
+//   只报**确定矛盾**：两侧都具体、且双向都不兼容（any / int↔float / 可空差异都放行，
+//   "泛型未定 ⇒ 宽松"的既有依赖不受影响）。调用方**只在没有显式类型实参时**调用。
+static void mod_infer_walk_conflict(TypeInfo* pt, TypeInfo* at, char** names,
+                                    TypeInfo** out, int* out_arg, int arg_idx, int n,
+                                    int* conflict_gi, int* conflict_prev_arg,
+                                    int* conflict_cur_arg, TypeInfo** conflict_new) {
+    if (!pt || !at || !names || !out) return;
+    if (pt->kind == TYPE_GENERIC_PARAM && pt->type_param_name) {
+        for (int i = 0; i < n; i++) {
+            if (names[i] && strcmp(names[i], pt->type_param_name) == 0) {
+                if (!out[i]) {
+                    out[i] = type_copy(at);
+                    out_arg[i] = arg_idx;
+                } else if (*conflict_gi < 0 && out[i]->kind != TYPE_ANY &&
+                           at->kind != TYPE_ANY &&
+                           !type_is_compatible(out[i], at) &&
+                           !type_is_compatible(at, out[i])) {
+                    *conflict_gi = i;
+                    *conflict_prev_arg = out_arg[i];
+                    *conflict_cur_arg = arg_idx;
+                    if (conflict_new && !*conflict_new) *conflict_new = type_copy(at);
+                }
+                return;
+            }
+        }
+        return;
+    }
+    if (pt->kind != at->kind) return;
+    switch (pt->kind) {
+        case TYPE_ARRAY:
+        case TYPE_PTR_GENERIC:
+            mod_infer_walk_conflict(pt->element_type, at->element_type, names, out, out_arg,
+                                    arg_idx, n, conflict_gi, conflict_prev_arg,
+                                    conflict_cur_arg, conflict_new);
+            break;
+        case TYPE_DICT:
+            mod_infer_walk_conflict(pt->key_type, at->key_type, names, out, out_arg,
+                                    arg_idx, n, conflict_gi, conflict_prev_arg,
+                                    conflict_cur_arg, conflict_new);
+            mod_infer_walk_conflict(pt->value_type, at->value_type, names, out, out_arg,
+                                    arg_idx, n, conflict_gi, conflict_prev_arg,
+                                    conflict_cur_arg, conflict_new);
+            break;
+        case TYPE_STRUCT:
+            if (pt->struct_name && at->struct_name &&
+                strcmp(pt->struct_name, at->struct_name) == 0 &&
+                pt->generic_count == at->generic_count) {
+                for (int i = 0; i < pt->generic_count; i++) {
+                    mod_infer_walk_conflict(pt->generic_args[i], at->generic_args[i], names,
+                                            out, out_arg, arg_idx, n, conflict_gi,
+                                            conflict_prev_arg, conflict_cur_arg, conflict_new);
+                }
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void semantic_check_module_call_generic_conflict(Semantic* s, ModuleFuncSymbol* func_sym,
+                                                 const char* callee_name, AstList* args,
+                                                 int line, int column) {
+    if (!s || !func_sym || !args || func_sym->type_param_count <= 0) return;
+    if (!func_sym->param_type_infos) return;   // 旧缓存（<v51）没有逐参完整类型 ⇒ 判不了
+    int n = func_sym->type_param_count;
+    TypeInfo** bind = (TypeInfo**)calloc((size_t)n, sizeof(TypeInfo*));
+    int* bind_arg = (int*)calloc((size_t)n, sizeof(int));
+    if (!bind || !bind_arg) { free(bind); free(bind_arg); return; }
+
+    int conflict_gi = -1;
+    int prev_arg = -1;
+    int cur_arg = -1;
+    TypeInfo* conflict_new = NULL;
+    int argn = (int)args->count;
+    if (argn > func_sym->param_count) argn = func_sym->param_count;
+    for (int pi = 0; pi < argn && conflict_gi < 0; pi++) {
+        TypeInfo* pt = (func_sym->param_type_infos && pi < func_sym->param_count)
+                           ? func_sym->param_type_infos[pi] : NULL;
+        if (!pt) continue;
+        TypeInfo* at = infer_expr_type(s, args->items[pi]);
+        if (!at) continue;
+        mod_infer_walk_conflict(pt, at, func_sym->type_param_names, bind, bind_arg, pi, n,
+                                &conflict_gi, &prev_arg, &cur_arg, &conflict_new);
+        type_free(at);
+    }
+    if (conflict_gi >= 0 && bind[conflict_gi]) {
+        const char* pn = (func_sym->type_param_names && func_sym->type_param_names[conflict_gi])
+                             ? func_sym->type_param_names[conflict_gi] : "T";
+        char t1[128], t2[128];
+        snprintf(t1, sizeof(t1), "%s", type_to_string(bind[conflict_gi]));
+        snprintf(t2, sizeof(t2), "%s",
+                 conflict_new ? type_to_string(conflict_new) : "?");
+        error_add_at_fmt(ERR_SEMANTIC, line, column,
+            "泛型函数 '%s' 的类型参数 '%s' 从实参推断出互不兼容的类型："
+            "第 %d 个实参 ⇒ %s，第 %d 个实参 ⇒ %s —— 没有哪个类型实参能同时满足；"
+            "请显式写类型实参（如 `[%s]`）或统一实参类型",
+            callee_name ? callee_name : "?", pn, prev_arg + 1, t1, cur_arg + 1, t2, pn);
+    }
+    for (int i = 0; i < n; i++) {
+        if (bind[i]) type_free(bind[i]);
+    }
+    if (conflict_new) type_free(conflict_new);
+    free(bind);
+    free(bind_arg);
+}
+
 TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* func_sym, AstList* args) {
     if (!s || !func_sym || func_sym->type_param_count <= 0) return NULL;
     int tpc = func_sym->type_param_count;

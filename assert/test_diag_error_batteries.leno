@@ -1697,5 +1697,24 @@ main() {
         + "func f[T](T x) {\n    print(_str(g.takeInt(x)))\n}\n\nmain() { f[string](\"hi\") }\n")
     ce.expect_warning(m15gxf, "泛型值传进具体形参（跨模块函数）⇒ 警告", "泛型值流入具体类型", 4)
 
-    print("test_diag_error_batteries passed（184 例）")
+    // ---- 跨模块泛型函数**未写显式 `[T]`** 时的推断冲突（2026-12-04 压测）----
+    //   `m.pick([1,2], "x")`：T 从第一个实参推成 int、从第二个推成 string ⇒ 没有哪个 T
+    //   同时满足。此前返回类型按第一个绑定（int），运行期却可能真的返回 string
+    //   （`int n = r` 编译通过、n 里装着 string）。现在推断出确定矛盾就编译报错。
+    files.write(dirs.join(m15gx, "gpick.leno"),
+        "export func pick[T](Array[T] a, T b): T {\n"
+        + "    if a.len() > 0 { return a[0] }\n    return b\n}\n")
+    var m15conf = dirs.join(m15gx, "main_conflict.leno")
+    files.write(m15conf,
+        "import \"gpick.leno\" as g\n\n"
+        + "main() {\n    print(_str(g.pick([1, 2], \"x\")))\n}\n")
+    ce.expect_error(m15conf, "泛型推断出互不兼容的类型要报错",
+        "从实参推断出互不兼容的类型", 4)
+    var m15confOk = dirs.join(m15gx, "main_conflict_ok.leno")
+    files.write(m15confOk,
+        "import \"gpick.leno\" as g\n\n"
+        + "main() {\n    print(_str(g.pick([1, 2], 3)))\n}\n")
+    ce.expect_ok(m15confOk, "同一 T 的实参类型一致时不得误报", "1")
+
+    print("test_diag_error_batteries passed（186 例）")
 }

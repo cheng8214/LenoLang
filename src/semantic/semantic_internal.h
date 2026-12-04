@@ -431,6 +431,13 @@ void semantic_free_generic_requirements(Semantic* s);
 //   推断不出的槽位用**同名泛型形参**占位（代入是恒等变换 ⇒ 保持原有宽松行为）。
 TypeInfo** semantic_infer_module_call_type_args(Semantic* s, ModuleFuncSymbol* func_sym, AstList* args);
 
+// ★ 2026-12-04（压测）：跨模块泛型函数**未写显式 `[T]`** 时，若同一类型形参从多个实参
+//   推断出互不兼容的具体类型（`m.pick(Array[int], "x")`）⇒ 编译报错。只报确定矛盾
+//   （两侧都具体且双向都不兼容）；未写显式实参时才应调用，避免与显式代入打架。
+void semantic_check_module_call_generic_conflict(Semantic* s, ModuleFuncSymbol* func_sym,
+                                                 const char* callee_name, AstList* args,
+                                                 int line, int column);
+
 // ★ 2026-12-04（压测）：具体值流入类型形参 T（`func f[T](): T { return 0 }` /
 //   `self.v = 0`，v 的类型是 T）—— 返回 1 表示"只对部分类型实参成立"。
 //   安全值（null / any / 泛型形参 / 空容器）与约束匹配（`[T: int]` + 0）返回 0。
