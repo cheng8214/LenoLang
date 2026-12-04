@@ -830,8 +830,17 @@
                             TypeInfo* iterable_type = infer_expr_type(s, ast->u.for_.end);
                             if (iterable_type) {
                                 if (iterable_type->kind == TYPE_DICT) {
-                                    // 字典遍历，键是 string 类型
-                                    sym->type = type_new(TYPE_STRING);
+                                    // ★ 2026-12-04（压测）：字典遍历的第一个变量是**键**，
+                                    //   类型必须取 `Dict[K,V]` 的 key_type —— 此前硬编码成
+                                    //   string ⇒ `Dict[int,string]` 上 `for d to k` 的 k
+                                    //   静态类型是 string，但运行期真是 int：
+                                    //     · `int n = k` 被误报；`string s = k` 却编译通过、
+                                    //       s 里装着 int（静默错值）。
+                                    if (iterable_type->key_type) {
+                                        sym->type = type_copy(iterable_type->key_type);
+                                    } else {
+                                        sym->type = type_new(TYPE_ANY);
+                                    }
                                 } else if (iterable_type->kind == TYPE_STRUCT) {
                                     // struct 遍历，键是字段名（string 类型）
                                     sym->type = type_new(TYPE_STRING);

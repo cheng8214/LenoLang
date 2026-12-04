@@ -1624,5 +1624,21 @@ main() {
         + "    print(f.name)\n}\n")
     ce.expect_ok(m15fzOk, "纯数据 struct 冻结不得误报", "a")
 
-    print("test_diag_error_batteries passed（175 例）")
+    // ---- 字典遍历的第一个变量要按 Dict 的**键类型**推断（2026-12-04 压测）----
+    //   此前硬编码 string ⇒ `Dict[int,string]` 上 `for d to k` 的 k 静态类型是 string，
+    //   运行期却是 int：`int n = k` 被误报，`string s = k` 编译通过而 s 里装着 int。
+    var m15iter = dirs.join(m15dir, "m15_dict_iter_key.leno")
+    files.write(m15iter,
+        "main() {\n    Dict[int, string] d = {1: \"a\"}\n"
+        + "    for d to k {\n        string s = k\n        print(s)\n    }\n}\n")
+    ce.expect_error(m15iter, "int 键字典遍历变量是 int，赋给 string 要报错", "变量 's' 声明类型与初始化值类型不匹配", 4)
+    var m15iterOk = dirs.join(m15dir, "m15_dict_iter_key_ok.leno")
+    files.write(m15iterOk,
+        "main() {\n    Dict[int, string] d = {1: \"a\"}\n"
+        + "    for d to k, v {\n        int n = k\n        string s = v\n"
+        + "        print(_str(n) + s)\n    }\n}\n")
+    // 期待输出「1a」：若 k 仍被当成 string，`int n = k` 会先报错
+    ce.expect_ok(m15iterOk, "int 键字典双变量遍历：k 是 int、v 是 string", "1a")
+
+    print("test_diag_error_batteries passed（177 例）")
 }
