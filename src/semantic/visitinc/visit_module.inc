@@ -868,6 +868,20 @@
                                             error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column, "%s",
                                                 format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
                                                     eff, at, callee_full, idx_full, NULL));
+                                        } else if (at && at->kind != TYPE_ANY &&
+                                                   semantic_generic_to_concrete(eff, at)) {
+                                            // ★ 2026-12-04（压测）：泛型值传进具体形参（跨模块函数版）——
+                                            //   `func f[T](T x) { m.takeInt(x) }` 实例化成 string 时
+                                            //   真的把 string 交给 int 形参（静默错值）。
+                                            char gsc_eb[128], gsc_ab[128];
+                                            snprintf(gsc_eb, sizeof(gsc_eb), "%s", type_to_string(eff));
+                                            snprintf(gsc_ab, sizeof(gsc_ab), "%s", type_to_string(at));
+                                            warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                                "%s.%s 第 %d 个参数是具体类型 '%s'，实参类型 '%s' 含类型参数 —— "
+                                                "实例化成别的类型时会静默传入不匹配的值；请显式转换",
+                                                ast->u.module_call.module_name,
+                                                ast->u.module_call.method_name,
+                                                pi + 1, gsc_eb, gsc_ab);
                                         }
                                         if (at) type_free(at);
                                         if (full_sub) type_free(full_sub);
@@ -916,6 +930,18 @@
                                                 format_type_error_text("%s3 第 %s4 个参数类型不匹配: 期望 %s1, 实际 %s2",
                                                     expected_type, arg_type,
                                                     callee_buf, idx_str, NULL));
+                                        } else if (!skip &&
+                                                   semantic_generic_to_concrete(expected_type, arg_type)) {
+                                            // ★ 2026-12-04（压测）：泛型值传进具体形参（跨模块函数·裸 Kind 版）
+                                            char gsc_eb[128], gsc_ab[128];
+                                            snprintf(gsc_eb, sizeof(gsc_eb), "%s", type_to_string(expected_type));
+                                            snprintf(gsc_ab, sizeof(gsc_ab), "%s", type_to_string(arg_type));
+                                            warning_add_at_fmt(WARN_GENERIC_TO_CONCRETE, ast->line, ast->column,
+                                                "%s.%s 第 %d 个参数是具体类型 '%s'，实参类型 '%s' 含类型参数 —— "
+                                                "实例化成别的类型时会静默传入不匹配的值；请显式转换",
+                                                ast->u.module_call.module_name,
+                                                ast->u.module_call.method_name,
+                                                pi + 1, gsc_eb, gsc_ab);
                                         }
                                     }
                                     if (arg_type) type_free(arg_type);

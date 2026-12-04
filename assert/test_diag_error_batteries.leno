@@ -1675,5 +1675,27 @@ main() {
         + "main() { f(new S(), \"a\") }\n")
     ce.expect_warning(m15gargM, "泛型值传进具体形参（方法）⇒ 警告", "泛型值流入具体类型", 2)
 
-    print("test_diag_error_batteries passed（182 例）")
+    // ---- 实参位置：**跨模块**方法 / 函数（2026-12-04 压测）----
+    //   同文件的函数/方法实参早已告警（上面两条），但跨模块两条路（占位符 / 符号表）
+    //   此前都只查"类型不匹配"、不查"泛型值流入具体类型" ⇒ `func f[T](T x) { s.setVal(x) }`
+    //   实例化成 string 时静默把 string 交给 int 形参。
+    var m15gx = dirs.join(m15dir, "m15_generic_arg_xmod")
+    dirs.delete(m15gx)
+    dirs.mkdir_p(m15gx)
+    files.write(dirs.join(m15gx, "gmod.leno"),
+        "export struct Sink {\n    int n = 0\n    func setVal(int x) { self.n = x }\n}\n\n"
+        + "export func takeInt(int x): int { return x }\n")
+    var m15gxm = dirs.join(m15gx, "main_method.leno")
+    files.write(m15gxm,
+        "import \"gmod.leno\" as g\nuse g.Sink\n\n"
+        + "func f[T](T x) {\n    Sink s = new Sink()\n    s.setVal(x)\n"
+        + "    print(_str(s.n))\n}\n\nmain() { f[string](\"hi\") }\n")
+    ce.expect_warning(m15gxm, "泛型值传进具体形参（跨模块方法）⇒ 警告", "泛型值流入具体类型", 6)
+    var m15gxf = dirs.join(m15gx, "main_func.leno")
+    files.write(m15gxf,
+        "import \"gmod.leno\" as g\n\n"
+        + "func f[T](T x) {\n    print(_str(g.takeInt(x)))\n}\n\nmain() { f[string](\"hi\") }\n")
+    ce.expect_warning(m15gxf, "泛型值传进具体形参（跨模块函数）⇒ 警告", "泛型值流入具体类型", 4)
+
+    print("test_diag_error_batteries passed（184 例）")
 }
