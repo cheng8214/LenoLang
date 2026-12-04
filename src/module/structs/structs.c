@@ -25,6 +25,25 @@ Value struct_copy_recursive(ObjStruct* source) {
         copy->field_values[i] = value_copy(source->field_values[i]);
     }
 
+    // ★ 2026-12-04（压测）：**元数据也要带上** —— 此前只拷字段值，`Box[int].copy()`
+    //   拷出来丢了 `generic_type_args` ⇒ 之后 `jsons.fill` 把字段 `T` 当"未知"、
+    //   原样塞入（静态类型说 int，实际装着 string）；`reflect.field_type` 也退化。
+    //   跨线程克隆（object_thread.c）一直都拷这两项，这里补成同一口径。
+    if (source->generic_type_args && source->generic_type_arg_count > 0) {
+        int n = source->generic_type_arg_count;
+        char** args = (char**)malloc(sizeof(char*) * (size_t)n);
+        if (args) {
+            for (int i = 0; i < n; i++) {
+                args[i] = source->generic_type_args[i] ? strdup(source->generic_type_args[i]) : NULL;
+            }
+            copy->generic_type_args = args;
+            copy->generic_type_arg_count = n;
+        }
+    }
+    if (source->declared_face) {
+        copy->declared_face = str_copy(source->declared_face->chars, source->declared_face->len);
+    }
+
     return val_obj((Object*)copy);
 }
 

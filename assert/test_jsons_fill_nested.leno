@@ -231,5 +231,20 @@ main() {
     jsons.fill(ginner, "{\"v\":{\"w\":\"7\"}}")
     assert_eq(type(ginner.v), "Dict[string, string]", "⑬泛型 struct 实参：解析不了 ⇒ 原样（不猜）")
 
+    // ⑭ `copy()` 必须保留泛型实参（2026-12-04 压测修复）
+    //   此前 struct_copy_recursive 只拷字段值、丢了 generic_type_args ⇒
+    //   `Box[int].copy()` 之后再 jsons.fill，字段 T 被当"未知"⇒ 原样塞 string
+    //   （静态类型说 int）。Array/Dict 的 copy 走同一递归实现，一并覆盖。
+    var orig = new GenArg[int]()
+    jsons.fill(orig, "{\"v\":\"9\"}")
+    var cp = orig.copy()
+    jsons.fill(cp, "{\"v\":\"10\"}")
+    assert_eq(type(cp.v), "int", "⑭struct.copy 后仍按泛型实参转换")
+    assert_eq(cp.v, 10, "⑭值正确")
+    Array[GenArg[int]] garr = [new GenArg[int]()]
+    var garr2 = garr.copy()
+    jsons.fill(garr2[0], "{\"v\":\"11\"}")
+    assert_eq(type(garr2[0].v), "int", "⑭Array.copy 里的泛型 struct 也保留实参")
+
     print("test_jsons_fill_nested passed")
 }
