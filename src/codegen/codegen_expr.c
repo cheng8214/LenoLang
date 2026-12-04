@@ -522,20 +522,20 @@ int gen_expr(CodeGen* gen, Ast* ast) {
 static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem_type);
 static void gen_dict_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* key_type, TypeInfo* val_type);
 
-// 生成单个数组元素：容器字面量递归带类型；标量按元素类型补 CAST
-static void gen_array_elem_to(CodeGen* gen, Ast* item, int reg, TypeInfo* elem_type, int line) {
-    if (item && elem_type) {
-        if (elem_type->kind == TYPE_ARRAY && item->kind == AST_ARRAY) {
-            gen_array_literal_ex(gen, item, reg, elem_type->element_type);
+// 生成一个"带目标声明类型"的值：容器字面量递归带类型；标量按目标类型补 CAST
+static void gen_typed_value_to(CodeGen* gen, Ast* item, int reg, TypeInfo* want, int line) {
+    if (item && want) {
+        if (want->kind == TYPE_ARRAY && item->kind == AST_ARRAY) {
+            gen_array_literal_ex(gen, item, reg, want->element_type);
             return;
         }
-        if (elem_type->kind == TYPE_DICT && item->kind == AST_DICT) {
-            gen_dict_literal_ex(gen, item, reg, elem_type->key_type, elem_type->value_type);
+        if (want->kind == TYPE_DICT && item->kind == AST_DICT) {
+            gen_dict_literal_ex(gen, item, reg, want->key_type, want->value_type);
             return;
         }
     }
     gen_expr_to(gen, item, reg);
-    if (elem_type) cg_cast_value_to(gen, elem_type->kind, item, reg, line);
+    if (want) cg_cast_value_to(gen, want->kind, item, reg, line);
 }
 
 static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem_type) {
@@ -548,7 +548,7 @@ static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem
         reg_encode_iABC(gen->chunk, OP_NEWARRAY, dst, 0, 0, ast->line);
         for (int i = 0; i < n; i++) {
             int r = reg_alloc(gen);
-            gen_array_elem_to(gen, ast->u.array.items[i], r, elem_type, ast->line);
+            gen_typed_value_to(gen, ast->u.array.items[i], r, elem_type, ast->line);
             // ARRAY_APPEND: 把 R[A] 追加到 R[B]；R[A] 会被写成长度（用完即弃，随即释放）
             reg_encode_iABC(gen->chunk, OP_ARRAY_APPEND, r, dst, 0, ast->line);
             reg_free(gen, r);
@@ -557,7 +557,7 @@ static void gen_array_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* elem
     }
     int base = reg_alloc_block(gen, n + 1);
     for (int i = 0; i < n; i++) {
-        gen_array_elem_to(gen, ast->u.array.items[i], base + 1 + i, elem_type, ast->line);
+        gen_typed_value_to(gen, ast->u.array.items[i], base + 1 + i, elem_type, ast->line);
     }
     // NEWARRAY: R[A] = new array(R[A+1..A+C-1]), C = count
     reg_encode_iABC(gen->chunk, OP_NEWARRAY, base, 0, n, ast->line);
@@ -575,11 +575,9 @@ static void gen_dict_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* key_t
         reg_encode_iABC(gen->chunk, OP_NEWDICT, dst, 0, 0, ast->line);
         for (int i = 0; i < n; i++) {
             int kreg = reg_alloc(gen);
-            gen_expr_to(gen, ast->u.dict.entries[i].key, kreg);
-            if (key_type) cg_cast_value_to(gen, key_type->kind, ast->u.dict.entries[i].key, kreg, ast->line);
+            gen_typed_value_to(gen, ast->u.dict.entries[i].key, kreg, key_type, ast->line);
             int vreg = reg_alloc(gen);
-            gen_expr_to(gen, ast->u.dict.entries[i].value, vreg);
-            if (val_type) cg_cast_value_to(gen, val_type->kind, ast->u.dict.entries[i].value, vreg, ast->line);
+            gen_typed_value_to(gen, ast->u.dict.entries[i].value, vreg, val_type, ast->line);
             // DICT_SET: R[B][R[C]] = R[A]
             reg_encode_iABC(gen->chunk, OP_DICT_SET, vreg, dst, kreg, ast->line);
             reg_free(gen, vreg);
@@ -591,10 +589,8 @@ static void gen_dict_literal_ex(CodeGen* gen, Ast* ast, int dst, TypeInfo* key_t
     for (int i = 0; i < n; i++) {
         int kr = base + 1 + i * 2;
         int vr = base + 2 + i * 2;
-        gen_expr_to(gen, ast->u.dict.entries[i].key, kr);
-        if (key_type) cg_cast_value_to(gen, key_type->kind, ast->u.dict.entries[i].key, kr, ast->line);
-        gen_expr_to(gen, ast->u.dict.entries[i].value, vr);
-        if (val_type) cg_cast_value_to(gen, val_type->kind, ast->u.dict.entries[i].value, vr, ast->line);
+        gen_typed_value_to(gen, ast->u.dict.entries[i].key, kr, key_type, ast->line);
+        gen_typed_value_to(gen, ast->u.dict.entries[i].value, vr, val_type, ast->line);
     }
     reg_encode_iABC(gen->chunk, OP_NEWDICT, base, 0, n, ast->line);
     if (base != dst) emit_mov(gen, dst, base, ast->line);

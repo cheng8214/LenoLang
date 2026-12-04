@@ -99,5 +99,17 @@ main() {
     assert_eq(e["k"], 1, "dict.set true ⇒ 1")
     print("  [6] 容器方法 OK")
 
+    // 7. 嵌套容器字面量（递归带类型）
+    Array[Array[int]] aa = [[true, false], [true]]
+    checkType(aa[0][0], "int", "Array[Array[int]] 内层元素")
+    assert_eq(aa[0][0], 1, "嵌套数组 true ⇒ 1")
+    Dict[string, Array[int]] da = {"x": [true, false]}
+    checkType(da["x"][0], "int", "Dict[string, Array[int]] 内层元素")
+    assert_eq(da["x"][1], 0, "字典内嵌数组 false ⇒ 0")
+    Array[Dict[string, int]] ad = [{"k": true}]
+    checkType(ad[0]["k"], "int", "Array[Dict[string,int]] 内层值")
+    assert_eq(ad[0]["k"], 1, "数组内嵌字典 true ⇒ 1")
+    print("  [7] 嵌套容器字面量 OK")
+
     print("test_bool_int_widen passed")
 }
