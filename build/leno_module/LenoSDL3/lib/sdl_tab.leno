@@ -426,7 +426,9 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if thumbW < 28.0 { thumbW = 28.0 }
         float lim = tw - w
         float t = if lim > 0.0 then _scrollX / lim else 0.0
-        return [x + t * (w - thumbW), y + hdrH() - 3.0, thumbW, 3.0]
+        // ★ 2026-12-06：滚动条放**表头顶边**（用户建议）。原来贴底边，和「激活标签下划线」
+        //   抢同一 3px：要么关掉下划线，要么滚动条压着线，两种都难看。放顶上后两者各归各位。
+        return [x + t * (w - thumbW), y, thumbW, 3.0]
     }
     func set_enabled(bool e) { enabled = e }
     func set_visible(bool v) { visible = v }
@@ -609,7 +611,7 @@ export struct TabControl impl Widget, Themeable, Tickable {
             // ① 滚动条优先（拇指压在各标签底边 3px 上，必须先于标签命中判断）
             var sb = scrollbar_rect()
             if sb.len() > 0 {
-                bool inTrackY = my >= sb[1] - 4.0 and my <= sb[1] + sb[3] + 4.0
+                bool inTrackY = my >= sb[1] and my <= sb[1] + sb[3] + 2.0
                 if ev.isMouseButtonDown() and ev.mouseButton() == 1 and inTrackY
                    and mx >= x and mx <= x + w {
                     if mx >= sb[0] and mx <= sb[0] + sb[2] {
