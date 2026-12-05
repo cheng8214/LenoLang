@@ -1029,10 +1029,9 @@ _drawBorder = opts.get("border", true)
             int n = lines.len()
             if n < 2 { n = 2 }
             var[float, float](nw, _nh) = ff.measureString(_str(n))
-            // ★ 2026-12-06：右侧留白 14 → 20 —— 缩进参考线要画在"正文左侧 6px"（对齐 VS Code），
-            //   不留这点空隙的话线会紧贴着行号。文字整体右移 6px，不影响任何坐标换算。
-            //   开了折叠箭头再让出 16px（▾/▸ 画在行号左边，行号本身仍右对齐 ✓）。
-            return nw + 20.0 + (if showFoldArrows then 16.0 else 0.0)
+            // 右侧留白 14px（行号与正文之间）；开了折叠箭头再让出 16px
+            //（▾/▸ 画在行号左边，行号本身仍右对齐 ✓）。
+            return nw + 14.0 + (if showFoldArrows then 16.0 else 0.0)
         }
         return 0.0
     }
@@ -1885,22 +1884,6 @@ _drawBorder = opts.get("border", true)
             i = i - 1
         }
         return ""
-    }
-    // 行首第一个非空白字符（整行空白 ⇒ ""）
-    pri func first_sig_char(string ln): string {
-        int i = leading_ws(ln)
-        if i < ln.len() { return ln[i] }
-        return ""
-    }
-    // 该行是否以开括号结尾（`{([`）—— 块体从下一行开始，但参考线这一行就要起头
-    pri func ends_open(string ln): bool {
-        var c = last_sig_char(ln, ln.len())
-        return c == "{" or c == "(" or c == "["
-    }
-    // 该行是否以闭括号开头 —— 参考线要连回它所属的那一级
-    pri func starts_close(string ln): bool {
-        var c = first_sig_char(ln)
-        return c == "}" or c == ")" or c == "]"
     }
     // 往上找最近一个非空白行的缩进（★ 2026-12-06：空行要沿用上一行的级数，
     //   否则块中间的空白行会把参考线"切断" —— 用户实测就是这个观感问题）。
@@ -2842,26 +2825,20 @@ _drawBorder = opts.get("border", true)
                     var gln = lines[gli]
                     int ws = leading_ws(gln)
                     bool blankLine = ws >= gln.len()
-                    int pl = prev_indent(gli)
-                    // 空行沿用上一非空行的缩进 ⇒ 块中间的空白行不断线
-                    if blankLine { ws = pl }
+                    // 空行沿用上一非空行的缩进 ⇒ 块中间的空白行不断线（VS Code 同款）
+                    if blankLine { ws = prev_indent(gli) }
+                    // ★ 2026-12-06（对齐 VS Code 实测）：
+                    //   · 线画在**列边界上**（level1 = 列 0），所以块尾顶格的 `}` 正好压在线上，
+                    //     视觉上"线顶到 } 头上"；
+                    //   · `{` 行与 `}` 行本身**不额外补级** —— 块体那一级只覆盖真正的块体行，
+                    //     于是线在 `{` 下面一行起头、在 `}` 上面一行收尾（VS Code 就是这样）。
                     int levels = ws / tabSize
-                    if not blankLine {
-                        // 闭括号行：连回它所属那一级（如 `}` 顶格，也要连到块体那一列）
-                        if starts_close(gln) and (pl / tabSize) > levels { levels = pl / tabSize }
-                        // 开括号行：块体那一级从这一行就起头（`main(){` 那行也画）
-                        if ends_open(gln) and (ws / tabSize + 1) > levels { levels = ws / tabSize + 1 }
-                    }
                     if levels <= 0 { continue }
                     float gy = y + pad + dg * lineHeight - scrollY
                     r.setColor(theme.withAlpha(txtColor, 55))
                     int lv = 1
                     while lv <= levels {
-                        // ★ 2026-12-06：位置对齐 VS Code —— 每级缩进线画在**该级左边界的左侧
-                        //   6px**（行号与正文之间的那段留白），而不是正好压在列的边界上。
-                        //   压在边界上时，非缩进行的第一个字会贴着线（视觉上"线挤着字"）；
-                        //   VS Code 里线与正文之间始终有一段空隙，这里照做 ✓
-                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv - 1) - 6.0 - scrollX)
+                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv - 1) - scrollX)
                         // ★ 用 fillRect 而不是 drawLine：SSAA 下 1px 线段会落在半像素上被
                         //   抗锯齿摊成两列 ~半透明，实测在浅色底上等于看不见（截图核对过）。
                         r.fillRect(gx1, gy, 1.0, lineHeight)
