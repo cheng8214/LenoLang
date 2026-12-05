@@ -2273,19 +2273,19 @@ _drawBorder = opts.get("border", true)
                     Color col = parse_hex_at(ln, i + 1, cnt)
                     var[float, float](pw, _ph0) = _font.measureString(ln.slice(0, i - 1))
                     var[float, float](tw2, _ph1) = _font.measureString(ln.slice(i, j - 1))
-                    float sx = x + padX + gw + pw + tw2 + 4.0 - scrollX
-                    float sy = ly + (lineHeight - 12.0) / 2.0
-                    int ca = (col >> 24) & 0xFF
-                    if ca < 255 {
-                        r.setColor(#FFFFFFEE)               // 半透明色垫白底
-                        r.fillRoundedRect(sx, sy, 12.0, 12.0, 2.0)
-                    }
-                    r.setColor(col)
-                    r.fillRoundedRect(sx, sy, 12.0, 12.0, 2.0)
-                    r.setColor(#00000055)
-                    r.drawRect(sx, sy, 12.0, 12.0)
+                    float lx = x + padX + gw + pw - scrollX
+                    float lyy = ly + 3.0
+                    float lh = lineHeight - 6.0
+                    // ★ 2026-12-06：不再在字面量**右侧**画独立小方块 —— 文本流没有空隙可插，
+                    //   方块必然压住后面的字符（用户截图：hover_color 后的方块盖住 text_color）。
+                    //   改成"给字面量本身加彩色底"：不占位、不压字，点击/手型照样命中整段。
+                    r.setColor(theme.withAlpha(col, 70))
+                    r.fillRoundedRect(lx - 2.0, lyy, tw2 + 4.0, lh, 3.0)
+                    r.setColor(theme.withAlpha(col, 150))
+                    r.drawRect(lx - 2.0, lyy, tw2 + 4.0, lh)
+
                     var h = new ColorHit()
-                    h.x = sx; h.y = sy; h.w = 12.0; h.h = 12.0
+                    h.x = lx - 2.0; h.y = lyy; h.w = tw2 + 4.0; h.h = lh
                     h.line = li; h.startCol = i; h.endCol = j; h.color = col
                     cHits.add(h)
                 }
@@ -2454,7 +2454,11 @@ _drawBorder = opts.get("border", true)
         cursorPos = col_to_pos(cursorLine, cursorCol)
         textDirty = true
         invalidate_sb()
-        on_text_changed()
+        // ★ 2026-12-06：**不要**调 on_text_changed() —— 它内部会 adjust_scroll()，
+        //   把视图拉回"光标处"。用色块改色时光标往往不在这一行 ⇒ 用户看到"选完颜色文本跳走"。
+        //   这里只触发应用回调 + 请求重绘，滚动位置保持不动。
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
     }
 
     // 按像素宽度拆分一行（逐字符累加宽度，O(n) 而非 O(n^2)）
