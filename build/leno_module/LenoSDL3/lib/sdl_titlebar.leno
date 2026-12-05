@@ -159,6 +159,8 @@ export struct TitleBar impl Widget, Themeable {
 
     // 中间控件（VS Code 风格：在标题和按钮之间插入自定义控件）
     pri Widget? centerWidget = null
+    // centerWidget 的实际矩形（render 布局时缓存；Widget 接口没有 get_x/get_y）
+    pri float centerX = -1.0, centerY = -1.0, centerWCache = 0.0, centerHCache = 0.0
 
     // 嵌入式 MenuBar 专用引用（用于 renderPopup 转发）
     pri MenuBar? embeddedMenu = null
@@ -619,6 +621,20 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         // ★ 中间控件事件转发（让嵌入的 Edit/Button/MenuBar 等控件能接收输入）
         if centerWidget != null { centerWidget.process(ev) }
 
+        // ★ 2026-12-05 修「点菜单/双击穿透导致窗口最大化」：
+        //   1) 菜单正在展开 ⇒ 整条事件只交给 MenuBar，标题栏不碰（下拉项可能在标题栏高度内）
+        //   2) 鼠标落在中间控件（MenuBar）区域内 ⇒ 事件已被它消费，
+        //      标题栏不能再把这次点击当成「非按钮区域」去做双击最大化/拖拽 ✓
+        if ev.isMouseButtonDown() {
+            if menuOpen { return }
+            if centerWidget != null and centerWCache > 0.0 {
+                if mx >= centerX and mx <= centerX + centerWCache
+                   and my >= centerY and my <= centerY + centerHCache {
+                    return
+                }
+            }
+        }
+
         // 鼠标移动：更新按钮悬停状态（动作按钮与系统按钮**互斥** ✓）
         // ★ 窗口状态切换后的合成 Motion 事件跳过 hover 更新（_motionSkipCount > 0 时递减并跳过），
         //   避免窗口尺寸变化导致鼠标相对坐标落在关闭按钮上而误触红色悬停
@@ -918,8 +934,12 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         if centerWidget != null {
             float cw = cActualW
             // 设置中间控件位置并渲染（使用上面计算的 cLeft）
-            centerWidget.set_pos(cLeft, y + (h - centerWidget.get_h()) * 0.5)
+            float ccy = y + (h - centerWidget.get_h()) * 0.5
+            centerWidget.set_pos(cLeft, ccy)
             centerWidget.set_size(cw, centerWidget.get_h())
+            // 缓存矩形，供 process 判断「点击是否在菜单内」（防止穿透触发最大化）
+            centerX = cLeft; centerY = ccy
+            centerWCache = cw; centerHCache = centerWidget.get_h()
             centerWidget.render(r)
         }
 
