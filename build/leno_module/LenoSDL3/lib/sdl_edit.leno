@@ -1711,6 +1711,37 @@ _drawBorder = opts.get("border", true)
         }
         return ""
     }
+    // 行首第一个非空白字符（整行空白 ⇒ ""）
+    pri func first_sig_char(string ln): string {
+        int i = leading_ws(ln)
+        if i < ln.len() { return ln[i] }
+        return ""
+    }
+    // 该行是否以开括号结尾（`{([`）—— 块体从下一行开始，但参考线这一行就要起头
+    pri func ends_open(string ln): bool {
+        var c = last_sig_char(ln, ln.len())
+        return c == "{" or c == "(" or c == "["
+    }
+    // 该行是否以闭括号开头 —— 参考线要连回它所属的那一级
+    pri func starts_close(string ln): bool {
+        var c = first_sig_char(ln)
+        return c == "}" or c == ")" or c == "]"
+    }
+    // 往上找最近一个非空白行的缩进（★ 2026-12-06：空行要沿用上一行的级数，
+    //   否则块中间的空白行会把参考线"切断" —— 用户实测就是这个观感问题）。
+    //   往回最多扫 200 行：超长空白段就当没有缩进，避免每帧 O(n²)。
+    pri func prev_indent(int li): int {
+        int j = li - 1
+        int guard = 0
+        while j >= 0 and guard < 200 {
+            var ln = lines[j]
+            int ws = leading_ws(ln)
+            if ws < ln.len() { return ws }
+            j = j - 1
+            guard = guard + 1
+        }
+        return 0
+    }
     // 开符号 ⇒ 配对的闭符号（非配对符号返回 ""）
     pri func pair_close(string ch): string {
         if ch == "(" { return ")" }
@@ -2621,17 +2652,33 @@ _drawBorder = opts.get("border", true)
             if unitW > 2.0 {
                 for firstLine : lastLineV - 1 to dg {
                     if dg >= drCount { break }
-                    int ws = leading_ws(lines[drLi[dg]])
-                    if ws <= 0 { continue }
+                    int gli = drLi[dg]
+                    var gln = lines[gli]
+                    int ws = leading_ws(gln)
+                    bool blankLine = ws >= gln.len()
+                    int pl = prev_indent(gli)
+                    // 空行沿用上一非空行的缩进 ⇒ 块中间的空白行不断线
+                    if blankLine { ws = pl }
+                    int levels = ws / tabSize
+                    if not blankLine {
+                        // 闭括号行：连回它所属那一级（如 `}` 顶格，也要连到块体那一列）
+                        if starts_close(gln) and (pl / tabSize) > levels { levels = pl / tabSize }
+                        // 开括号行：块体那一级从这一行就起头（`main(){` 那行也画）
+                        if ends_open(gln) and (ws / tabSize + 1) > levels { levels = ws / tabSize + 1 }
+                    }
+                    if levels <= 0 { continue }
                     float gy = y + pad + dg * lineHeight - scrollY
                     r.setColor(theme.withAlpha(txtColor, 45))
-                    int lv = tabSize
-                    while lv <= ws {
-                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv / tabSize) - scrollX)
+                    int lv = 1
+                    while lv <= levels {
+                        // ★ 画在每级缩进的**左边界**（level1 = 列 0），不是文字起始列：
+                        //   画在列 4 的话，每行第一个字正好压在线上 ⇒ 线被切成碎片（用户实测
+                        //   "参考线是断的"就是这个）。左边界永远落在空白里，天然连续。
+                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv - 1) - scrollX)
                         // ★ 用 fillRect 而不是 drawLine：SSAA 下 1px 线段会落在半像素上被
                         //   抗锯齿摊成两列 ~半透明，实测在浅色底上等于看不见（截图核对过）。
                         r.fillRect(gx1, gy, 1.0, lineHeight)
-                        lv += tabSize
+                        lv += 1
                     }
                 }
             }
