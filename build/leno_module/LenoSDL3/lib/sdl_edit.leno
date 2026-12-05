@@ -874,7 +874,9 @@ _drawBorder = opts.get("border", true)
             int n = lines.len()
             if n < 2 { n = 2 }
             var[float, float](nw, _nh) = ff.measureString(_str(n))
-            return nw + 14.0
+            // ★ 2026-12-06：右侧留白 14 → 20 —— 缩进参考线要画在"正文左侧 6px"（对齐 VS Code），
+            //   不留这点空隙的话线会紧贴着行号。文字整体右移 6px，不影响任何坐标换算。
+            return nw + 20.0
         }
         return 0.0
     }
@@ -2668,13 +2670,14 @@ _drawBorder = opts.get("border", true)
                     }
                     if levels <= 0 { continue }
                     float gy = y + pad + dg * lineHeight - scrollY
-                    r.setColor(theme.withAlpha(txtColor, 45))
+                    r.setColor(theme.withAlpha(txtColor, 55))
                     int lv = 1
                     while lv <= levels {
-                        // ★ 画在每级缩进的**左边界**（level1 = 列 0），不是文字起始列：
-                        //   画在列 4 的话，每行第一个字正好压在线上 ⇒ 线被切成碎片（用户实测
-                        //   "参考线是断的"就是这个）。左边界永远落在空白里，天然连续。
-                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv - 1) - scrollX)
+                        // ★ 2026-12-06：位置对齐 VS Code —— 每级缩进线画在**该级左边界的左侧
+                        //   6px**（行号与正文之间的那段留白），而不是正好压在列的边界上。
+                        //   压在边界上时，非缩进行的第一个字会贴着线（视觉上"线挤着字"）；
+                        //   VS Code 里线与正文之间始终有一段空隙，这里照做 ✓
+                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv - 1) - 6.0 - scrollX)
                         // ★ 用 fillRect 而不是 drawLine：SSAA 下 1px 线段会落在半像素上被
                         //   抗锯齿摊成两列 ~半透明，实测在浅色底上等于看不见（截图核对过）。
                         r.fillRect(gx1, gy, 1.0, lineHeight)
