@@ -1966,7 +1966,12 @@ _drawBorder = opts.get("border", true)
                         if b > c1 { b = c1 }
                         if b <= a { continue }
                         string part = lines[li].slice(a, b - 1)
-                        float px = x + pad + gw + line_width_to(li, a) - scrollX
+                        // 片段下标是码点位（highlighter 用 line[i] 逐码点扫描），
+                        // 不能直接用 line_width_to（它按 UTF-8 字节/字符口径算），
+                        // 否则中文行里叠加的着色片段会错位 ⇒ 按码点前缀实测宽度。
+                        string prefix = lines[li].slice(0, a - 1)
+                        var[float, float](_pw, _ph) = _font.measureString(prefix)
+                        float px = x + pad + gw + _pw - scrollX
                         r.drawText(_font, part, r.snapX(px), r.snapY(ly), sp.color)
                     }
                 } else {
