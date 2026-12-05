@@ -1029,9 +1029,8 @@ _drawBorder = opts.get("border", true)
             int n = lines.len()
             if n < 2 { n = 2 }
             var[float, float](nw, _nh) = ff.measureString(_str(n))
-            // 右侧留白 14px（行号与正文之间）；开了折叠箭头再让出 16px
-            //（▾/▸ 画在行号左边，行号本身仍右对齐 ✓）。
-            return nw + 14.0 + (if showFoldArrows then 16.0 else 0.0)
+            // 右侧留白 14px（行号与正文之间）；开了折叠箭头再让出 14px 给折角
+            return nw + 14.0 + (if showFoldArrows then 14.0 else 0.0)
         }
         return 0.0
     }
@@ -1744,20 +1743,23 @@ _drawBorder = opts.get("border", true)
             var inside = contains(emx, emy)
             if inside { focus() } else { blur() }
             if inside and not draggingVScroll and not draggingHScroll {
-                // ★ 折叠箭头（2026-12-06）：点中行号栏左侧的 ▾/▸ 只切折叠，不动光标
-                if multiline and showFoldArrows
-                   and emx >= x + padX + 2.0 and emx <= x + padX + 18.0 {
+                // ★ 折叠折角（2026-12-06）：点中行号与正文之间的 ∨/› 只切折叠，不动光标
+                if multiline and showFoldArrows {
                     float gw0 = gutter_w()
-                    float visW0 = w - padX * 2.0 - sb_width()
-                    if wordWrap { visW0 = w - padX * 2.0 }
-                    ensure_layout(visW0 - gw0)
-                    int di0 = _int((emy - y - padX + scrollY) / lineHeight)
-                    if di0 >= 0 and di0 < drCount {
-                        int li0 = drLi[di0]
-                        if is_foldable(li0) {
-                            toggle_fold(li0)
-                            mouseDown = false
-                            return
+                    float zx0 = x + padX + gw0 - 22.0
+                    float zx1 = x + padX + gw0 - 2.0
+                    if emx >= zx0 and emx <= zx1 {
+                        float visW0 = w - padX * 2.0 - sb_width()
+                        if wordWrap { visW0 = w - padX * 2.0 }
+                        ensure_layout(visW0 - gw0)
+                        int di0 = _int((emy - y - padX + scrollY) / lineHeight)
+                        if di0 >= 0 and di0 < drCount {
+                            int li0 = drLi[di0]
+                            if is_foldable(li0) {
+                                toggle_fold(li0)
+                                mouseDown = false
+                                return
+                            }
                         }
                     }
                 }
@@ -2754,6 +2756,25 @@ _drawBorder = opts.get("border", true)
     }
 
     // ---- 多行渲染 ----
+    // 折叠折角（★ 2026-12-06）：半三角，不是实心三角 —— VS Code 就是这种「∨ / ›」。
+    //   down=true 画 ∨（展开态），false 画 ›（折叠态）。画两遍错开 1px = 2px 粗，
+    //   1px 细线在浅色底 + SSAA 下几乎看不见（缩进参考线踩过同一个坑）。
+    pri func _draw_chevron(Renderer r, float cx, float cy, bool down, Color c) {
+        r.setColor(c)
+        float s = 3.6
+        if down {
+            r.drawLine(cx - s, cy - s * 0.5, cx, cy + s * 0.7)
+            r.drawLine(cx, cy + s * 0.7, cx + s, cy - s * 0.5)
+            r.drawLine(cx - s + 1.0, cy - s * 0.5, cx + 1.0, cy + s * 0.7)
+            r.drawLine(cx + 1.0, cy + s * 0.7, cx + s + 1.0, cy - s * 0.5)
+        } else {
+            r.drawLine(cx - s * 0.5, cy - s, cx + s * 0.7, cy)
+            r.drawLine(cx + s * 0.7, cy, cx - s * 0.5, cy + s)
+            r.drawLine(cx - s * 0.5 + 1.0, cy - s, cx + s * 0.7 + 1.0, cy)
+            r.drawLine(cx + s * 0.7 + 1.0, cy, cx - s * 0.5 + 1.0, cy + s)
+        }
+    }
+
     pri func render_ml(Renderer r) {
         _font.setSSAA(r.getSSAA())   // 让 measureString 与 SSAA 绘制宽度一致，光标/选区对齐且不变形
         rebuild_lines()
@@ -2787,20 +2808,20 @@ _drawBorder = opts.get("border", true)
 
         // ---- 行号栏（画在选区/文字之前）----
         if gw > 0.0 {
+            // 开折叠箭头时，行号整体左让 14px，把"折角"放在行号与正文之间（VS Code 的位置）
+            float foldGap = if showFoldArrows then 14.0 else 0.0
             for firstLine : lastLineV - 1 to di2 {
                 if di2 >= drCount { break }
                 var lno = drLi[di2]
                 var num = _str(lno + 1)
                 var[float, float](nw, _nh0) = _font.measureString(num)
                 float ny = y + pad + di2 * lineHeight - scrollY
-                r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - nw), r.snapY(ny), gutterText)
-                // 折叠箭头（★ 2026-12-06）：在行号左侧留白里画 ▾（展开）/ ▸（折叠）。
-                //   点击命中在 process() 的 gutter 分支里，间距与这里保持同一套坐标。
+                r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - foldGap - nw), r.snapY(ny), gutterText)
+                // 折角（★ 2026-12-06，照 VS Code）：半三角「∨」展开 /「›」折叠，夹在行号与正文之间。
+                //   点击命中在 process() 的 gutter 分支里，与这里同一套坐标。
                 if showFoldArrows and is_foldable(lno) {
-                    float ccx = x + pad + 9.0
-                    float ccy = ny + lineHeight / 2.0
-                    r.drawTriangleC(ccx, ccy, 4.2, if is_folded(lno) then 90.0 else 180.0,
-                                    theme.withAlpha(txtColor, 130))
+                    _draw_chevron(r, x + pad + gw - 6.0 - foldGap / 2.0, ny + lineHeight / 2.0,
+                                  not is_folded(lno), theme.withAlpha(txtColor, 140))
                 }
             }
         }
