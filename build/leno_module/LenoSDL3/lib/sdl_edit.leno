@@ -426,6 +426,23 @@ _drawBorder = opts.get("border", true)
         scrollX = 0.0   // ★ 强制归零：避免短文本替换长文本时 scroll 残留导致显示不完整
         dirty = true; invalidate_sb(); adjust_scroll()
     }
+
+    // 滚到末尾（追加日志 / 终端输出后调用）。
+    // 为什么需要：`set_text` 会把光标复位到 (0,0)，多行 Edit 的视图也跟着回顶 ⇒
+    // 控制台每次追加都停在最上面，用户"点了运行却看不到输出"（实测）。
+    func scroll_to_bottom() {
+        rebuild_lines()          // set_text 只把 dirty 置位，行缓存要等渲染才重算 ⇒ 这里先重建
+        int ln = lines.len() - 1
+        // 文本以 \n 结尾时最后会多一个空行（日志追加的常态）⇒ 定位到最后一条**有内容**的行，
+        // 否则底部那一个空行会把真正的最后一行顶出可视区（实测只能看到半行）
+        if ln > 0 and lines[ln] == "" { ln = ln - 1 }
+        if ln < 0 { ln = 0 }
+        cursorLine = ln
+        cursorCol = if lines.len() > 0 then lines[ln].len() else 0
+        cursorPos = text.len()
+        adjust_scroll()
+        core.markFrameRedraw()
+    }
     func set_pos(float px, float py)    { x = px; y = py }
     // ★★ 2026-11-03 修「多行 Edit 滚轮/滚动条滚不动」（用户实测，抓日志定位）：
     //   父容器（VBox/HBox）**每帧 relayout 都会调 set_size**，即使尺寸一个像素都没变。
