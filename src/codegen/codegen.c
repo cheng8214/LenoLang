@@ -25,6 +25,17 @@ void codegen_init(CodeGen* gen, Chunk* chunk, Semantic* sem) {
     gen->dtor_temp_slot = -1;
     gen->suppress_multi_pop = 0;
     gen->mod_alias_count = 0;
+    // ★ 2026-12-05：**顶层代码**（main chunk）也要清零两张"槽位 → 声明类型"表。
+    //   此前只有函数入口（codegen_func.c 的 cg_*）memset 过，顶层从没清 ⇒ 栈上垃圾
+    //   被当成 TypeInfo* 解引用：
+    //     `for b to v { v = 9 }`（v 是顶层局部变量）在 gen_assign 里取
+    //     gen->decl_local_type[0] 得到 0x1c ⇒ cg_gen_typed_initializer 读 vt->kind 崩溃
+    //     （实测 build/leno.exe 直接跑该文件 8/8 SIGSEGV；
+    //       `--debug` / `--target=windows` 因 argv 不同、栈内容不同而偶发不崩；
+    //       命中入口缓存时跳过 codegen，所以"手动跑两次都没失败"）。
+    //   两张表都按槽位索引、槽位号在函数间复用 ⇒ 初始化时清零，函数入口再清一次。
+    memset(gen->decl_local_type, 0, sizeof(gen->decl_local_type));
+    memset(gen->ptr_decl_local, 0, sizeof(gen->ptr_decl_local));
 }
 
 void codegen_cleanup(CodeGen* gen) {
