@@ -368,6 +368,19 @@ export struct TabControl impl Widget, Themeable, Tickable {
     func get_active(): int { return _active }
     func tab_count(): int  { return _tabs.len() }
 
+    // 改某一页的标题（运行时改名 / 未保存标记都用它）—— 名字变了要重算宽度
+    func set_title(int idx, string t) {
+        if idx < 0 or idx >= _tabs.len() { return }
+        if _tabs[idx] == t { return }
+        _tabs[idx] = t
+        tabDirty = true
+        core.markFrameRedraw()
+    }
+    func get_title(int idx): string {
+        if idx < 0 or idx >= _tabs.len() { return "" }
+        return _tabs[idx]
+    }
+
     // ==================== 标签栏横向滚动（2026-12-06）====================
     // 标签总宽超过控件宽时可用：`is_scrollable()` 判有没有溢出、`get/set_scroll_x` 读写偏移、
     // `scroll_into_view` 把某页滚进可视区（`set_active` 已自动调用）。
