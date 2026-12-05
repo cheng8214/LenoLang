@@ -31,6 +31,17 @@ func check_eq(string got, string want, string what) {
 
 func key(int sc, int mod) { SDL3.testKeyDown(gWid, sc, mod) }
 
+// 生成 n 个四行块（用于折叠 + 滚动位置回归）
+func make_blocks(int n): string {
+    var t = ""
+    int i = 0
+    while i < n {
+        t = t + "block" + _str(i) + " {\n    a" + _str(i) + "\n    b" + _str(i) + "\n}\n"
+        i = i + 1
+    }
+    return t
+}
+
 // ================= ① 编程式 API + ② 查找（不依赖键盘，一次做完）=================
 func step_api() {
     var ed = gEd
@@ -98,6 +109,20 @@ func step_api() {
     ed.set_fold_arrows(true)
     check(ed.is_fold_arrows(), "set_fold_arrows(true)")
     // 保持开启：后面的折角悬停用例要用
+
+    // 折叠后的滚动位置（★ 用户实测：折一下就跑到文件末尾）
+    ed.set_text(make_blocks(60))
+    ed.scroll_to_line(200)
+    float sy0 = ed.get_scroll_y()
+    ed.fold_line(8)                       // 视口上方的一个块
+    float sy1 = ed.get_scroll_y()
+    check(sy1 < sy0 and (sy0 - sy1) < 3.0 * ed.get_line_height(),
+          "折叠上方块后视图锚定（" + _str(sy0) + "→" + _str(sy1) + "）")
+    ed.fold_all()
+    check(ed.get_scroll_y() <= ed.get_max_scroll_y() + 1.0,
+          "全部折叠后 scrollY 不超过新内容高（" + _str(ed.get_scroll_y())
+          + "/" + _str(ed.get_max_scroll_y()) + "）")
+    ed.unfold_all()
 }
 
 // ③ Shift 扩选：准备

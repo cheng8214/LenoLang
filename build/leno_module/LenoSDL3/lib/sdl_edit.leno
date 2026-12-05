@@ -318,18 +318,16 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func content_height(): float {
         rebuild_lines()
         if lines.len() == 0 { return lineHeight }
-        if wordWrap {
-            // ★ 2026-11-03 修「自动换行时滚不到最底」：
-            //   换行宽度必须是**扣掉竖滚动条**的宽度（visW），否则算出来的行数偏少
-            //   ⇒ 内容高偏小 ⇒ maxScroll 偏小 ⇒ 滚到底时最后一行还差一截 ✗
-            //   这里不直接调 sb_width()（它内部会再调 content_height ⇒ 无限递归），
-            //   而是沿用"上一次已经布局用的宽度" drVisW（0 = 还没排过 ⇒ 先用整宽兜底 ✓）
-            float ww = if drVisW > 0.0 then drVisW else (w - padX * 2.0)
-            if drDirty or drWrap != wordWrap { ensure_layout(ww) }
-            if drCount == 0 { return lineHeight }
-            return lineHeight * drCount
-        }
-        return lineHeight * lines.len()
+        // ★ 2026-12-06（折叠）：内容高必须按**显示行数**算，不能按逻辑行数。
+        //   折叠后逻辑行还在、显示行少了 ⇒ 按 lines.len() 算会把内容高算大：
+        //   maxScroll 偏大 → 折完之后 scrollY 不被夹住 ⇒ 视图直接跑到（旧的）最后面、
+        //   还能滚进一片空白区（用户实测："折一下就跑到文件末尾去了"）。
+        //   不换行且没折叠时 drCount == lines.len()，与老行为完全一致 ✓
+        float ww = if drVisW > 0.0 then drVisW else (w - padX * 2.0)
+        if ww <= 0.0 { ww = 1.0 }
+        if drDirty or drWrap != wordWrap { ensure_layout(ww) }
+        if drCount == 0 { return lineHeight }
+        return lineHeight * _float(drCount)
     }
 
     // ==================== 滚动 ====================
@@ -746,9 +744,46 @@ _drawBorder = opts.get("border", true)
     }
 
     // 折叠/展开后统一收尾（显示行表、滚动条、光标可见性）
-    pri func _fold_changed() {
+    // ★ 2026-12-06 修「折一下就跳到文件末尾」：折叠会**减少显示行**，如果只调 adjust_scroll，
+    //   scrollY 是按"光标可见"重算的、而内容高又刚变小 ⇒ 稍不注意就被夹到新的最底部；
+    //   而且折叠块在上方时，下面的内容会整片上移（等于又丢了位置）。
+    //   这里改成**锚定视口顶行**：先记下顶行是哪条逻辑行、它在屏幕上的 y（旧布局），
+    //   重建后把 scrollY 反推回去 —— 顶行原地不动，折完还在原地。
+    //   顶行若正好被折掉（折叠就发生在视口顶部），退回锚定折叠行本身。
+    pri func _fold_changed(int anchor) {
+        int topLi = -1
+        float screenY = 0.0
+        if multiline and drCount > 0 and scrollY > 0.0 {
+            int fi = _int(scrollY / lineHeight)
+            if fi < 0 { fi = 0 }
+            if fi >= drCount { fi = drCount - 1 }
+            topLi = drLi[fi]
+            screenY = _float(fi) * lineHeight - scrollY
+        } else {
+            screenY = _float(disp_row_of(anchor, 0)) * lineHeight - scrollY
+        }
         drDirty = true
-        invalidate_sb(); adjust_scroll()
+        invalidate_sb()
+        if multiline {
+            float provVisW = w - padX * 2.0
+            if provVisW <= 0.0 { provVisW = 1.0 }
+            ensure_layout(provVisW)
+            float tw = w - padX * 2.0 - sb_width() - gutter_w()
+            if tw <= 0.0 { tw = 1.0 }
+            ensure_layout(tw)
+            // 顶行还看得见就继续锚它（最稳）；被折掉就锚折叠行
+            int keep = anchor
+            if topLi >= 0 and topLi < drLCnt.len() and drLCnt[topLi] > 0 { keep = topLi }
+            float wantY = _float(disp_row_of(keep, 0)) * lineHeight
+            scrollY = wantY - screenY
+            float visH = h - padX * 2.0 - sb_height()
+            float maxSY = content_height() - visH
+            if maxSY < 0.0 { maxSY = 0.0 }
+            if scrollY > maxSY { scrollY = maxSY }
+            if scrollY < 0.0 { scrollY = 0.0 }
+        } else {
+            adjust_scroll()
+        }
         showCursor = true; blinkTime = core.getTicks()
         update_ime()
         core.markFrameRedraw()
@@ -790,7 +825,7 @@ _drawBorder = opts.get("border", true)
             cursorPos = col_to_pos(cursorLine, cursorCol)
             clear_sel()
         }
-        _fold_changed()
+        _fold_changed(line)
         if onFold != null { onFold(line, true) }
     }
 
@@ -798,7 +833,7 @@ _drawBorder = opts.get("border", true)
         ensure_fold()
         if line < 0 or line >= foldCollapsed.len() or not foldCollapsed[line] { return }
         foldCollapsed[line] = false
-        _fold_changed()
+        _fold_changed(line)
         if onFold != null { onFold(line, false) }
     }
 
@@ -813,7 +848,7 @@ _drawBorder = opts.get("border", true)
         for foldEnd.len() to i {
             if foldEnd[i] > i { foldCollapsed[i] = true }
         }
-        _fold_changed()
+        _fold_changed(cursorLine)
         if onFold != null { onFold(-1, true) }
     }
     func unfold_all() {
@@ -823,7 +858,7 @@ _drawBorder = opts.get("border", true)
             if foldCollapsed[i] { foldCollapsed[i] = false; did = true }
         }
         if did {
-            _fold_changed()
+            _fold_changed(cursorLine)
             if onFold != null { onFold(-1, false) }
         }
     }
@@ -1327,9 +1362,17 @@ _drawBorder = opts.get("border", true)
         float gw = gutter_w()
         if multiline {
             rebuild_lines()
+            // ★ 2026-12-06（折叠）：候选框要按**显示行**定位 —— 折叠把上面的行藏起来后，
+            //   逻辑行号 * 行高 会把候选框放到实际光标下面去。
+            float provW = w - pad * 2.0
+            if provW <= 0.0 { provW = 1.0 }
+            ensure_layout(provW)
+            float tw = w - pad * 2.0 - sb_width() - gw
+            if tw <= 0.0 { tw = 1.0 }
+            ensure_layout(tw)
             cx = x + pad + gw + line_width_to(cursorLine, cursorCol) - scrollX
             rx = _int(x)
-            ry = _int(y + pad + cursorLine * lineHeight - scrollY)
+            ry = _int(y + pad + _float(disp_row_of(cursorLine, cursorCol)) * lineHeight - scrollY)
             rw = _int(w)
             rh = _int(lineHeight)
         } else {
