@@ -172,6 +172,35 @@ main() {
     eqInt(if isNullScore[1] then 1 else 0, 1, "第 2 行 score 是 NULL")
     eqInt(if scores[2] < -900.0 then 1 else 0, 0, "第 3 行 score 是 0.0（不是 NULL）")
 
+    // ---- bind(bool) 必须落库为 0/1；不支持的实参类型必须响亮（2026-12-05 压测）----
+    //   修前 `bind(any)` 没有 bool 分支 ⇒ 返回 MISMATCH(20)，而 `queryWithParams`
+    //   **忽略返回值** ⇒ 占位符保持未绑定，SQLite 按 NULL 处理 ⇒ `[true]` 静默存成 NULL ✗
+    var bst = d.prepare("INSERT INTO t VALUES (?, ?, ?)")
+    eqInt(bst.bind(1, true), 0, "bind(bool) 返回 OK（不再是 MISMATCH）")
+    bst.bind(2, "bool-row")
+    bst.bind(3, 0.0)
+    eqInt(bst.step(), 101, "bool 行插入完成")
+    bst.finalize()
+    d.queryWithParams("INSERT INTO t VALUES (?, ?, ?)", [false, "qp-row", 0.0], func(Statement s) { return true })
+
+    var bsel = d.prepare("SELECT id, name FROM t WHERE name IN ('bool-row', 'qp-row') ORDER BY name")
+    Array[int] boolIds = []
+    bsel.forEach(func(Statement s) {
+        boolIds.add(s.column_value(0) as int)
+        return true
+    })
+    eqInt(boolIds.len(), 2, "bool 两行都写进去了")
+    eqInt(boolIds[0], 1, "true ⇒ 1（不是 NULL）")
+    eqInt(boolIds[1], 0, "false ⇒ 0（不是 NULL）")
+
+    var threwBind = false
+    try {
+        d.queryWithParams("INSERT INTO t VALUES (?, ?, ?)", [[1, 2], "bad", 0.0], func(Statement s) { return true })
+    } catch eBind {
+        threwBind = true
+    }
+    eqBool(threwBind, true, "不支持的实参类型（Array）必须抛错，不能静默存 NULL")
+
     d.close()
 
     // ---- queryAll：同样不再压平（NULL ⇒ null，INTEGER ⇒ int）----

@@ -153,10 +153,18 @@ export struct Statement {
     }
 
     // 通用绑定方法（自动根据类型选择）
-    // 支持 int, float, string, null
+    // 支持 int, float, string, null, **bool（转 0/1）**
+    //   ★ 2026-12-05（压测）：原来没有 bool 分支 ⇒ 返回 MISMATCH(20)，而
+    //     `queryWithParams` 忽略返回值 ⇒ 占位符**保持未绑定**，SQLite 把未绑定参数当 NULL ⇒
+    //     `queryWithParams("INSERT ... VALUES (?)", [true])` **静默存成 NULL** ✗
     func bind(int idx, any value): int {
         if not ok { return ResultCode.MISUSE }
         switch value {
+            case is bool {
+                // SQLite 没有 boolean 类型：true/false → 1/0
+                bool b = value as bool
+                return core.lib().sqlite3_bind_int64(handle, idx, if b then 1 else 0)
+            }
             case is int {
                 return core.lib().sqlite3_bind_int64(handle, idx, value as int)
             }
@@ -467,7 +475,16 @@ export struct Database {
     func queryWithParams(string sql, Array params, RowCallback cb): int {
         Statement stmt = prepare(sql)
         for params.len() to i {
-            stmt.bind(i + 1, params[i])
+            // ★ 2026-12-05（压测）：**绑定失败必须响亮** —— 原来忽略返回值，
+            //   而 SQLite 对"没绑定的占位符"按 NULL 处理 ⇒ 不支持的实参类型
+            //   （bool / struct / Array / Ptr）会**静默变成 NULL 存进库** ✗
+            int brc = stmt.bind(i + 1, params[i])
+            if brc != ResultCode.OK {
+                stmt.finalize()
+                throw "queryWithParams：第 " + _str(i + 1) + " 个参数绑定失败（rc=" + _str(brc)
+                      + "，类型 " + type(params[i]) + "）—— 支持 int / float / string / bool / null；"
+                      + "BLOB 请用 stmt.bind_blob()"
+            }
         }
         int rc = stmt.forEach(cb)
         stmt.finalize()
@@ -550,8 +567,8 @@ export struct Database {
     //
     // 口径：
     //   · 列 = 字段名，按**声明顺序**；表名由调用方给（不做转义 —— 别把用户输入拼进来）；
-    //   · 值走 `bind()` 自动分派 int / float / string / null；**bool 先转 0/1**
-    //     （`bind` 的 switch 没有 bool 分支，不转会得到 MISMATCH）；
+    //   · 值走 `bind()` 自动分派 int / float / string / null（bool 也已支持，转 0/1 —— 2026-12-05）；
+    //     这里仍显式转一次只是保留"写入口径可见"，两种写法结果一致；
     //   · `skip` 给自增主键 / 创建时间这类不该由调用方写的列；
     //   · 失败一律 `Result.err` 并带 SQLite 原话（与 `execResult` 同口径）。
     func insert(string table, any rec, Array[string]? skip = null): Result[int] {
