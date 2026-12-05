@@ -693,6 +693,12 @@ export struct TreeView impl Widget, Themeable, Tickable {
 
     func on_change(func(Array[int]):void cb) { onChange = cb }
 
+    // ★ 2026-12-06：每次**点中节点**都回调（on_change 只在选中项变化时触发 ⇒ 再点同一个
+    //   节点一声不响：LenoIDE "关掉标签后点同一个文件打不开，先点别的再点它才行"就是这个）。
+    //   箭头展开/勾选框不触发（那是它们自己的语义）。
+    pri func(int):void onClick
+    func on_click(func(int):void cb) { onClick = cb }
+
     // ==================== 焦点与键盘（供窗口的"焦点链"调用 ✓ 2026-10-13 第七批）====================
     //   语义：↑/↓ 在**可见行**里移动（`flatten()` 出来的 `flatIds` ✓）、Home/End 首末、
     //     → 展开当前节点、← 收起当前节点、**Enter = 激活**（新增 `on_activate` ✓ 与 ListBox 同款 ✓）
@@ -869,6 +875,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
             }
             bool ctrl = (ev.keyMod() & 64) != 0 or (ev.keyMod() & 128) != 0
             _select(id, ctrl)
+            if onClick != null { onClick(id) }   // 每次点中都回调（与"选中变化"分开）
         }
     }
 
