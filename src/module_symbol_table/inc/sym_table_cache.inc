@@ -6,7 +6,15 @@
 // ⚠ 版本号登记表：LenoDocsSrc/site/单一事实来源与重复实现收敛.html 第七节
 //   （只覆盖符号表缓存；2026-09-16 撞过车：与上游都用 v23 但格式不同）
 #define LENOSYMC_MAGIC   0x4D59534C  // "LSYM" little-endian
-#define LENOSYMC_VERSION 0x0000003B  // v59 (2026-12-04): ModuleStructField 在 `line` 之后追加
+#define LENOSYMC_VERSION 0x0000003C  // v60 (2026-12-05): 依赖段从「直接依赖（路径 + 哈希）」
+                                     //   改成「编译时源码闭包快照（路径 + 大小 + 哈希）」。
+                                     //   为什么：旧判定在缓存命中时去读依赖**当前**的 .lenomc
+                                     //   头快照 —— 依赖若在本轮先被重编译（入口先 import 它、
+                                     //   后 import 本模块），读到的是**刷新后**的快照 ⇒ 旧符号表
+                                     //   （旧 struct 字段表）被判有效 ⇒ 编译期字段索引与运行期
+                                     //   布局错位（实测 IdeApp 加字段后读新字段拿到 console）。
+                                     //   闭包快照是"本模块扫描那一刻"的事实，与 import 顺序无关。
+                                     //   v59 (2026-12-04): ModuleStructField 在 `line` 之后追加
                                      //   `array_dim`（u32）：cstruct 数组字段维度（`u8 data[32]`）。
                                      //   跨模块 `buf.data[0]` 此前被当标量 int ⇒ 编译错；
                                      //   旧缓存缺这段 ⇒ 必须整体失效重扫。
@@ -321,6 +329,73 @@ break;
 // （原先这里有一份自己的「文本模式读文件 + 算哈希」实现，2026-09-16 收敛到 serialize.c 的
 //   module_source_snapshot_now —— 见 LenoDocsSrc/site/单一事实来源与重复实现收敛.html 的 Phase 3）
 
+static char* sym_cache_path_for(const char* full_path);   // 定义在本文件末尾
+
+// 读 .lenosymc 头：自身源快照 + 编译时闭包快照（LenoCacheDepReader 实现；
+// 与写端同为**本机字节序**，见 sym_cache_serialize 的 fwrite）。
+// 返回 0=成功（调用方 free），-1=缺失 / 版本或 exe 指纹不符 / 内容损坏
+static int sym_cache_read_header_snaps(const char* src_path,
+                                       uint64_t* out_self_size, uint64_t* out_self_hash,
+                                       LenoCacheSourceSnap** out_deps, int* out_dep_count) {
+    *out_deps = NULL;
+    *out_dep_count = 0;
+    if (!src_path) return -1;
+    char* cache_path = sym_cache_path_for(src_path);
+    if (!cache_path) return -1;
+    FILE* f = NULL;
+#ifdef _WIN32
+    {
+        int wl = MultiByteToWideChar(CP_UTF8, 0, cache_path, -1, NULL, 0);
+        if (wl > 0) {
+            wchar_t* wp = (wchar_t*)malloc(wl * sizeof(wchar_t));
+            if (wp) {
+                MultiByteToWideChar(CP_UTF8, 0, cache_path, -1, wp, wl);
+                f = _wfopen(wp, L"rb");
+                free(wp);
+            }
+        }
+    }
+#else
+    f = fopen(cache_path, "rb");
+#endif
+    free(cache_path);
+    if (!f) return -1;
+
+    uint32_t magic = 0, version = 0, dep_count = 0;
+    uint64_t src_hash = 0, src_size = 0, bin_fp = 0;
+    int ok = fread(&magic, 4, 1, f) == 1 && fread(&version, 4, 1, f) == 1 &&
+             fread(&src_hash, 8, 1, f) == 1 && fread(&src_size, 8, 1, f) == 1 &&
+             fread(&bin_fp, 8, 1, f) == 1;
+    if (ok && (magic != LENOSYMC_MAGIC || version != LENOSYMC_VERSION)) ok = 0;
+    if (ok) {
+        uint64_t cur_fp = cache_runtime_binary_fingerprint();
+        if (cur_fp == 0 || cur_fp != bin_fp) ok = 0;
+    }
+    if (ok) ok = fread(&dep_count, 4, 1, f) == 1;
+    if (ok && dep_count > 100000u) ok = 0;   // 损坏的计数：别拿它去 calloc
+
+    LenoCacheSourceSnap* deps = NULL;
+    if (ok && dep_count > 0) {
+        deps = (LenoCacheSourceSnap*)calloc(dep_count, sizeof(LenoCacheSourceSnap));
+        if (!deps) ok = 0;
+        for (uint32_t i = 0; ok && i < dep_count; i++) {
+            deps[i].path = sym_cache_read_string(f);
+            if (!deps[i].path || fread(&deps[i].size, 8, 1, f) != 1 ||
+                fread(&deps[i].hash, 8, 1, f) != 1) ok = 0;
+        }
+    }
+    fclose(f);
+    if (!ok) {
+        leno_cache_closure_free(deps, (int)dep_count);
+        return -1;
+    }
+    if (out_self_size) *out_self_size = src_size;
+    if (out_self_hash) *out_self_hash = src_hash;
+    *out_deps = deps;
+    *out_dep_count = (int)dep_count;
+    return 0;
+}
+
 // 序列化 ModuleSymbolTable 到文件
 static int sym_cache_serialize(const char* cache_path, ModuleSymbolTable* table,
                                uint64_t src_hash, uint64_t src_size) {
@@ -329,6 +404,22 @@ static int sym_cache_serialize(const char* cache_path, ModuleSymbolTable* table,
     // （在打开文件**之前**算：失败时不留下半截文件。）
     uint64_t bin_fp = cache_runtime_binary_fingerprint();
     if (bin_fp == 0) return -1;
+
+    // ★ v60（2026-12-05）：依赖段 = 「编译时源码闭包快照」（路径 + 大小 + 哈希）。
+    //   为什么不再写「直接依赖的哈希」：旧判定在命中时拿它和依赖**当前**源码比，闭包那一半
+    //   又要去读依赖当前的 .lenomc 头 —— 依赖若本轮先被重编译、头已刷新，旧符号表就会被
+    //   误判有效（实测：IdeApp 中间加字段后，ui 模块仍用旧字段索引 ⇒ 读新字段拿到 console）。
+    //   闭包快照是**本模块扫描那一刻**的事实 ⇒ 与 import 顺序无关。
+    //   任一依赖的 .lenosymc 读不到（缺失/版本不符/损坏）⇒ 不写缓存（fail-closed）。
+    LenoCacheSourceSnap* deps = NULL;
+    int dep_count = 0;
+    if (table->dep_count > 0) {
+        if (leno_cache_closure_collect((const char* const*)table->dep_paths, table->dep_count,
+                                      sym_cache_read_header_snaps, &deps, &dep_count) != 0) {
+            return -1;
+        }
+    }
+
     // 延迟创建缓存目录：set_cache_dir 只记路径，真到写 .lenosymc 这一刻才建
     module_loader_ensure_cache_dir();
 #ifdef _WIN32
@@ -340,7 +431,10 @@ static int sym_cache_serialize(const char* cache_path, ModuleSymbolTable* table,
 #else
     FILE* f = fopen(cache_path, "wb");
 #endif
-    if (!f) return -1;
+    if (!f) {
+        leno_cache_closure_free(deps, dep_count);
+        return -1;
+    }
 
     uint32_t magic = LENOSYMC_MAGIC;
     uint32_t version = LENOSYMC_VERSION;
@@ -350,16 +444,15 @@ static int sym_cache_serialize(const char* cache_path, ModuleSymbolTable* table,
     fwrite(&src_size, 8, 1, f);
     fwrite(&bin_fp, 8, 1, f);   /* §8.112：运行中 exe 的指纹（见 v26 的说明） */
 
-    // 依赖模块路径及源哈希（用于传递依赖缓存失效判定）
-    uint32_t dc = (uint32_t)table->dep_count;
+    // 编译时源码闭包快照（v60）：逐项 = 路径 + 源大小 + 源哈希
+    uint32_t dc = (uint32_t)dep_count;
     fwrite(&dc, 4, 1, f);
-    for (uint32_t i = 0; i < dc; i++) {
-        sym_cache_write_string(f, table->dep_paths[i]);
-        // 依赖源文件当前哈希（统一实现 module_source_snapshot_now；取不到就写 0 ⇒ 读出来必然不符 ⇒ 失效）
-        uint64_t dep_hash = 0;
-        module_source_snapshot_now(table->dep_paths[i], NULL, &dep_hash);
-        fwrite(&dep_hash, 8, 1, f);
+    for (int i = 0; i < dep_count; i++) {
+        sym_cache_write_string(f, deps[i].path);
+        fwrite(&deps[i].size, 8, 1, f);
+        fwrite(&deps[i].hash, 8, 1, f);
     }
+    leno_cache_closure_free(deps, dep_count);
 
 
 
@@ -957,33 +1050,34 @@ static int sym_cache_deserialize(const char* cache_path, ModuleSymbolTable* tabl
     }
 #endif
 
-    // 依赖模块源文件哈希检查（传递依赖缓存失效判定）
+    // 编译时源码闭包快照（v60）：逐项 = 路径 + 源大小 + 源哈希，与**当前源码**比对。
+    //   ★ 不再「读依赖当前的 .lenomc 头 + 依赖当前源码」那套：依赖可能在本轮先被重编译、
+    //     缓存头已刷新 ⇒ 旧符号表（旧 struct 字段表）会被误判有效 ⇒ 编译期字段索引与运行期
+    //     布局错位（实测 IdeApp 加字段后读新字段拿到 console）。闭包快照是扫描那一刻的事实。
     uint32_t dc;
     if (fread(&dc, 4, 1, f) != 1) { fclose(f); return -1; }
-    for (uint32_t i = 0; i < dc; i++) {
-        char* dep_path = sym_cache_read_string(f);
-        if (!dep_path) { fclose(f); return -1; }
-        uint64_t dep_stored_hash;
-        if (fread(&dep_stored_hash, 8, 1, f) != 1) { free(dep_path); fclose(f); return -1; }
-        // 依赖快照是否仍成立（统一实现，见 Phase 3）：本格式只存了哈希、没存大小 ⇒ check_size=0；
-        // 依赖源不存在 / 读不出来同样判失效（fail-closed，与模块缓存方向一致）
-        if (!module_source_snapshot_matches(dep_path, 0, dep_stored_hash, 0)) {
-            free(dep_path); fclose(f); return -1;
+    if (dc > 100000u) { fclose(f); return -1; }   // 损坏的计数：别拿它去 calloc
+    LenoCacheSourceSnap* snaps = NULL;
+    if (dc > 0) {
+        snaps = (LenoCacheSourceSnap*)calloc(dc, sizeof(LenoCacheSourceSnap));
+        if (!snaps) { fclose(f); return -1; }
+        for (uint32_t i = 0; i < dc; i++) {
+            snaps[i].path = sym_cache_read_string(f);
+            if (!snaps[i].path || fread(&snaps[i].size, 8, 1, f) != 1 ||
+                fread(&snaps[i].hash, 8, 1, f) != 1) {
+                leno_cache_closure_free(snaps, (int)dc);
+                fclose(f);
+                return -1;
+            }
         }
-        // ★ 2026-11-29：只比「直接依赖」的源码**不够** —— 改的是**叶子模块**时（例：给 SDL3 的
-        //   `sdl_overlay_dialog.leno` 里的 struct 加一个字段），直接依赖 `SDL3.leno` 的源码
-        //   根本没变 ⇒ 这里判"缓存有效" ⇒ 反序列化出**旧的 struct 成员表**，与重编后的新定义
-        //   在类型表里撞车：「跨模块同名struct 'OverlayDialog' … 成员不完全相同」
-        //   （实测：不删缓存编译报 8 处，删缓存即好 ✓）
-        //   ⇒ 按 .lenomc 的依赖清单递归校验一遍（与模块缓存同一口径，见
-        //     `module_cache_deps_closure_valid_for`）。
-        if (!module_cache_deps_closure_valid_for(dep_path)) {
-            free(dep_path); fclose(f); return -1;
-        }
-        // 记录依赖路径到 table（供上层传递依赖收集使用）
-        module_symbol_table_add_dep(table, dep_path);
-        free(dep_path);
     }
+    int deps_ok = (dc == 0) || leno_cache_closure_valid(snaps, (int)dc);
+    if (deps_ok) {
+        // 记录依赖路径到 table（供上层传递依赖收集使用）
+        for (uint32_t i = 0; i < dc; i++) module_symbol_table_add_dep(table, snaps[i].path);
+    }
+    leno_cache_closure_free(snaps, (int)dc);
+    if (!deps_ok) { fclose(f); return -1; }
 
     // 验证通过，开始反序列化符号表
 

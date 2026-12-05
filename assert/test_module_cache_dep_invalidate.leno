@@ -67,6 +67,13 @@ func entry_layout():string {
     return "import \"lib/app.leno\" as app\n\nmain() {\n    print(\"TAG=\" + app.get())\n}\n"
 }
 
+// 场景 4 的入口：**先 import 叶子 base，再 import app**。
+// 这是 LenoIDE 的真实顺序（ide.leno 先 import app/app_ctx.leno，后 import ui/*.leno）：
+// 叶子 base 在本轮先被重编译、缓存头先被刷新，轮到 app 校验时看到的已经是新快照。
+func entry_layout_leaf_first():string {
+    return "import \"lib/base.leno\" as base\nimport \"lib/app.leno\" as app\n\nmain() {\n    print(\"TAG=\" + app.get())\n    var p = base.make()\n    print(\"BASE=\" + p.x)\n}\n"
+}
+
 // 断言输出里出现了 TAG=<want>。
 // 取值刻意避开前缀关系（11/22、101/202），免得 "TAG=1" 被 "TAG=11" 误命中。
 func expect_tag(string out, int want, string tag) {
@@ -134,10 +141,32 @@ main() {
     files.write(base3, layout_base("y_first"))
     expect_tag(ce.expect_ok(e3, "场景3-改字段顺序", ""), 8, "场景3-改字段顺序")
 
-    // 清理（含两处 .lenocache）
+    // ================= 场景 4：同一轮里叶子模块**先被刷新**（2026-12-05，LenoIDE 实测）=================
+    // 场景 3 能过，靠的是「base 还没被重编译时先校验到 app」这个**顺序**。入口一旦先 import base，
+    // 依赖快照就已经被刷新成新值 —— 旧判定当场读它，自然判"成立" ⇒ app 复用旧字段索引。
+    // 实测（LenoIDE）：IdeApp 中间加一个 newDialog 字段后，ui 模块读到的却是 console。
+    // 正确判据必须用「父模块**编译那一刻**」的快照（v61 起写进缓存头），与 import 顺序无关。
+    var w4 = dirs.join(_tmpdir(), "leno_cache_dep_layout_leaf_first")
+    dirs.delete(w4)
+    dirs.mkdir_p(dirs.join(w4, "lib"))
+
+    var e4 = dirs.join(w4, "main.leno")
+    var base4 = dirs.join(dirs.join(w4, "lib"), "base.leno")
+    files.write(e4, entry_layout_leaf_first())
+    files.write(dirs.join(dirs.join(w4, "lib"), "mid.leno"), layout_mid())
+    files.write(dirs.join(dirs.join(w4, "lib"), "app.leno"), layout_app())
+    files.write(base4, layout_base("x_first"))
+
+    expect_tag(ce.expect_ok(e4, "场景4-首跑", ""), 8, "场景4-首跑")
+    // 只改 base 的字段顺序；base 在入口里**排在 app 前面** ⇒ 本轮先被重编译
+    files.write(base4, layout_base("y_first"))
+    expect_tag(ce.expect_ok(e4, "场景4-叶子先刷新", ""), 8, "场景4-叶子先刷新")
+
+    // 清理（含三处 .lenocache）
     dirs.delete(w1)
     dirs.delete(w2)
     dirs.delete(w3)
+    dirs.delete(w4)
 
     print("test_module_cache_dep_invalidate passed")
 }

@@ -471,7 +471,16 @@
 // v45（2026-11-09）：OP_STRUCT_DEF 的字段元数据多一个 `element_struct_name`
 //   （见 LENO_BIN_VERSION v3.2.29）。模块字节码里是同一份布局 ⇒ 必须同步升，
 //   否则旧 .lenomc 会被当成新格式读，字段定义整体错位。
-#define LENO_MODCACHE_VERSION  0x0000003D  // v60 - 别名符号新增泛型形参名
+// v61（2026-12-05）：header 的依赖段从「u32 数量 + 逐项路径」改成
+//   「u32 数量 + 逐项（路径 + 源文件大小 u64 + 源文件哈希 u64）」，且列表内容从
+//   **直接依赖**改成**编译那一刻的整条源码闭包快照**。
+//   为什么必须（实测，LenoIDE）：旧判定是「读依赖**当前**的 .lenomc 头 vs 依赖当前源码」。
+//   当依赖在**同一轮里先被重编译**（入口先 import 它、后 import 父模块）时，读到的是
+//   刚刷新的快照 ⇒ 判"成立" ⇒ 父模块旧字节码被复用（IdeApp 中间加一个字段后，读新字段
+//   拿到的是 console 的 Edit）。闭包快照是父模块**编译时**的事实，与 import 顺序无关。
+//   旧缓存里没有这段 ⇒ 必须整体失效重编。
+#define LENO_MODCACHE_VERSION  0x0000003E  // v61 - 依赖段改为「源码闭包快照」（路径+大小+哈希）
+                                           // v60 - 别名符号新增泛型形参名
                                            //   （ModuleAliasSymbol.type_params/type_param_count）：
                                            //   跨模块 `use m.Stack` 才认得出"这是泛型别名" ✓
                                            //   ⇒ 旧缓存里的别名条目少这段，必须重编
@@ -746,11 +755,37 @@ int module_cache_read_source_snapshot(const char* cache_dir, const char* src_pat
 int module_source_snapshot_matches(const char* src_path, uint64_t size, uint64_t hash,
                                    int check_size);
 
-// ③b 从某模块源码出发，按 .lenomc 的依赖清单**递归**校验整条依赖闭包是否仍成立。
-//    符号表缓存（.lenosymc）用它 —— 它自己只存了「直接依赖」的哈希，改叶子模块时判不出来
-//    （详见 serialize.c 里该函数的注释）。
-//    返回 1=成立，0=失效（读不到依赖清单同样判失效，fail-closed ✓）
-int module_cache_deps_closure_valid_for(const char* src_path);
+// ③b 缓存依赖的「源码闭包快照」（2026-12-05 起 .lenomc / .lenosymc 共用同一段落布局）
+//
+// 为什么不再用「递归去读依赖的缓存头」：那是**现场**事实，依赖可能在本轮先被重编译、
+// 缓存头已被刷新 ⇒ 旧父缓存照样被判有效（详见 serialize.c 里 LenoCacheSourceSnap 的注释）。
+// 现在每个缓存头直接存「编译时看到的整条源码闭包」（每项 path/size/hash），校验时逐项
+// 与**当前源码**比对 —— 不受 import 顺序影响，也不需要递归。
+typedef struct LenoCacheSourceSnap {
+    char* path;        // 源文件绝对路径（malloc，见 leno_cache_closure_free）
+    uint64_t size;     // 编译时该源文件的大小（stat 的磁盘字节数）
+    uint64_t hash;     // 编译时该源文件的内容哈希（文本模式 + FNV-1a）
+} LenoCacheSourceSnap;
+
+// 读某个模块的缓存头，取出「它自己」+「它编译时的闭包快照」：
+//   out_self_size/out_self_hash  = 该模块自身源码的编译时快照
+//   out_deps/out_dep_count       = 它记录下的整条闭包（不含自己）
+// 返回 0=成功（调用方 free），-1=缓存不存在 / 版本不符 / 指纹不符 / 内容损坏
+typedef int (*LenoCacheDepReader)(const char* src_path,
+                                  uint64_t* out_self_size, uint64_t* out_self_hash,
+                                  LenoCacheSourceSnap** out_deps, int* out_dep_count);
+
+// 合并「直接依赖自身快照 + 直接依赖记录的闭包快照」⇒ 去重后的完整闭包。
+// ⚠ 只展开一层就够：每个缓存头的依赖段**本身就是闭包**（不是直接依赖）。
+// 返回 0=成功（out_entries 由 leno_cache_closure_free 释放），-1=任一依赖读不到（fail-closed）
+int leno_cache_closure_collect(const char* const* direct_paths, int direct_count,
+                               LenoCacheDepReader reader,
+                               LenoCacheSourceSnap** out_entries, int* out_count);
+
+// 逐项与当前源码比对：任何一项变了（或源文件读不到）⇒ 0=失效
+int leno_cache_closure_valid(const LenoCacheSourceSnap* entries, int count);
+
+void leno_cache_closure_free(LenoCacheSourceSnap* entries, int count);
 
 // ④ 取「**运行中的可执行文件**」的指纹（size + mtime + 内容 FNV-1a）。
 //    返回 >0 = 指纹；0 = 取不到（调用方必须按 fail-closed 处理：把缓存判为失效）。

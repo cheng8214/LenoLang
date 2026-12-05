@@ -2646,6 +2646,12 @@ char* module_cache_path_for(const char* full_path, const char* cache_dir) {
     return path;
 }
 
+// 读 .lenomc 头（自身快照 + 编译时闭包快照）—— 定义在下方「源码闭包快照」一节，
+// 这里前向声明：序列化时要用它把直接依赖的闭包合并进自己的 header。
+static int module_cache_read_header(const char* src_path,
+                                    uint64_t* out_self_size, uint64_t* out_self_hash,
+                                    LenoCacheSourceSnap** out_deps, int* out_dep_count);
+
 // 序列化单个模块到缓存文件
 // 依赖的其他模块以 CONST_TAG_MODULE_REF（仅路径）形式存储，路径收集到 header
 SerializeResult module_cache_serialize(const char* cache_path, ObjModule* mod, const char* source) {
@@ -2700,6 +2706,23 @@ SerializeResult module_cache_serialize(const char* cache_path, ObjModule* mod, c
         return SERIALIZE_ERR_FORMAT;
     }
 
+    // ★ 依赖段 = 「编译时看到的整条源码闭包快照」（2026-12-05，格式 v61）
+    //   为什么不能只写直接依赖的路径：父缓存校验时必须拿「父模块**编译那一刻**」的依赖
+    //   快照去比；现场去读依赖的缓存头会被"依赖本轮先被重编译、头已刷新"污染
+    //   （详见 leno_cache_closure_collect 的注释）。这里就地把闭包固化进 header。
+    //   直接依赖的缓存头在本轮都已校验/刚写完 ⇒ 它们记录的快照描述的就是当前源码。
+    LenoCacheSourceSnap* closure = NULL;
+    int closure_count = 0;
+    if (cache_dep_count > 0) {
+        if (leno_cache_closure_collect((const char* const*)cache_dep_paths, cache_dep_count,
+                                      module_cache_read_header, &closure, &closure_count) != 0) {
+            wb_free(&wb_body);
+            cache_dep_paths_clear();
+            clear_serialized_modules();
+            return SERIALIZE_ERR_FORMAT;   // fail-closed：依赖快照取不全 ⇒ 不写缓存
+        }
+    }
+
     // §8.112：把「运行中 exe 的指纹」写进 header —— 模块字节码里同样烙着**编译期决策**
     // （native 方法签名 / 模块常量 / 实例方法表 / 求值语义），而这些东西**没有源文件**
     // ⇒ 只看 src_hash + dep_hash 会漏掉整类失效输入（实测事故见 §8.111 / §8.112：
@@ -2707,13 +2730,14 @@ SerializeResult module_cache_serialize(const char* cache_path, ObjModule* mod, c
     // 取不到指纹（返回 0）就不写这份缓存：fail-closed，宁可重编译。
     uint64_t bin_fp = cache_runtime_binary_fingerprint();
     if (bin_fp == 0) {
+        leno_cache_closure_free(closure, closure_count);
         wb_free(&wb_body);
         cache_dep_paths_clear();
         clear_serialized_modules();
         return SERIALIZE_ERR_FORMAT;
     }
 
-    // 组装最终文件：header + dep_count + dep_paths + body
+    // 组装最终文件：header + dep_count + 逐项（路径 + 源大小 + 源哈希） + body
     WriteBuffer wb;
     wb_init(&wb);
     wb_write_u32(&wb, LENO_MODCACHE_MAGIC);
@@ -2721,12 +2745,15 @@ SerializeResult module_cache_serialize(const char* cache_path, ObjModule* mod, c
     wb_write_u64(&wb, src_hash);
     wb_write_u64(&wb, src_size);
     wb_write_u64(&wb, bin_fp);
-    wb_write_u32(&wb, (uint32_t)cache_dep_count);
-    for (int i = 0; i < cache_dep_count; i++) {
-        wb_write_string(&wb, cache_dep_paths[i], (uint32_t)strlen(cache_dep_paths[i]));
+    wb_write_u32(&wb, (uint32_t)closure_count);
+    for (int i = 0; i < closure_count; i++) {
+        wb_write_string(&wb, closure[i].path, (uint32_t)strlen(closure[i].path));
+        wb_write_u64(&wb, closure[i].size);
+        wb_write_u64(&wb, closure[i].hash);
     }
     wb_write(&wb, wb_body.data, wb_body.size);
 
+    leno_cache_closure_free(closure, closure_count);
     wb_free(&wb_body);
     cache_dep_paths_clear();
     clear_serialized_modules();
@@ -2850,28 +2877,107 @@ int module_source_snapshot_matches(const char* src_path, uint64_t size, uint64_t
 }
 
 // ============================================================================
-// 依赖闭包校验 —— 模块缓存失效判定里「传递」的那一半
+// 缓存依赖的「源码闭包快照」—— .lenomc / .lenosymc 共用的失效判据（2026-12-05）
 //
-// 缺陷（2026-11-08 实测）：.lenomc 的依赖清单只记**直接依赖**（序列化时出现的
-// CONST_TAG_MODULE_REF 路径）。当接口经由**中间层再导出**间接变化、源码却没变时
-// （最典型：base 定义 Pt ← mid 只 `use base.Pt` 再导出 ← app 只用 mid ← top 为入口），
-// 只改 base 的 struct **字段顺序/布局**（函数体一字不动）⇒ app 的缓存仍命中 ⇒
-// 旧字段索引被复用 ⇒ **静默读错字段**（实测输出 1，期望 8）。
+// 缺陷（实测，LenoIDE）：旧判据是「父缓存校验时，读依赖**当前**的缓存头快照，再拿它
+//   和依赖当前源码比」。这中间有个前提 ——「依赖的缓存头还是编译父模块时那份」。
+//   前提不成立时整条链失效：
+//     · ide.leno 先 import app/app_ctx.leno（IdeApp 中间加了一个 newDialog 字段）
+//       ⇒ 本轮先重编译它、缓存头刷成新快照；
+//     · 再轮到 ui/*.leno 校验缓存 ⇒ 读到的正是**刚刷新**的 app_ctx 快照 ⇒ 判"成立"
+//       ⇒ ui 模块的旧字节码被复用 ⇒ 旧字段索引配新结构体布局 ⇒ 读新字段拿到 console。
+//   ⇒ 依赖快照必须是「父模块**编译那一刻**」的事实，不能现场去问依赖（它可能已被刷新）。
 //
-// 为什么不引入「接口指纹」：那需要一套新的权威实现枚举导出函数签名 / struct 字段布局
-// （含再导出）/ enum 值 / face / 默认值 / export_mappings，漏一项就原样复发本 bug；
-// 且 struct 目前还没有可靠的模块所有者（另一处待修）。改为「源码快照的传递闭包」：
-// 每个模块的缓存里本来就有自己的直接依赖清单，沿它递归即可 —— 与入口缓存
-// （entry_*.lenb.deps 记录全部已加载模块）同一口径，且**不改缓存格式**（旧缓存仍可读）。
-// 方向仍是 fail-closed：闭包里任一模块的清单/快照取不到，父缓存即失效。
+// 做法：缓存头里直接存编译时看到的**整条源码闭包**（path/size/hash 逐项）。校验时逐项
+//   与当前源码比对，任何一项变了就重编 —— 不受 import 顺序影响，也不用递归读别人的头。
+//   闭包 = 「直接依赖自身快照」+「直接依赖头里记录的闭包」合并去重（**只展开一层**：
+//   每个头里的依赖段本身已经是闭包，不再是直接依赖）。
+// 方向仍是 fail-closed：任一依赖的缓存头缺失/版本不符/损坏 ⇒ 父缓存不写、不认。
 // ============================================================================
 
-// 读 .lenomc 的依赖路径清单（header + dep 列表；不碰 body）
-// 返回 0 = 成功；-1 = 文件缺失 / 格式不符 / exe 指纹不符 —— 调用方一律判失效
-static int module_cache_read_dep_paths(const char* cache_dir, const char* src_path,
-                                       char*** out_paths, uint32_t* out_count) {
-    *out_paths = NULL;
+void leno_cache_closure_free(LenoCacheSourceSnap* entries, int count) {
+    if (!entries) return;
+    for (int i = 0; i < count; i++) free(entries[i].path);
+    free(entries);
+}
+
+// 追加一项（同名路径只留第一次 = 直接依赖那份，语义相同）
+static int closure_append(LenoCacheSourceSnap** list, int* count, int* cap,
+                          const char* path, uint64_t size, uint64_t hash) {
+    if (!path || !path[0]) return 0;
+    for (int i = 0; i < *count; i++) {
+        if ((*list)[i].path && strcmp((*list)[i].path, path) == 0) return 0;
+    }
+    if (*count >= *cap) {
+        int ncap = *cap ? *cap * 2 : 16;
+        LenoCacheSourceSnap* grown = (LenoCacheSourceSnap*)realloc(
+            *list, (size_t)ncap * sizeof(LenoCacheSourceSnap));
+        if (!grown) return -1;
+        *list = grown;
+        *cap = ncap;
+    }
+    (*list)[*count].path = strdup(path);
+    if (!(*list)[*count].path) return -1;
+    (*list)[*count].size = size;
+    (*list)[*count].hash = hash;
+    (*count)++;
+    return 0;
+}
+
+int leno_cache_closure_collect(const char* const* direct_paths, int direct_count,
+                               LenoCacheDepReader reader,
+                               LenoCacheSourceSnap** out_entries, int* out_count) {
+    *out_entries = NULL;
     *out_count = 0;
+    if (!reader) return -1;
+    LenoCacheSourceSnap* list = NULL;
+    int count = 0, cap = 0;
+    for (int i = 0; i < direct_count; i++) {
+        const char* p = direct_paths ? direct_paths[i] : NULL;
+        if (!p || !p[0]) continue;
+        uint64_t self_size = 0, self_hash = 0;
+        LenoCacheSourceSnap* deps = NULL;
+        int dep_count = 0;
+        if (reader(p, &self_size, &self_hash, &deps, &dep_count) != 0) {
+            leno_cache_closure_free(list, count);
+            return -1;
+        }
+        int rc = closure_append(&list, &count, &cap, p, self_size, self_hash);
+        for (int j = 0; rc == 0 && j < dep_count; j++) {
+            rc = closure_append(&list, &count, &cap, deps[j].path, deps[j].size, deps[j].hash);
+        }
+        leno_cache_closure_free(deps, dep_count);
+        if (rc != 0) {
+            leno_cache_closure_free(list, count);
+            return -1;
+        }
+    }
+    *out_entries = list;
+    *out_count = count;
+    return 0;
+}
+
+int leno_cache_closure_valid(const LenoCacheSourceSnap* entries, int count) {
+    for (int i = 0; i < count; i++) {
+        const char* p = entries[i].path;
+        if (!p || !p[0]) continue;
+        // 空文件（size == 0）没法用大小做 O(1) 预检，只比内容哈希
+        if (!module_source_snapshot_matches(p, entries[i].size, entries[i].hash,
+                                            entries[i].size != 0 ? 1 : 0)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// 读 .lenomc 的头部：自身源快照 + 编译时闭包快照（LenoCacheDepReader 实现；大端序）
+// 返回 0 = 成功；-1 = 文件缺失 / 格式不符 / exe 指纹不符 —— 调用方一律判失效
+static int module_cache_read_header(const char* src_path,
+                                    uint64_t* out_self_size, uint64_t* out_self_hash,
+                                    LenoCacheSourceSnap** out_deps, int* out_dep_count) {
+    *out_deps = NULL;
+    *out_dep_count = 0;
+    const char* cache_dir = module_loader_get_cache_dir();
     if (!cache_dir || !src_path) return -1;
     char* cache_path = module_cache_path_for(src_path, cache_dir);
     if (!cache_path) return -1;
@@ -2904,110 +3010,31 @@ static int module_cache_read_dep_paths(const char* cache_dir, const char* src_pa
         if (cur_fp == 0 || cur_fp != bin_fp) ok = 0;
     }
     if (ok) ok = ctx_read_u32(&ctx, &dep_count);
+    if (ok && dep_count > 100000u) ok = 0;   // 损坏的计数：别拿它去 calloc
 
-    char** paths = NULL;
+    LenoCacheSourceSnap* deps = NULL;
     if (ok && dep_count > 0) {
-        paths = (char**)calloc(dep_count, sizeof(char*));
-        if (!paths) ok = 0;
+        deps = (LenoCacheSourceSnap*)calloc(dep_count, sizeof(LenoCacheSourceSnap));
+        if (!deps) ok = 0;
         for (uint32_t i = 0; ok && i < dep_count; i++) {
             uint32_t plen = 0;
-            paths[i] = ctx_read_string(&ctx, &plen);
-            if (!paths[i]) ok = 0;
+            deps[i].path = ctx_read_string(&ctx, &plen);
+            if (!deps[i].path) { ok = 0; break; }
+            if (!ctx_read_u64(&ctx, &deps[i].size) || !ctx_read_u64(&ctx, &deps[i].hash)) ok = 0;
         }
     }
 
     ctx_intern_free(&ctx);
     free(data);
     if (!ok) {
-        for (uint32_t i = 0; i < dep_count; i++) { if (paths) free(paths[i]); }
-        free(paths);
+        leno_cache_closure_free(deps, (int)dep_count);
         return -1;
     }
-    *out_paths = paths;
-    *out_count = dep_count;
+    if (out_self_size) *out_self_size = src_size;
+    if (out_self_hash) *out_self_hash = src_hash;
+    *out_deps = deps;
+    *out_dep_count = (int)dep_count;
     return 0;
-}
-
-// 递归校验时记「已经判过的路径」：既防环（循环 import），也免得同一模块被反复校验
-typedef struct {
-    char** paths;
-    int count;
-    int cap;
-} DepSeenSet;
-
-static int dep_seen_has(const DepSeenSet* seen, const char* path) {
-    for (int i = 0; i < seen->count; i++) {
-        if (seen->paths[i] && strcmp(seen->paths[i], path) == 0) return 1;
-    }
-    return 0;
-}
-
-static void dep_seen_add(DepSeenSet* seen, const char* path) {
-    if (seen->count >= seen->cap) {
-        int cap = seen->cap ? seen->cap * 2 : 16;
-        char** grown = (char**)realloc(seen->paths, (size_t)cap * sizeof(char*));
-        if (!grown) return;   // 记不下只影响"重复校验"，不影响正确性 ⇒ 不判错
-        seen->paths = grown;
-        seen->cap = cap;
-    }
-    seen->paths[seen->count++] = strdup(path);
-}
-
-static void dep_seen_free(DepSeenSet* seen) {
-    for (int i = 0; i < seen->count; i++) free(seen->paths[i]);
-    free(seen->paths);
-    seen->paths = NULL;
-    seen->count = 0;
-    seen->cap = 0;
-}
-
-// 依赖闭包是否仍然成立：沿各模块缓存里的直接依赖清单递归向下
-static int module_cache_deps_closure_valid(const char* cache_dir, char** dep_paths,
-                                           uint32_t dep_count, DepSeenSet* seen) {
-    for (uint32_t i = 0; i < dep_count; i++) {
-        const char* p = dep_paths[i];
-        if (!p || !p[0]) continue;
-        if (dep_seen_has(seen, p)) continue;
-        dep_seen_add(seen, p);
-
-        // ① 依赖的「已编译版本」快照 vs 当前源码（与直接依赖同一判据）
-        uint64_t dep_size = 0, dep_hash = 0;
-        if (module_cache_read_source_snapshot(cache_dir, p, &dep_size, &dep_hash) != 0) return 0;
-        if (!module_source_snapshot_matches(p, dep_size, dep_hash, 1)) return 0;
-
-        // ② 再往下一层：它自己的直接依赖
-        char** sub_paths = NULL;
-        uint32_t sub_count = 0;
-        if (module_cache_read_dep_paths(cache_dir, p, &sub_paths, &sub_count) != 0) return 0;
-        int ok = module_cache_deps_closure_valid(cache_dir, sub_paths, sub_count, seen);
-        for (uint32_t j = 0; j < sub_count; j++) free(sub_paths[j]);
-        free(sub_paths);
-        if (!ok) return 0;
-    }
-    return 1;
-}
-
-// 供**符号表缓存**校验（★ 2026-11-29）：从 `src_path` 出发，按 .lenomc 的依赖清单递归校验传递闭包
-//   为什么符号表也要这一套：它原来只比「直接依赖」的源码哈希 —— 改**叶子模块**时
-//   （例：给 SDL3 的 `sdl_overlay_dialog.leno` 里的 struct 加一个字段），直接依赖 `SDL3.leno`
-//   的源码根本没变 ⇒ 旧 .lenosymc 被判"有效" ⇒ 反序列化出**旧的 struct 成员表**，
-//   与重编后的新定义在类型表里撞车：
-//     「跨模块同名struct 'OverlayDialog' … 成员不完全相同」
-//   实测：不删缓存编译报 8 处；删缓存即好 —— 正是这条判据漏了传递闭包（.lenomc 早就按闭包判定 ✓）
-//   返回 1 = 成立；0 = 失效（读不到依赖清单同样算失效，fail-closed ✓）
-int module_cache_deps_closure_valid_for(const char* src_path) {
-    const char* cache_dir = module_loader_get_cache_dir();
-    if (!cache_dir || !src_path) return 0;
-    char** paths = NULL;
-    uint32_t count = 0;
-    if (module_cache_read_dep_paths(cache_dir, src_path, &paths, &count) != 0) return 0;
-    DepSeenSet seen;
-    memset(&seen, 0, sizeof(seen));
-    int ok = module_cache_deps_closure_valid(cache_dir, paths, count, &seen);
-    dep_seen_free(&seen);
-    for (uint32_t i = 0; i < count; i++) free(paths[i]);
-    free(paths);
-    return ok;
 }
 
 // ④ 运行中可执行文件的指纹（见 leno_serialize.h 的说明 / §8.112）
@@ -3141,49 +3168,33 @@ ObjModule* module_cache_deserialize(const char* cache_path, const char* full_pat
         free(data); return NULL;
     }
 
-    // 读依赖路径列表
-    uint32_t dep_count;
-    if (!ctx_read_u32(&ctx, &dep_count)) { free(data); return NULL; }
-    char** dep_paths = NULL;
-    if (dep_count > 0) {
-        dep_paths = (char**)malloc(dep_count * sizeof(char*));
-        if (!dep_paths) { free(data); return NULL; }
-        for (uint32_t i = 0; i < dep_count; i++) {
-            uint32_t plen;
-            dep_paths[i] = ctx_read_string(&ctx, &plen);
-            if (!dep_paths[i]) {
-                for (uint32_t j = 0; j < i; j++) free(dep_paths[j]);
-                free(dep_paths);
+    // 读「编译时源码闭包」快照（v61：逐项 = 路径 + 源大小 + 源哈希）
+    uint32_t snap_count;
+    if (!ctx_read_u32(&ctx, &snap_count)) { free(data); return NULL; }
+    LenoCacheSourceSnap* snaps = NULL;
+    if (snap_count > 0) {
+        snaps = (LenoCacheSourceSnap*)calloc(snap_count, sizeof(LenoCacheSourceSnap));
+        if (!snaps) { free(data); return NULL; }
+        for (uint32_t i = 0; i < snap_count; i++) {
+            uint32_t plen = 0;
+            snaps[i].path = ctx_read_string(&ctx, &plen);
+            if (!snaps[i].path || !ctx_read_u64(&ctx, &snaps[i].size) ||
+                !ctx_read_u64(&ctx, &snaps[i].hash)) {
+                leno_cache_closure_free(snaps, (int)snap_count);
                 free(data);
                 return NULL;
             }
         }
     }
 
-    // 依赖缓存一致性检查：对每个依赖模块，取其「已编译版本」快照（.lenomc header），
-    // 再与依赖源文件当前内容比对。任何一个依赖的源文件变了、或快照取不到，父缓存都失效。
-    //
-    // ⚠ 2026-11-08：这里必须校验**传递闭包**，不能只看直接依赖 —— 只改末端模块的
-    // struct 字段顺序（中间层只再导出、源码不动）时，直接依赖快照全都没变，
-    // 旧字段索引会被静默复用（实测输出 1，期望 8）。递归口径见 module_cache_deps_closure_valid。
-    //
-    // 取快照与判定都在 module_source_snapshot_*（本文件上方）里 —— 那是全仓库唯一实现，
-    // 这里不再自己解析 header、也不再自己决定 fail-open / fail-closed（S8 的收敛结果）。
-    if (dep_count > 0 && dep_paths) {
-        const char* cache_dir = module_loader_get_cache_dir();
-        int deps_ok = 1;
-        if (cache_dir) {
-            DepSeenSet seen;
-            memset(&seen, 0, sizeof(seen));
-            deps_ok = module_cache_deps_closure_valid(cache_dir, dep_paths, dep_count, &seen);
-            dep_seen_free(&seen);
-        }
-        if (!deps_ok) {
-            for (uint32_t j = 0; j < dep_count; j++) free(dep_paths[j]);
-            free(dep_paths);
-            free(data);
-            return NULL;
-        }
+    // 闭包快照逐项与**当前源码**比对（2026-12-05）。快照是「父模块编译那一刻」的事实，
+    // 不再现场去读依赖的缓存头 —— 否则依赖本轮先被重编译、头已刷新 ⇒ 旧字节码被判有效
+    // （实测：IdeApp 中间加一个字段后，先 import app_ctx 的入口让它的缓存头变新，
+    //   ui 模块的旧字节码就被复用，读新字段拿到的却是 console 的 Edit）。
+    if (snap_count > 0 && !leno_cache_closure_valid(snaps, (int)snap_count)) {
+        leno_cache_closure_free(snaps, (int)snap_count);
+        free(data);
+        return NULL;
     }
 
     // 创建占位模块并加入 loaded_modules（防循环依赖）
@@ -3203,36 +3214,33 @@ ObjModule* module_cache_deserialize(const char* cache_path, const char* full_pat
     // load_module_file 在调用本函数前已查 find_loaded_module，理论上不会重复
     // 但防御性检查：若已存在则放弃反序列化（由调用方走编译）
     if (find_loaded_module(full_path)) {
-        for (uint32_t i = 0; i < dep_count; i++) free(dep_paths[i]);
-        free(dep_paths);
+        leno_cache_closure_free(snaps, (int)snap_count);
         free(data);
         return NULL;
     }
 
     ObjModule* placeholder = module_new(mod_name);
     if (!placeholder) {
-        for (uint32_t i = 0; i < dep_count; i++) free(dep_paths[i]);
-        free(dep_paths);
+        leno_cache_closure_free(snaps, (int)snap_count);
         free(data);
         return NULL;
     }
     placeholder->source_path = strdup(full_path);
     add_loaded_module_public(full_path, placeholder);
 
-    // 递归 pre-load 依赖（load_module_file 会再次走缓存/编译逻辑）
-    for (uint32_t i = 0; i < dep_count; i++) {
-        if (!find_loaded_module(dep_paths[i])) {
-            load_module_file(dep_paths[i], NULL, NULL);
+    // pre-load 闭包里的模块（load_module_file 会再次走缓存/编译逻辑；已加载的跳过）
+    for (uint32_t i = 0; i < snap_count; i++) {
+        if (snaps[i].path && !find_loaded_module(snaps[i].path)) {
+            load_module_file(snaps[i].path, NULL, NULL);
         }
-        free(dep_paths[i]);
     }
-    free(dep_paths);
+    leno_cache_closure_free(snaps, (int)snap_count);
 
     // ★ T17 ①（字符串去重）—— **这里必须把读侧去重表归零** ✓：
     //   写侧 body 是先在**自己的临时 WriteBuffer** 里序列化的（`serialize_constant(&wb_body, …)`
     //   ⇒ id 从 0 开始编号 ✓），随后才被**原样字节拷进**外层 `wb`（`wb_write(&wb, wb_body.data, …)`）。
-    //   而读侧只有**一个 ctx** ⇒ 若不清零，前面 dep_paths 的 `ctx_read_string` 已经占掉了
-    //   0..dep_count-1 这些 id ⇒ body 里的"引用 id 0"会被解析成**第一条依赖路径** ✗（错值）。
+    //   而读侧只有**一个 ctx** ⇒ 若不清零，前面依赖路径的 `ctx_read_string` 已经占掉了
+    //   0..snap_count-1 这些 id ⇒ body 里的"引用 id 0"会被解析成**第一条依赖路径** ✗（错值）。
     //   去重表按"**调用顺序**"编号（与字节位置无关 ✓）⇒ 归零后两侧顺序就一致了 ✓
     ctx_intern_reset(&ctx);
 
