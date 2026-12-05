@@ -145,7 +145,8 @@ export func createLabel(Dict opts): Label            { return lbl.createLabel(op
 @optkeys(["bg_color:color", "border:bool", "border_color:color", "draw_bg:bool", "enabled:bool", "focus_color:color", "font_path:string",
           "font_size:num", "font_style:int", "h:num", "multiline:bool", "pad_x:num", "password:bool", "placeholder:string",
           "placeholder_color:color", "radius:num", "readonly:bool", "text:string", "text_color:color", "tip:string", "visible:bool",
-          "w:num", "wordWrap:bool", "x:num", "y:num", "line_numbers:bool", "gutter_text_color:color"])
+          "w:num", "wordWrap:bool", "x:num", "y:num", "line_numbers:bool", "gutter_text_color:color",
+          "color_swatches:bool"])
 export func createEdit(Dict opts): Edit              { return edt.createEdit(opts) }
 @optkeys(["border_color:color", "box:int", "checked:bool", "checked_color:color", "cursor", "enabled:bool", "font_path:string",
           "font_size:num", "font_style:int", "gap:num", "group:string", "text:string", "text_color:color", "tip:string",

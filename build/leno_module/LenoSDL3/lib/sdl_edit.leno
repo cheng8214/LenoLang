@@ -13,7 +13,19 @@ use theme.Color
 import "sdl_menu.leno" as menu; use menu.MenuBar
 import "sdl_timer.leno" as tmr; use tmr.Timer
 import strings   // 2026-10-02：选词改用 `codepoint_at`（直取码点，替代逐字符 slice ✓）
+import maths     // 拾色器：clamp
 import "Containers" as ct   // 撤销/重做栈用 ct.Deque（两端 O(1)，超 200 丢最旧不再搬数组）
+
+// 行内颜色色块的命中信息（2026-12-06）：渲染时生成，点击时用
+export struct ColorHit {
+    float x = 0.0, y = 0.0, w = 0.0, h = 0.0
+    int line = -1
+    int startCol = 0
+    int endCol = 0
+    Color color = #FFFFFFFF
+}
+
+const string HEXCH = "0123456789ABCDEF"
 
 // 一帧撤销快照：行内容 + 光标。光标沿用旧口径打包成 line*10000+col（两处原来各存一条
 // 平行数组，靠"同步摘"维持一致；合成一帧后这类隐患不存在）。
@@ -88,6 +100,17 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri bool mouseDown = false, draggingVScroll = false, draggingHScroll = false, hoverVScroll = false
     pri float hDragOffset = 0.0            // 横向拖动：抓取点在滑块内的偏移（避免拖动跳变）
     pri bool hDragThumb = false, hoverHScroll = false, hoverText = false
+
+    // ==================== 行内颜色色块 + 拾色器（2026-12-06）====================
+    // `#RRGGBB` / `#RRGGBBAA` 后面画 12px 色块；点它弹出 SV+色相拾色器，拖动即改文本。
+    bool colorSwatches = false
+    Array[ColorHit] cHits = []          // 本帧可见色块（绝对坐标 + 行/列，点击命中用）
+    bool pkOpen = false
+    int  pkLine = -1, pkStart = 0, pkEnd = 0   // 正在编辑的字面量（startCol = '#' 的下标）
+    Color pkColor = #FFFFFFFF
+    float pkX = 0.0, pkY = 0.0
+    float pkHue = 0.0, pkSat = 1.0, pkVal = 1.0
+    int  pkDrag = 0                     // 0=无 1=拖 SV 2=拖色相
     pri int blinkTime = 0               // 光标闪烁 tick
     pri Timer? blinkTimer              // 光标闪烁定时器（500ms 间隔驱动空闲闪烁）
     pri bool showCursor = true
@@ -366,6 +389,7 @@ _drawBorder = opts.get("border", true)
         password   = opts.get("password", false)
         readOnly   = opts.get("readonly", false)
         wordWrap   = opts.get("wordWrap", false)
+        colorSwatches = opts.get("color_swatches", false)
 
         // 状态
         focused    = false
@@ -1058,6 +1082,47 @@ _drawBorder = opts.get("border", true)
         // 弹层捕获：光标落在“他人的下拉弹层”范围内时，本控件忽略该事件（避免穿透到下层）
         var[float, float](emx, emy) = ev.mousePos()
         if ev.isMouseWheel() { emx = ev.wheelMouseX(); emy = ev.wheelMouseY() }
+
+        // ---- 颜色拾色器 / 色块点击（优先于文字选区）----
+        if colorSwatches and pkOpen {
+            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
+                pkOpen = false
+                core.markFrameRedraw()
+                return
+            }
+            if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+                var sv = pk_sv()
+                var hb = pk_hue()
+                if emx >= sv[0] and emx <= sv[0] + sv[2] and emy >= sv[1] and emy <= sv[1] + sv[3] {
+                    pkDrag = 1
+                    apply_picker_sv(emx, emy, true)
+                } eif emx >= hb[0] and emx <= hb[0] + hb[2] and emy >= hb[1] and emy <= hb[1] + hb[3] {
+                    pkDrag = 2
+                    apply_picker_hue(emy, true)
+                } else {
+                    pkOpen = false
+                    core.markFrameRedraw()
+                }
+                return
+            }
+            if ev.isMouseButtonUp() { pkDrag = 0; return }
+            if ev.isMouseMotion() and pkDrag != 0 {
+                if not core.mouseLeftDown() { pkDrag = 0; return }   // 窗口外松开兜底
+                if pkDrag == 1 { apply_picker_sv(emx, emy, false) }
+                else { apply_picker_hue(emy, false) }
+                return
+            }
+            return
+        }
+        if colorSwatches and ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+            for cHits to gh {
+                if emx >= gh.x and emx <= gh.x + gh.w and emy >= gh.y and emy <= gh.y + gh.h {
+                    open_picker(gh)
+                    return
+                }
+            }
+        }
+
         if core.inPopupCapture(emx, emy) { return }
 
         // 右键：在编辑框内弹出上下文菜单（复制/剪切/粘贴/全选/撤销/重做）
@@ -2032,6 +2097,16 @@ _drawBorder = opts.get("border", true)
             }
         }
 
+        // ---- 行内颜色色块（画在文字之上，点击命中用 cHits）----
+        if colorSwatches and not password and not wordWrap and _font != null and _font.ok
+           and lines.len() > 0 {
+            cHits = []
+            for firstLine : lastLineV - 1 to dci {
+                if dci >= drCount { break }
+                draw_swatch_line(r, drLi[dci], y + pad + dci * lineHeight - scrollY, gw)
+            }
+        }
+
         // 光标（在裁剪区域内）
         cursorPos = col_to_pos(cursorLine, cursorCol)
         if focused and showCursor {
@@ -2126,6 +2201,232 @@ _drawBorder = opts.get("border", true)
             r.setColor(theme.withAlpha(sbColor, 200))
             r.fillRoundedRect(cornerX, cornerY, sbW, sbH, sbW / 2.0)
         }
+
+        // ---- 颜色拾色器（浮在最上面）----
+        render_picker(r)
+    }
+
+    // ==================== 颜色色块 / 拾色器实现（2026-12-06）====================
+    pri func is_hex_digit2(string c): bool {
+        return (c >= "0" and c <= "9") or (c >= "a" and c <= "f") or (c >= "A" and c <= "F")
+    }
+
+    pri func hex_val2(string c): int {
+        if c >= "0" and c <= "9" { return _int(c) }
+        if c == "a" or c == "A" { return 10 }
+        if c == "b" or c == "B" { return 11 }
+        if c == "c" or c == "C" { return 12 }
+        if c == "d" or c == "D" { return 13 }
+        if c == "e" or c == "E" { return 14 }
+        if c == "f" or c == "F" { return 15 }
+        return 0
+    }
+
+    pri func hex2u(int v): string {
+        if v < 0 { v = 0 }
+        if v > 255 { v = 255 }
+        int hi = v / 16
+        int lo = v % 16
+        return HEXCH.slice(hi, hi) + HEXCH.slice(lo, lo)
+    }
+
+    pri func parse_hex_at(string ln, int from, int cnt): Color {
+        int r = hex_val2(ln[from]) * 16 + hex_val2(ln[from + 1])
+        int g = hex_val2(ln[from + 2]) * 16 + hex_val2(ln[from + 3])
+        int b = hex_val2(ln[from + 4]) * 16 + hex_val2(ln[from + 5])
+        int a = 255
+        if cnt == 8 { a = hex_val2(ln[from + 6]) * 16 + hex_val2(ln[from + 7]) }
+        return (a << 24) | (r << 16) | (g << 8) | b
+    }
+
+    // 在一行里找出 `#RRGGBB` / `#RRGGBBAA`，在字面量右侧画 12px 色块
+    pri func draw_swatch_line(Renderer r, int li, float ly, float gw) {
+        string ln = lines[li]
+        int n = ln.len()
+        int i = 0
+        while i < n {
+            if ln[i] == "#" {
+                int j = i + 1
+                while j < n and is_hex_digit2(ln[j]) { j = j + 1 }
+                int cnt = j - i - 1
+                if cnt == 6 or cnt == 8 {
+                    Color col = parse_hex_at(ln, i + 1, cnt)
+                    var[float, float](pw, _ph0) = _font.measureString(ln.slice(0, i - 1))
+                    var[float, float](tw2, _ph1) = _font.measureString(ln.slice(i, j - 1))
+                    float sx = x + padX + gw + pw + tw2 + 4.0 - scrollX
+                    float sy = ly + (lineHeight - 12.0) / 2.0
+                    int ca = (col >> 24) & 0xFF
+                    if ca < 255 {
+                        r.setColor(#FFFFFFEE)               // 半透明色垫白底
+                        r.fillRoundedRect(sx, sy, 12.0, 12.0, 2.0)
+                    }
+                    r.setColor(col)
+                    r.fillRoundedRect(sx, sy, 12.0, 12.0, 2.0)
+                    r.setColor(#00000055)
+                    r.drawRect(sx, sy, 12.0, 12.0)
+                    var h = new ColorHit()
+                    h.x = sx; h.y = sy; h.w = 12.0; h.h = 12.0
+                    h.line = li; h.startCol = i; h.endCol = j; h.color = col
+                    cHits.add(h)
+                }
+                i = j
+            } else {
+                i = i + 1
+            }
+        }
+    }
+
+    pri func pk_sv(): Array[float]  { return [pkX + 10.0, pkY + 30.0, 150.0, 120.0] }
+    pri func pk_hue(): Array[float] { return [pkX + 170.0, pkY + 30.0, 14.0, 120.0] }
+
+    pri func hsv_rgb(float h, float s, float v): Color {
+        float hh = h / 60.0
+        int seg = _int(hh) % 6
+        if seg < 0 { seg = 0 }
+        float f = hh - _float(_int(hh))
+        int iv = _int(v * 255.0)
+        int ip = _int(v * (1.0 - s) * 255.0)
+        int iq = _int(v * (1.0 - s * f) * 255.0)
+        int it = _int(v * (1.0 - s * (1.0 - f)) * 255.0)
+        int rr = 0; int gg = 0; int bb = 0
+        if seg == 0 { rr = iv; gg = it; bb = ip }
+        eif seg == 1 { rr = iq; gg = iv; bb = ip }
+        eif seg == 2 { rr = ip; gg = iv; bb = it }
+        eif seg == 3 { rr = ip; gg = iq; bb = iv }
+        eif seg == 4 { rr = it; gg = ip; bb = iv }
+        else { rr = iv; gg = ip; bb = iq }
+        return (255 << 24) | (rr << 16) | (gg << 8) | bb
+    }
+
+    // 打开拾色器（点击色块时调用；公开一份方便应用做"菜单里选颜色"之类）
+    func open_picker(ColorHit hit) {
+        pkOpen = true
+        pkDrag = 0
+        pkLine = hit.line; pkStart = hit.startCol; pkEnd = hit.endCol; pkColor = hit.color
+        int r = (hit.color >> 16) & 0xFF
+        int g = (hit.color >> 8) & 0xFF
+        int b = hit.color & 0xFF
+        float rf = _float(r) / 255.0
+        float gf = _float(g) / 255.0
+        float bf = _float(b) / 255.0
+        float mx = maths.max(maths.max(rf, gf), bf)
+        float mn = maths.min(maths.min(rf, gf), bf)
+        float d = mx - mn
+        pkVal = mx
+        if mx <= 0.0 {
+            pkSat = 0.0; pkHue = 0.0
+        } else {
+            pkSat = d / mx
+            if d <= 0.0 { pkHue = 0.0 }
+            eif mx == rf {
+                pkHue = 60.0 * ((gf - bf) / d)
+                if pkHue < 0.0 { pkHue += 360.0 }
+            }
+            eif mx == gf { pkHue = 60.0 * (2.0 + (bf - rf) / d) }
+            else { pkHue = 60.0 * (4.0 + (rf - gf) / d) }
+        }
+        // 位置：优先色块上方，放不下就下方；整体夹进控件内
+        pkX = hit.x
+        pkY = hit.y - 174.0
+        if pkY < y + 4.0 { pkY = hit.y + 16.0 }
+        if pkX + 204.0 > x + w - 4.0 { pkX = x + w - 208.0 }
+        if pkX < x + 4.0 { pkX = x + 4.0 }
+        if pkY + 166.0 > y + h - 4.0 { pkY = y + h - 170.0 }
+        if pkY < y + 4.0 { pkY = y + 4.0 }
+        core.markFrameRedraw()
+    }
+
+    // 把当前 HSV 写回文本（save=true 时压一次撤销栈）
+    pri func pk_commit(bool save) {
+        Color c = hsv_rgb(pkHue, pkSat, pkVal)
+        int alpha = (pkColor >> 24) & 0xFF
+        bool eight = (pkEnd - pkStart) == 9
+        string hex = "#" + hex2u((c >> 16) & 0xFF) + hex2u((c >> 8) & 0xFF) + hex2u(c & 0xFF)
+        if eight { hex = hex + hex2u(alpha) }
+        pkColor = (alpha << 24) | (c & 0x00FFFFFF)
+        replace_color_text(pkLine, pkStart, pkEnd, hex, save)
+        pkEnd = pkStart + hex.len()
+        core.markFrameRedraw()
+    }
+
+    pri func apply_picker_sv(float mx, float my, bool save) {
+        var sv = pk_sv()
+        pkSat = maths.clamp((mx - sv[0]) / sv[2], 0.0, 1.0)
+        pkVal = maths.clamp(1.0 - (my - sv[1]) / sv[3], 0.0, 1.0)
+        pk_commit(save)
+    }
+
+    pri func apply_picker_hue(float my, bool save) {
+        var hb = pk_hue()
+        pkHue = maths.clamp((my - hb[1]) / hb[3], 0.0, 0.999) * 360.0
+        pk_commit(save)
+    }
+
+    pri func render_picker(Renderer r) {
+        if not pkOpen or _font == null or not _font.ok { return }
+        float pw = 200.0
+        float ph = 166.0
+        r.setColor(#00000033)
+        r.fillRoundedRect(pkX + 2.0, pkY + 3.0, pw, ph, 6.0)
+        r.setColor(#FFFFFFFF)
+        r.fillRoundedRect(pkX, pkY, pw, ph, 6.0)
+        r.setColor(#C9CED8AA)
+        r.drawRect(pkX, pkY, pw, ph)
+
+        int rr = (pkColor >> 16) & 0xFF
+        int gg = (pkColor >> 8) & 0xFF
+        int bb = pkColor & 0xFF
+        r.drawText(_font, "rgb(" + _str(rr) + ", " + _str(gg) + ", " + _str(bb) + ")",
+                   pkX + 10.0, pkY + 6.0, txtColor)
+
+        var sv = pk_sv()
+        var hb = pk_hue()
+        // SV 方块：白→纯色（横向），再叠透明→黑（纵向）
+        r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], #FFFFFFFF, hsv_rgb(pkHue, 1.0, 1.0), 1)
+        r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], 0x00000000, 0xFF000000, 0)
+
+        // 色相条：6 段竖向渐变
+        Array[Color] hs = []
+        hs.add(hsv_rgb(0.0, 1.0, 1.0))
+        hs.add(hsv_rgb(60.0, 1.0, 1.0))
+        hs.add(hsv_rgb(120.0, 1.0, 1.0))
+        hs.add(hsv_rgb(180.0, 1.0, 1.0))
+        hs.add(hsv_rgb(240.0, 1.0, 1.0))
+        hs.add(hsv_rgb(300.0, 1.0, 1.0))
+        hs.add(hsv_rgb(360.0, 1.0, 1.0))
+        float segH = hb[3] / 6.0
+        for 6 to i {
+            r.fillGradientRect(hb[0], hb[1] + segH * i, hb[2], segH, hs[i], hs[i + 1], 0)
+        }
+
+        // 当前位置标记（SV 白框 + 黑描边；色相条一条横线）
+        float mx2 = sv[0] + pkSat * sv[2]
+        float my2 = sv[1] + (1.0 - pkVal) * sv[3]
+        r.setColor(#FFFFFFDD)
+        r.drawRect(mx2 - 4.0, my2 - 4.0, 8.0, 8.0)
+        r.setColor(#000000AA)
+        r.drawRect(mx2 - 5.0, my2 - 5.0, 10.0, 10.0)
+        float hy2 = hb[1] + (pkHue / 360.0) * hb[3]
+        r.setColor(#FFFFFFFF)
+        r.fillRect(hb[0] - 2.0, hy2 - 1.0, hb[2] + 4.0, 2.0)
+    }
+
+    // 用新字面量替换 [sc, ec) 区间（拾色器写回文本；也公开给需要程序化改色的应用）
+    func replace_color_text(int li, int sc, int ec, string hex, bool save) {
+        if li < 0 or li >= lines.len() { return }
+        if save { save_undo(); mergeUndo = false }
+        var ln = lines[li]
+        if ec > ln.len() { ec = ln.len() }
+        string head = if sc > 0 then ln.slice(0, sc - 1) else ""
+        string tail = if ec < ln.len() then ln.slice(ec, ln.len() - 1) else ""
+        lines[li] = head + hex + tail
+        if cursorLine == li and cursorCol >= ec { cursorCol += hex.len() - (ec - sc) }
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true
+        update_line_width(li)
+        cursorPos = col_to_pos(cursorLine, cursorCol)
+        textDirty = true
+        invalidate_sb()
+        on_text_changed()
     }
 
     // 按像素宽度拆分一行（逐字符累加宽度，O(n) 而非 O(n^2)）
