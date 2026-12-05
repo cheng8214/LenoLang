@@ -90,7 +90,7 @@ use fnt.(Font, TextTexture, sdl3_ttf, SDL_SurfaceInfo)
 use tm.(Timer, TimerCallback)
 use btn.Button
 use lbl.Label
-use edt.Edit
+use edt.(Edit, HiSpan)
 use chk.CheckBox
 use rb.RadioButton
 use tgl.Toggle
