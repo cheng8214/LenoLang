@@ -558,11 +558,13 @@ export struct TabControl impl Widget, Themeable, Tickable {
         // 鼠标移动/点击（hover 高亮与选中失效）。各子控件（如 ComboBox）在 process 内自行
         // 通过 inPopupCapture(+_open) 守卫：只有自身的弹层会响应，其余控件因 inPopupCapture
         // 为真而忽略，与顶层 combo（win.addComboBox）的处理方式一致。
-        if _hasLayout[_active] {
-            (_pageLayouts[_active] as Widget).process(ev)
-        } else {
-            var page = pages[_active]
-            for page to c { c.process(ev) }
+        if _active >= 0 and _active < pages.len() {
+            if _hasLayout[_active] {
+                (_pageLayouts[_active] as Widget).process(ev)
+            } else {
+                var page = pages[_active]
+                for page to c { c.process(ev) }
+            }
         }
     }
 
@@ -705,11 +707,16 @@ export struct TabControl impl Widget, Themeable, Tickable {
 
         applyOffsets(_active)
         // 如果该页有布局容器，渲染布局容器（它内部会渲染子控件并调用 _relayout）
-        if _hasLayout[_active] {
-            (_pageLayouts[_active] as Widget).render(r)
-        } else {
-            var page = pages[_active]
-            for page to c { c.render(r) }
+        // ★ 2026-12-06：**零页**（应用把标签全关掉）时没有"当前页" ⇒ 只画内容区背景/边框。
+        //   此前直接 `_hasLayout[_active]` ⇒ 空数组越界 ⇒ 运行时终止 ⇒ 窗口直接消失
+        //   （复现：LenoIDE 把标签全部点 ×；回归：test/test_tab_close_all.leno）。
+        if _active >= 0 and _active < pages.len() {
+            if _hasLayout[_active] {
+                (_pageLayouts[_active] as Widget).render(r)
+            } else {
+                var page = pages[_active]
+                for page to c { c.render(r) }
+            }
         }
 
         if clipContent {

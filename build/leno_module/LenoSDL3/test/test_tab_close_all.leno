@@ -1,0 +1,66 @@
+// test_tab_close_all.leno —— 关掉所有页后窗口不能退出（TabControl 零页回归，2026-12-06）
+//
+// 复现（LenoIDE 实测）：点掉所有标签页的 × 之后，窗口直接消失。
+// 根因：应用在 on_close 里 removePage 到 0 页后，框架的 process/render 仍按
+//   `_hasLayout[_active]` / `pages[_active]` 取当前页 —— 数组已空 ⇒ 越界 ⇒ 运行时终止。
+// 本用例钉住：
+//   ① 删到 0 页不崩，且后续帧照常跑（能走到定时器 ②）
+//   ② 0 页时还能再 addPage 恢复（索引从 0 开始、tab_count 正确）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_tab_close_all.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TabControl)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "tab close all test", w: 640, h: 260})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+    TabControl tab = win.addTabControl({x: 0, y: 0, w: 640, h: 260,
+        tabs: ["a", "b", "c"], active: 0, tab_h: 36, closable: true})
+
+    // ① 删到 0 页。下一帧就会走到 process/render —— 修复前在这里越界退出
+    win.addTimerOnce(300, func() {
+        int k = tab.tab_count()
+        while k > 0 {
+            bool ok = tab.removePage(0)
+            check(ok, "removePage 成功（剩 " + _str(tab.tab_count()) + " 页）")
+            k = k - 1
+        }
+        check(tab.tab_count() == 0, "已删到 0 页（实际 " + _str(tab.tab_count()) + "）")
+    })
+
+    // ② 0 页状态下稳定跑若干帧后，再加一页应能恢复
+    win.addTimerOnce(900, func() {
+        check(tab.tab_count() == 0, "0 页状态没有崩溃（还活着）")
+        int idx = tab.addPage("new")
+        check(idx == 0, "0 页后 addPage 从索引 0 开始（实际 " + _str(idx) + "）")
+        check(tab.tab_count() == 1, "恢复成 1 页（实际 " + _str(tab.tab_count()) + "）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}
