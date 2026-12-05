@@ -816,15 +816,18 @@ _drawBorder = opts.get("border", true)
         float pad = padX
         float cx
         int rx = 0, ry = 0, rw = 0, rh = 0
+        // ★ 2026-12-05：行号栏（gutter）挤占了光标 x，IME 候选框也要跟着右移，
+        //   否则候选框落在真实光标左侧（打字跑到文字中间去）✓
+        float gw = gutter_w()
         if multiline {
             rebuild_lines()
-            cx = x + pad + line_width_to(cursorLine, cursorCol) - scrollX
+            cx = x + pad + gw + line_width_to(cursorLine, cursorCol) - scrollX
             rx = _int(x)
             ry = _int(y + pad + cursorLine * lineHeight - scrollY)
             rw = _int(w)
             rh = _int(lineHeight)
         } else {
-            cx = x + pad + text_width_to(cursorPos) - scrollX
+            cx = x + pad + gw + text_width_to(cursorPos) - scrollX
             rx = _int(x)
             // 单行文字垂直居中绘制，IME 矩形应只覆盖文字所在那一行
             // （与多行的「单行文字矩形」保持一致），否则候选框会落在整框下方、偏低
