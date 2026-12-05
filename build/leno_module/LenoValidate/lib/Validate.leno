@@ -214,6 +214,9 @@ func _chk(string prefix, string field, any val, bool has, Rule r, Array[FieldErr
     }
 
     // 嵌套对象：val 是 Dict ⇒ 逐个子字段再验一层（字段路径拼上 `父.`）
+    //   ★ 2026-12-05（压测）：val **不是 Dict** 时明确报错 —— 原来静默跳过 ⇒
+    //     给非对象字段配了 sub，等于整段子校验没做，坏数据照样通过（与 2026-11-25
+    //     修掉的"minNum 配在 string 上静默跳过"同一条口径）。
     if r.sub is Schema => sb {
         if val is Dict {
             var subData = val as Dict
@@ -224,16 +227,25 @@ func _chk(string prefix, string field, any val, bool has, Rule r, Array[FieldErr
                 var sv = subData.get(_str(sf), null)
                 _chk(full + ".", _str(sf), sv, sh, sr, errs)
             }
+        } else {
+            errs.add(new FieldError(field = full,
+                message = "配了 sub 子规则但值不是对象（实际 " + _typeName(val) + "）—— sub 只能用于 Dict",
+                kind = "type"))
         }
     }
 
     // 数组元素：val 是 Array ⇒ 每个元素按 item 验（字段路径拼上 `[i]`）
+    //   同上：不是 Array 时明确报错（否则 item 规则形同虚设）
     if r.item is Rule => ir {
         if val is Array {
             Array arr = val as Array
             for 0 : arr.len() - 1 to i {
                 _chk(full + "[" + _str(i) + "]", "", arr[i], true, ir, errs)
             }
+        } else {
+            errs.add(new FieldError(field = full,
+                message = "配了 item 元素规则但值不是数组（实际 " + _typeName(val) + "）—— item 只能用于 Array",
+                kind = "type"))
         }
     }
 }

@@ -211,5 +211,28 @@ main() {
     d14["tags"] = ["a", "b"]
     eqInt(v.validate(d14, s14).len(), 0, "⑭ 数组合规通过")
 
-    print("test_validate passed（14 组 / 必填·类型·范围·长度·枚举·正则·自定义·结构化·嵌套·数组）")
+    // ==================== ⑮ sub / item 配在**类型不匹配**的值上（2026-12-05 压测）===
+    //   修前：val 不是 Dict / Array 时**静默跳过**整段子校验 ⇒ 坏数据照样"通过"
+    //   （与 2026-11-25 修的"minNum 配在 string 上静默跳过"同一类）。
+    Schema inner15 = new Schema()
+    inner15.fields["city"] = new Rule(required = true, typ = "string")
+    Schema s15a = new Schema()
+    s15a.fields["addr"] = new Rule(sub = inner15)
+    var e15a = v.validateDetailed({"addr": 123}, s15a)
+    eqInt(e15a.len(), 1, "⑮ sub 配在非对象上必须报错（不能静默跳过）")
+    eqBool(e15a[0].field == "addr" and e15a[0].kind == "type", true, "⑮ sub 误配字段路径/类别")
+
+    Schema s15b = new Schema()
+    s15b.fields["tags"] = new Rule(item = new Rule(typ = "string"))
+    var e15b = v.validateDetailed({"tags": "not-array"}, s15b)
+    eqInt(e15b.len(), 1, "⑮ item 配在非数组上必须报错（不能静默跳过）")
+    eqBool(e15b[0].field == "tags" and e15b[0].kind == "type", true, "⑮ item 误配字段路径/类别")
+
+    // 对照：配了 typ 的情况下只报**类型错**一次（不叠加 sub/item 的误配错）
+    Schema s15c = new Schema()
+    s15c.fields["tags"] = new Rule(typ = "array", item = new Rule(typ = "string"))
+    var e15c = v.validateDetailed({"tags": "not-array"}, s15c)
+    eqInt(e15c.len(), 1, "⑮ typ 已报类型错时不再叠加 item 误配")
+
+    print("test_validate passed（15 组 / 必填·类型·范围·长度·枚举·正则·自定义·结构化·嵌套·数组·误配）")
 }
