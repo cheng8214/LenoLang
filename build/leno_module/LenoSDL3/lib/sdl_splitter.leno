@@ -50,6 +50,11 @@ export struct Splitter impl Widget, Themeable, Tickable {
     pri float  minSecond = 80.0     // 第二侧最小尺寸
     bool   _dragging = false     // 是否正在拖拽分割条
     pri bool   hover    = false     // 鼠标是否悬停在分割条上
+    // ★ 2026-12-06：面板显隐（视图菜单"工程资源管理器 / 属性面板"）。
+    //   隐藏一侧 ⇒ 另一侧占满整个区域、分割条不画也不可拖；只影响本层，比例保留着，
+    //   再显示时回到原来的 ratio（不会每次重开都变默认比例）。
+    pri bool hideFirst = false
+    pri bool hideSecond = false
     pri float  dragStartRatio = 0.0 // 拖拽起始比例（用于计算偏移）
     pri float  dragStartMouse = 0.0 // 拖拽起始鼠标坐标
     // 分割条颜色
@@ -62,6 +67,8 @@ export struct Splitter impl Widget, Themeable, Tickable {
     // ★ 2026-10-13：**重排去重**用的"上次几何" —— `process` 与 `render` 各调一次 `relayout()`，
     //   而两者看到的是同一组 (x,y,w,h,ratio) ⇒ 第二次纯属白做 ✗（子控件的 set_pos/set_size 被白调一遍 ✓）
     pri float lastX = -1.0, lastY = -1.0, lastW = -1.0, lastH = -1.0, lastRatio = -1.0
+    pri bool  lastHideF = false
+    pri bool  lastHideS = false
 
 
     func set(Dict opts) {
@@ -159,6 +166,21 @@ export struct Splitter impl Widget, Themeable, Tickable {
     func set_ratio(float r) { ratio = r }
     func get_ratio(): float { return ratio }
 
+    // ==================== 面板显隐（2026-12-06）====================
+    // 只隐藏"这一侧的内容"：另一侧自动占满，分割条不画、不能拖；ratio 保留。
+    func set_first_visible(bool v) {
+        hideFirst = not v
+        lastX = -1.0            // 作废 relayout 去重缓存（几何没变但排谁变了）
+        core.markFrameRedraw()
+    }
+    func set_second_visible(bool v) {
+        hideSecond = not v
+        lastX = -1.0
+        core.markFrameRedraw()
+    }
+    func is_first_visible(): bool  { return not hideFirst }
+    func is_second_visible(): bool { return not hideSecond }
+
     // 分割条位置（主轴坐标）
     pri func divider_pos(): float {
         // ★ 2026-12-05：按**当前**尺寸夹取（ratio 保存的是期望比例，不能被早期的占位尺寸改写）。
@@ -175,6 +197,7 @@ export struct Splitter impl Widget, Themeable, Tickable {
 
     // 命中检测：鼠标是否在分割条可拖拽区域
     func _in_divider(float mx, float my): bool {
+        if hideFirst or hideSecond { return false }   // 单侧隐藏时没有分割条
         float dp = divider_pos()
         float half = dividerW / 2.0 + hitPad
         if orientation == HORIZONTAL {
@@ -188,29 +211,48 @@ export struct Splitter impl Widget, Themeable, Tickable {
         // ★ 2026-10-13：**只在几何真的变了时才重排** —— `process` 与 `render` 都会调到这里，
         //   两次的 (x,y,w,h,ratio) 完全一样 ⇒ 第二次纯做无用功 ✗
         //   判据安全：两个子控件的尺寸**只由这五个值决定**（按 ratio 切，与子控件自身自然尺寸无关 ✓）
-        if x == lastX and y == lastY and w == lastW and h == lastH and ratio == lastRatio { return }
+        //   2026-12-06：显隐也进判据（否则切显隐后不重排）。
+        if x == lastX and y == lastY and w == lastW and h == lastH and ratio == lastRatio
+           and hideFirst == lastHideF and hideSecond == lastHideS { return }
         lastX = x; lastY = y; lastW = w; lastH = h; lastRatio = ratio
+        lastHideF = hideFirst; lastHideS = hideSecond
+        bool showF = not hideFirst
+        bool showS = not hideSecond
+        if not showF and not showS { return }
+
         float dp = divider_pos()
         var f = _first
         var s = _second
         if orientation == HORIZONTAL {
             // 水平：first 在左，second 在右
-            float fw = dp - x - dividerW / 2.0
-            float sx = dp + dividerW / 2.0
-            float sw = (x + w) - sx
-            if fw < 0.0 { fw = 0.0 }
-            if sw < 0.0 { sw = 0.0 }
-            if f is Widget { f.set_pos(x, y); f.set_size(fw, h) }
-            if s is Widget { s.set_pos(sx, y); s.set_size(sw, h) }
+            if showF and showS {
+                float fw = dp - x - dividerW / 2.0
+                float sx = dp + dividerW / 2.0
+                float sw = (x + w) - sx
+                if fw < 0.0 { fw = 0.0 }
+                if sw < 0.0 { sw = 0.0 }
+                if f is Widget { f.set_pos(x, y); f.set_size(fw, h) }
+                if s is Widget { s.set_pos(sx, y); s.set_size(sw, h) }
+            } eif showF {
+                if f is Widget { f.set_pos(x, y); f.set_size(w, h) }
+            } else {
+                if s is Widget { s.set_pos(x, y); s.set_size(w, h) }
+            }
         } else {
             // 垂直：first 在上，second 在下
-            float fh = dp - y - dividerW / 2.0
-            float sy = dp + dividerW / 2.0
-            float sh = (y + h) - sy
-            if fh < 0.0 { fh = 0.0 }
-            if sh < 0.0 { sh = 0.0 }
-            if f is Widget { f.set_pos(x, y); f.set_size(w, fh) }
-            if s is Widget { s.set_pos(x, sy); s.set_size(w, sh) }
+            if showF and showS {
+                float fh = dp - y - dividerW / 2.0
+                float sy = dp + dividerW / 2.0
+                float sh = (y + h) - sy
+                if fh < 0.0 { fh = 0.0 }
+                if sh < 0.0 { sh = 0.0 }
+                if f is Widget { f.set_pos(x, y); f.set_size(w, fh) }
+                if s is Widget { s.set_pos(x, sy); s.set_size(w, sh) }
+            } eif showF {
+                if f is Widget { f.set_pos(x, y); f.set_size(w, h) }
+            } else {
+                if s is Widget { s.set_pos(x, y); s.set_size(w, h) }
+            }
         }
     }
 
@@ -221,8 +263,12 @@ export struct Splitter impl Widget, Themeable, Tickable {
     //   ⇒ 链条在这里断开，子控件的 ScrollPhys 永远不被积分（不报错、只是不滚）。
     func tick(float dt): bool {
         bool m = false
-        var f = _first;  if f is Tickable => t { if t.tick(dt) { m = true } }
-        var s = _second; if s is Tickable => t { if t.tick(dt) { m = true } }
+        if not hideFirst {
+            var f = _first;  if f is Tickable => t { if t.tick(dt) { m = true } }
+        }
+        if not hideSecond {
+            var s = _second; if s is Tickable => t { if t.tick(dt) { m = true } }
+        }
         return m
     }
 
@@ -288,9 +334,13 @@ export struct Splitter impl Widget, Themeable, Tickable {
             hover = false
         }
 
-        // 转发事件给子控件（非拖拽时）
-        var f = _first;  if f is Widget { f.process(ev) }
-        var s = _second; if s is Widget { s.process(ev) }
+        // 转发事件给子控件（非拖拽时；隐藏的一侧不参与 ✓）
+        if not hideFirst {
+            var f = _first;  if f is Widget { f.process(ev) }
+        }
+        if not hideSecond {
+            var s = _second; if s is Widget { s.process(ev) }
+        }
     }
 
     // ==================== 渲染 ====================
@@ -298,11 +348,16 @@ export struct Splitter impl Widget, Themeable, Tickable {
         if not _loaded or not visible { return }
         relayout()
 
-        // 渲染子控件
-        var f = _first;  if f is Widget { f.render(r) }
-        var s = _second; if s is Widget { s.render(r) }
+        // 渲染子控件（隐藏的一侧不画）
+        if not hideFirst {
+            var f = _first;  if f is Widget { f.render(r) }
+        }
+        if not hideSecond {
+            var s = _second; if s is Widget { s.render(r) }
+        }
 
-        // 渲染分割条
+        // 渲染分割条（单侧隐藏时没有分割条）
+        if hideFirst or hideSecond { return }
         float dp = divider_pos()
         Color dc = divColor
         float dw = dividerW
