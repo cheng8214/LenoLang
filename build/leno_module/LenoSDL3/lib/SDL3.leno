@@ -243,8 +243,8 @@ export func createTray(Dict opts): Tray {
 }
 @optkeys(["alpha", "bg_color:color", "border:bool", "border_alpha:int", "border_color:color", "cursor", "enabled:bool", "h:num",
           "image_mode", "image_path:string", "image_tint", "overlay_hover_only:bool", "overlay_path:string",
-          "overlay_scale:float", "overlay_size:float", "radius:num", "rotation:float", "spin:float", "tip:string", "visible:bool", "w:num",
-          "x:num", "y:num"])
+          "overlay_scale:float", "overlay_size:float", "radius:num", "rotation:float", "spin:float", "tip:string",
+          "upscale:bool", "visible:bool", "w:num", "x:num", "y:num"])
 export func createImageView(Dict opts): ImageView  { return iv.createImageView(opts) }
 // 图片纹理共享缓存（2026-10-27 补）：同一路径的 ImageView 共用一个纹理，
 //   整页重建后不必重新解码 ⇒ 不再"重建即闪" ✓

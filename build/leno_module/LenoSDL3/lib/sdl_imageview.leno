@@ -23,6 +23,9 @@ export struct ImageView impl Widget, Themeable {
     float _w = 100.0, _h = 100.0
     pri string imagePath = ""          // 图片路径
     int _mode = MODE_ASPECT_FIT    // 内容模式（MODE_ASPECT_FIT/STRETCH/ASPECT_FILL）
+    // ★ 2026-12-06：小图是否允许放大填满（默认允许 = 老行为）。
+    //   预览 48×48 图标时放大到 700px 会糊 ⇒ 应用可 `upscale: false` 按原始尺寸居中。
+    bool allowUpscale = true
     pri float radius = 0.0             // 圆角半径
     pri bool showBorder = false        // 是否显示边框
     pri Color bdrColor = #5A5F6EFF  // 边框色
@@ -76,6 +79,7 @@ export struct ImageView impl Widget, Themeable {
         overlayScale = opts.get("overlay_scale", 0.5)
         overlaySize = opts.get("overlay_size", 0.0)
         _mode  = opts.get("image_mode", MODE_ASPECT_FIT)   // MODE_ASPECT_FIT/STRETCH/ASPECT_FILL
+        allowUpscale = opts.get("upscale", true)
         radius = opts.get("radius", 0.0)
         showBorder = opts.get("border", false)
         alpha = opts.get("alpha", 255)
@@ -269,6 +273,7 @@ export struct ImageView impl Widget, Themeable {
                     // aspectFit：完整显示（可能留边，居中）
                     float s = _w / _natW
                     if _h / _natH < s { s = _h / _natH }
+                    if not allowUpscale and s > 1.0 { s = 1.0 }
                     dw = _natW * s; dh = _natH * s
                     dx = x + (_w - dw) / 2.0; dy = y + (_h - dh) / 2.0
                 } else if _mode == MODE_ASPECT_FILL {
