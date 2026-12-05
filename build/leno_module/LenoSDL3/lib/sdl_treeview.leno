@@ -463,6 +463,13 @@ export struct TreeView impl Widget, Themeable, Tickable {
         if ds is Array[Dict] { build_from_dicts(ds) }
         else { roots = [] }
         scroll = 0.0; phys.kill(); hover = -1; sel = -1; sel2 = []
+        // ★ 2026-12-05：**结构变了就必须重建拍平视图**。
+        //   此前只调 flatten()，而 flatten() 在 flatDirty=false 时直接返回 ——
+        //   控件只要在 set_items **之前**被量过一次（构造/布局都会 flatten），
+        //   flatDirty 就已经是 false ⇒ 这次 fill 的节点永远不进 flatIds/flatText，
+        //   render 里 roots 非空、flat 为空 ⇒ 画出来是 placeholder（"没有打开的工程"）。
+        //   LenoIDE 实测：get_node(1) 能拿到「演示工程」，界面却是空态。
+        flatDirty = true
         flatten(); clamp_scroll()
     }
     func clear() {

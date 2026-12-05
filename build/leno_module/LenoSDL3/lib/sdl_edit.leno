@@ -22,6 +22,14 @@ struct UndoFrame {
     int cursor = 0
 }
 
+// 语法高亮片段（2026-12-05）：行内 [start, end) 区间用 color 绘制。
+// 由应用提供 highlighter 回调按行返回，控件只负责缓存与绘制，不内嵌任何语言规则。
+export struct HiSpan {
+    int start = 0
+    int end = 0
+    Color color = 0
+}
+
 
 // 双击选词的"词分隔标点"集合：由**同一份字面量**一次性算出码点（12 个 ASCII + 10 个全角 = 22 个）
 //   ⚠ 必须是**模块级**声明：`var` 不能当 struct 字段（放进 struct 体会报「struct 字段不能使用 var ✗」实测）
@@ -43,6 +51,13 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri Ptr[u8]? hwnd                   // 窗口句柄（IME 定位）
     pri Color bgColor = #232332FF             // 背景色（默认深色主题）
     pri Color txtColor = #DCDCF0FF           // 文字色（默认浅色）
+    // 行号栏（2026-12-05）：VSCode 风格的编号沟槽。默认关 ⇒ 所有老界面逐像素不变 ✓
+    bool showLineNumbers = false
+    pri Color gutterText = #858585FF         // 行号颜色
+    // 语法高亮（2026-12-05）：回调按行返回着色片段；null = 老绘制路径，像素不变 ✓
+    pri func(string, int): Array[HiSpan] hiCb
+    pri Array[Array[HiSpan]] hiCache = []
+    pri Array[string] hiKeys = []
     pri Color focusColor = #64B4FFFF          // 聚焦边框色
     pri Color bdrColor = 0                    // 边框色（**0 = 自动**：按背景提亮 ✓ ⇒ 默认行为不变）
     pri Color sbColor = #787D8CFF             // 滚动条颜色
@@ -277,10 +292,13 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
         ensure_layout(provVisW)
         float sbW = sb_width(), sbH = sb_height(), visW = w - pad * 2.0 - sbW, visH = h - pad * 2.0 - sbH
         if visH <= 0 { return }
+        float gw = gutter_w()
+        float tw = visW - gw
+        if tw <= 0.0 { tw = 1.0 }
 
         // 构建显示行表并定位光标所在显示行
-        // ★ 自动换行也必须按 visW（扣竖条）重排：否则右侧被滚动条压住、行数偏少 ⇒ 滚不到底 ✗
-        ensure_layout(visW)
+        // ★ 自动换行也必须按 tw（扣竖条 + 行号栏）重排，否则右侧被滚动条压住 ⇒ 滚不到底 ✗
+        ensure_layout(tw)
         var di = disp_row_of(cursorLine, cursorCol)
 
         // 垂直滚动
@@ -296,7 +314,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
         // 水平滚动（自动换行模式不横向滚动）
         if not wordWrap {
             float curX = line_width_to(cursorLine, cursorCol)
-            if curX - scrollX > visW { scrollX = curX - visW + 4.0 }
+            if curX - scrollX > tw { scrollX = curX - tw + 4.0 }
             if curX - scrollX < 0 { scrollX = curX - 4.0 }
             if scrollX < 0 { scrollX = 0 }
         } else {
@@ -336,6 +354,8 @@ _drawBorder = opts.get("border", true)
         if opts.get("text_color") is Color => t { txtColor = t }
         if opts.get("focus_color") is Color => t { focusColor = t }
         if opts.get("border_color") is Color => t { bdrColor = t }
+        showLineNumbers = opts.get("line_numbers", false)
+        if opts.get("gutter_text_color") is Color => t { gutterText = t }
 
         placeholder = opts.get("placeholder", "")
         if opts.get("placeholder_color") is Color => pc { phColor = pc }
@@ -484,6 +504,33 @@ _drawBorder = opts.get("border", true)
     // 注册上下文菜单自定义回调（内置动作执行之后触发，参数为项 id）
     func on_context_select(func(string):void cb) { onCtxSelect = cb }
     func set_word_wrap(bool w)  { wordWrap = w; scrollX = 0.0; drDirty = true; invalidate_sb() }
+    func set_line_numbers(bool v) { showLineNumbers = v; drDirty = true; invalidate_sb() }
+    // 设置按行语法着色回调：签名 func(string line, int lineIndex): Array[HiSpan]
+    func set_highlighter(func(string, int): Array[HiSpan] cb) {
+        hiCb = cb; hiCache = []; hiKeys = []
+    }
+    func clear_highlighter() { hiCb = null; hiCache = []; hiKeys = [] }
+    pri func hi_spans(int li, string ln): Array[HiSpan] {
+        var key = ln
+        if li < hiCache.len() and li < hiKeys.len() and hiKeys[li] == key { return hiCache[li] }
+        var spans = hiCb(ln, li)
+        while hiCache.len() <= li { hiCache.add([]); hiKeys.add("") }
+        hiCache[li] = spans; hiKeys[li] = key
+        return spans
+    }
+
+    // 行号栏宽度：按**当前行数**的位数算（1~5 位都不跳），关掉时为 0
+    pri func gutter_w(): float {
+        if not showLineNumbers { return 0.0 }
+        var f = _font
+        if f is Font => ff {
+            int n = lines.len()
+            if n < 2 { n = 2 }
+            var[float, float](nw, _nh) = ff.measureString(_str(n))
+            return nw + 14.0
+        }
+        return 0.0
+    }
     // ★ Android：软键盘只在 SDL_StartTextInput 之后才弹（而且会挤小 Surface）⇒
     //   不能在窗口注册时无条件开（见 sdl_window.registerOnly 的注释），改成聚焦时开、失焦时关。
     //   桌面照旧：window.registerOnly 已经开过文本输入，这里再开一次是无副作用的空操作。
@@ -817,11 +864,12 @@ _drawBorder = opts.get("border", true)
         float pad = padX; float sbW = sb_width()
         float visW = w - pad * 2.0 - sbW
         if wordWrap { visW = w - pad * 2.0 }   // 换行模式布局宽度与渲染一致（不含滚动条）
-        float relX = mx - x - pad + scrollX
+        float gw = gutter_w()
+        float relX = mx - x - pad - gw + scrollX
         float relY = my - y - pad + scrollY
         if relY < 0 { relY = 0 }
         rebuild_lines()
-        ensure_layout(visW)
+        ensure_layout(visW - gw)
         if drCount == 0 { cursorLine = 0; cursorCol = 0; cursorPos = 0; return }
 
         var di = _int(relY / lineHeight)
@@ -1824,8 +1872,11 @@ _drawBorder = opts.get("border", true)
         float sbW = sb_width(), sbH = sb_height(), visW = w - pad * 2.0 - sbW, visH = h - pad * 2.0 - sbH
         if visW <= 0 { visW = 1.0 }
         if visH <= 0 { visH = 1.0 }
-        // ★ 自动换行也按扣竖条的 visW 重排（与 adjust_scroll 同一口径，否则行数/滚动范围对不上 ✗）
-        ensure_layout(visW)
+        // ★ 自动换行也按扣竖条 + 行号栏的宽度重排（与 adjust_scroll 同一口径）
+        float gw = gutter_w()
+        float tw = visW - gw
+        if tw <= 0.0 { tw = 1.0 }
+        ensure_layout(tw)
 
 
         // 裁剪区域
@@ -1839,6 +1890,18 @@ _drawBorder = opts.get("border", true)
         var lastLineV = firstLine + _int(visH / lineHeight) + 2
         if lastLineV > drCount { lastLineV = drCount }
         if firstLine < 0 { firstLine = 0 }
+
+        // ---- 行号栏（画在选区/文字之前）----
+        if gw > 0.0 {
+            for firstLine : lastLineV - 1 to di2 {
+                if di2 >= drCount { break }
+                var lno = drLi[di2]
+                var num = _str(lno + 1)
+                var[float, float](nw, _nh0) = _font.measureString(num)
+                float ny = y + pad + di2 * lineHeight - scrollY
+                r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - nw), r.snapY(ny), gutterText)
+            }
+        }
 
         // ---- 选区高亮（画在文字后面）----
         if selActive and selStart >= 0 and selStart != selEnd and lines.len() > 0 {
@@ -1860,7 +1923,7 @@ _drawBorder = opts.get("border", true)
                 var full = lines[li]
                 var[float, float](ms1w, ms1h) = _font.measureString(full.slice(c0, (c0 + colS) - 1))
                 var[float, float](ms2w, ms2h) = _font.measureString(full.slice(c0, (c0 + colE) - 1))
-                float sx = r.snapX(x + pad + ms1w - scrollX), ew = ms2w - ms1w, sy = r.snapY(y + pad + di * lineHeight - scrollY)
+                float sx = r.snapX(x + pad + gw + ms1w - scrollX), ew = ms2w - ms1w, sy = r.snapY(y + pad + di * lineHeight - scrollY)
                 if ew < 0 { ew = 0 }
                 r.setColor(#3C64B4B4)
                 r.fillRect(sx, sy, ew, lineHeight)
@@ -1881,7 +1944,7 @@ _drawBorder = opts.get("border", true)
                 var wraps = wrap_line(seg, visW)
                 for wraps.len() to wi {
                     float ly = y + pad + dy * lineHeight - scrollY
-                    r.drawText(_font, wraps[wi], r.snapX(x + pad), r.snapY(ly), _phTextColor())
+                    r.drawText(_font, wraps[wi], r.snapX(x + pad + gw), r.snapY(ly), _phTextColor())
                     dy += 1
                 }
             }
@@ -1892,7 +1955,23 @@ _drawBorder = opts.get("border", true)
                 var seg = lines[li].slice(c0, c1 - 1)
                 if password { seg = "*".rep(seg.len()) }
                 float ly = y + pad + di * lineHeight - scrollY
-                r.drawText(_font, seg, r.snapX(x + pad - scrollX), r.snapY(ly), txtColor)
+                if hiCb != null and not password {
+                    // 先画默认色整行（未着色片段保持原色），再叠加着色区间
+                    r.drawText(_font, seg, r.snapX(x + pad + gw - scrollX), r.snapY(ly), txtColor)
+                    var spans = hi_spans(li, lines[li])
+                    for spans to sp {
+                        int a = sp.start; int b = sp.end
+                        if b <= c0 or a >= c1 { continue }
+                        if a < c0 { a = c0 }
+                        if b > c1 { b = c1 }
+                        if b <= a { continue }
+                        string part = lines[li].slice(a, b - 1)
+                        float px = x + pad + gw + line_width_to(li, a) - scrollX
+                        r.drawText(_font, part, r.snapX(px), r.snapY(ly), sp.color)
+                    }
+                } else {
+                    r.drawText(_font, seg, r.snapX(x + pad + gw - scrollX), r.snapY(ly), txtColor)
+                }
             }
         }
 
@@ -1905,7 +1984,7 @@ _drawBorder = opts.get("border", true)
                 if cy + lineHeight > y + pad and cy < y + pad + visH {
                     // ★ 复用 _lineHeight（= _agh + 2.0），避免每帧 measureString
                     float ch = lineHeight - 2.0
-                    float cx = x + pad
+                    float cx = x + pad + gw
                     if wordWrap {
                         // 直接测量段内子串（ln.slice(c0, col)）作为段内偏移，
                         // 不能用 整行slice - 整行slice(c0) 相减：跨段边界的字偶距
@@ -1928,7 +2007,7 @@ _drawBorder = opts.get("border", true)
                 float cy = r.snapY(y + pad)
                 // ★ 复用 _lineHeight（= _agh + 2.0），避免每帧 measureString
                 float ch = lineHeight - 2.0
-                float cx = r.snapX(x + pad)
+                float cx = r.snapX(x + pad + gw)
                 r.setColor(theme.withAlpha(txtColor, 200))
                 r.drawLine(cx, cy, cx, cy + ch)
             }

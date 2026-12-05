@@ -86,7 +86,10 @@ export struct Splitter impl Widget, Themeable, Tickable {
         if f is Widget { _first = f }
         var s = opts.get("second")
         if s is Widget { _second = s }
-        clamp_ratio()
+        // ★ 2026-12-05：**不要在这里 clamp**。构造时 w 还是 opts 的占位值（默认 400），
+        //   而 min_first/min_second 按 1440 的窗口设计 ⇒ 会把用户要的 0.8 永久压成 0.4，
+        //   之后 set_size 再大也回不来（LenoIDE 实测：outer 设 0.80，窗口 1440，实际第一侧 574）。
+        //   ratio 只保存"期望比例"，真正的夹取放到 divider_pos()（按当前尺寸算）。
         _loaded = true
     }
 
@@ -131,7 +134,9 @@ export struct Splitter impl Widget, Themeable, Tickable {
     func get_x(): float { return x }
     func get_y(): float { return y }
     func set_pos(float px, float py) { x = px; y = py }
-    func set_size(float sw, float sh) { w = sw; h = sh; clamp_ratio() }
+    // ⚠ 这里**不能 clamp**：布局系统会先用占位尺寸调一次 set_size，再改成真实尺寸；
+    //   早期 clamp 会把期望比例改写掉（见 set() 的注释）。夹取统一在 divider_pos() 做。
+    func set_size(float sw, float sh) { w = sw; h = sh }
     func set_enabled(bool e) { enabled = e }
     func set_visible(bool v) { visible = v }
     func is_visible(): bool { return visible }
@@ -151,13 +156,21 @@ export struct Splitter impl Widget, Themeable, Tickable {
         ratio = maths.clamp(ratio, lo, hi)
     }
 
-    func set_ratio(float r) { ratio = r; clamp_ratio() }
+    func set_ratio(float r) { ratio = r }
     func get_ratio(): float { return ratio }
 
     // 分割条位置（主轴坐标）
     pri func divider_pos(): float {
-        if orientation == HORIZONTAL { return x + w * ratio }
-        return y + h * ratio
+        // ★ 2026-12-05：按**当前**尺寸夹取（ratio 保存的是期望比例，不能被早期的占位尺寸改写）。
+        float span = w
+        float origin = x
+        if orientation != HORIZONTAL { span = h; origin = y }
+        if span <= 0.0 { return origin }
+        float lo = minFirst / span
+        float hi = 1.0 - minSecond / span
+        if lo > hi { lo = hi }
+        float r = maths.clamp(ratio, lo, hi)
+        return origin + span * r
     }
 
     // 命中检测：鼠标是否在分割条可拖拽区域

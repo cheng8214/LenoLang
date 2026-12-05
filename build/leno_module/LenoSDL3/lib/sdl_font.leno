@@ -186,7 +186,12 @@ export struct Font {
         Array[string] cands = []
         if _os() == "windows" {
             string dir = win_font_dir()
-            cands = [dir + "/malgun.ttf", dir + "/seguiemj.ttf", dir + "/seguisym.ttf"]
+            // ★ 2026-12-05（LenoIDE 实测）：等宽代码字体（Consolas）**没有中文/全角标点**，
+            //   不挂中文回退时整行中文都画成 □（"// 功能入口" 一个字都读不出）。
+            //   回退链顺序按"这类主字体最缺什么"排：中文 → 韩文 → emoji → 符号。
+            //   用雅黑优先（与界面观感一致），宋体兜底（老系统没有 msyh.ttc 时）。
+            cands = [dir + "/msyh.ttc", dir + "/simsun.ttc", dir + "/malgun.ttf",
+                     dir + "/seguiemj.ttf", dir + "/seguisym.ttf"]
         } eif _os() == "android" {
             cands = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoColorEmoji.ttf"]
         } else {
