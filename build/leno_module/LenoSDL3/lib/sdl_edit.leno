@@ -504,6 +504,14 @@ _drawBorder = opts.get("border", true)
     }
     func set_readonly(bool ro)  { readOnly = ro }
     func set_password(bool pw)  { password = pw }
+    // 行内颜色色块开关（默认关；应用可用菜单/设置打开）
+    func set_color_swatches(bool v) {
+        if colorSwatches == v { return }
+        colorSwatches = v
+        if not v { cHits = []; pkOpen = false; pkDrag = 0 }
+        core.markFrameRedraw()
+    }
+    func is_color_swatches(): bool { return colorSwatches }
     func set_multiline(bool ml) {
         if not ml { text = get_text() }   // 切单行前 flush lines → text
         multiline = ml; dirty = true; invalidate_sb()
