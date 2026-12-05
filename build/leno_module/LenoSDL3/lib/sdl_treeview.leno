@@ -864,7 +864,10 @@ export struct TreeView impl Widget, Themeable, Tickable {
             int id = flatIds[idx]                   // 基础类型数组，按下标读安全
             bool hasCh = flatHas[idx]
             bool chkable = flatCheck[idx]
-            if ev.mouseClicks() == 2 and hasCh { toggle_node(id); return }
+            // ★ 2026-12-06：连续快速双击时 SDL 的 clicks 会接着累加（3、4…），
+            //   原来写 `== 2` ⇒ 第二组双击落成 3/4，判断不到，"再双击有时不灵"（用户实测）。
+            //   按"偶数次 = 凑满一组双击"处理：2/4/6 都当作双击切换。
+            if hasCh and ev.mouseClicks() % 2 == 0 { toggle_node(id); return }
             if hasCh and in_toggle(idx, mx, my) { toggle_node(id); return }
             if showCheck and chkable and in_check(idx, mx, my) {
                 bool nv = not is_checked(id)
