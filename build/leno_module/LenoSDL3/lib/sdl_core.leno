@@ -1129,3 +1129,52 @@ export enum TrayEntryFlag {
     DISABLED = 0x80000000
     CHECKED  = 0x40000000
 }
+
+// ==================== 无边框窗口的 DWM 阴影（Windows）====================
+// 为什么要有：TitleBar 会把窗口改成无边框（SDL_SetWindowBordered(false)，样式保留
+//   WS_POPUP | WS_THICKFRAME）。Windows 上这种无边框窗口**没有** DWM 阴影 ⇒ 和系统里
+//   其它窗口并排时明显"贴"在桌面上（用户实测反馈："为什么别的窗口有黑阴影，我的没有"）。
+// 官方做法（Steam / VS2012 同款）：
+//     样式保持 WS_POPUP | WS_THICKFRAME，再 DwmExtendFrameIntoClientArea({1,1,1,1})
+//   ⇒ DWM 把这个窗口当"有框"来画，阴影（以及顺带的最小化动画）就回来了。
+//   ⚠ Win10 上可能多出 1px 白边（Win11 无此问题）；窗口内容全区自绘，不影响布局。
+//   其它平台 no-op（dwmapi.dll 加载失败直接跳过，不影响功能）。
+clib dwmapi_shadow {
+    i32 DwmExtendFrameIntoClientArea(Ptr[u8] hwnd, Ptr[u8] margins)   // HRESULT
+}
+
+dwmapi_shadow? g_dwm = null
+bool g_dwmTried = false
+
+func dwm(): dwmapi_shadow? {
+    if _os() != "windows" { return null }
+    if not g_dwmTried {
+        g_dwmTried = true
+        try { g_dwm = ffi.load("dwmapi.dll") } catch e { g_dwm = null }
+    }
+    return g_dwm
+}
+
+// 给无边框窗口开 DWM 阴影（可重复调用；取不到 dwmapi / 非 Windows 时静默跳过）
+//   ⚠ 入参是 **SDL_Window***（与 `SDL_SetWindowBordered` 同一口径），不是 HWND ——
+//     DwmExtendFrameIntoClientArea 要的是 HWND，必须经 SDL_GetWindowProperties 取
+//     "SDL.window.win32.hwnd"（直接传 SDL_Window* 会 E_INVALIDARG = 0x80070057，实测）。
+export func enableWindowShadow(Ptr[u8] sdlWindow) {
+    if sdlWindow == null { return }
+    var l = dwm()
+    if l == null { return }
+    sdl3 sdl = lib()
+    int props = sdl.SDL_GetWindowProperties(sdlWindow)
+    if props == 0 { return }
+    Ptr[u8] hwnd = sdl.SDL_GetPointerProperty(props, "SDL.window.win32.hwnd", null)
+    if hwnd == null { return }
+    // MARGINS { left:1, right:1, top:1, bottom:1 } —— 4 × i32 = 16 字节
+    Ptr[u8] m = ffi.malloc(16)
+    if m == null { return }
+    ffi.write_int(m, 0, 1)
+    ffi.write_int(m, 4, 1)
+    ffi.write_int(m, 8, 1)
+    ffi.write_int(m, 12, 1)
+    l.DwmExtendFrameIntoClientArea(hwnd, m)
+    ffi.free(m)
+}

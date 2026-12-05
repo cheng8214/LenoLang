@@ -321,6 +321,9 @@ export struct TitleBar impl Widget, Themeable {
             //    ⚠ 只在 `allowResize` 时做（2026-10-09）：这一句会把**本来不可缩放**的窗口
             //    也改成可缩放 ⇒ 弹窗照单全收 ⇒ "msg 弹窗能改大小" ✗（见字段处注释 ✓）
             if allowResize { core.lib().SDL_SetWindowResizable(handle, true) }
+            // 2b. Windows：无边框窗口补 DWM 阴影（2026-12-06，用户实测：别的窗口有黑阴影，
+            //     Leno 窗口没有 ⇒ 看着像"贴在桌面上"）。其它平台内部直接 no-op ✓
+            core.enableWindowShadow(handle)
             // 3. 修正最大化状态：窗口若以 MAXIMIZED 标志创建，去掉边框后 Windows 不会
             //    重算最大化客户区，顶部会残留系统标题栏高度的间隙。
             //    解决：restore → re-maximize 强制 Windows 重算
