@@ -113,6 +113,13 @@ export struct TabControl impl Widget, Themeable, Tickable {
     pri int cursor = SystemCursor.POINTER
     bool enabled = true, visible = true
     pri func(int):void onChange
+    // 可关闭标签（2026-12-05）：closable=true 时每个标签右侧画 ×，点 × 回调 on_close(idx)。
+    // 默认 false ⇒ 老应用标签宽度/绘制/事件零变化 ✓
+    pri bool closable = false
+    pri Color closeColor = #9CA3AFFF
+    pri Color closeHoverColor = #DC2626FF
+    pri func(int):void onClose
+    pri int hoverClose = -1    // 悬停的关闭按钮索引，-1 无
 
     pri func ensure_font() {
         if _font == null or not _font.ok {
@@ -148,6 +155,10 @@ export struct TabControl impl Widget, Themeable, Tickable {
         // 就会画到 Tab 外面去 ✗（`show_header:false` 是整条不画 ✓）。
         // ⚠ `tabs` 仍然要照常传：`set_active` 会按 `_tabs.len()` 校验下标 ✓
         showHeader = opts.get("show_header", true)
+        closable = opts.get("closable", false)
+        if opts.get("close_color") is Color => t { closeColor = t }
+        if opts.get("close_hover_color") is Color => t { closeHoverColor = t }
+        hoverClose = -1
         _drawBorder = opts.get("border", true)
         // 关掉内容区裁剪：页面内容（如整页 ScrollView）自己有裁剪时这层是冗余的 ✓
         clipContent = opts.get("clip", true)
@@ -316,6 +327,25 @@ export struct TabControl impl Widget, Themeable, Tickable {
             if pg[i] == c { pg.remove(i); rel[page].remove(i); return }
         }
     }
+    // 删除一页（应用响应 on_close 后调用；框架不擅自删，避免页内控件悬空）
+    func removePage(int idx): bool {
+        if idx < 0 or idx >= _tabs.len() { return false }
+        _tabs.remove(idx)
+        pages.remove(idx)
+        rel.remove(idx)
+        _pageLayouts.remove(idx)
+        _hasLayout.remove(idx)
+        if _tabIcons.len() > idx { _tabIcons.remove(idx) }
+        if _iconTex.len() > idx { _iconTex.remove(idx) }
+        if _iconLoaded.len() > idx { _iconLoaded.remove(idx) }
+        if _active >= _tabs.len() { _active = _tabs.len() - 1 }
+        if _active < 0 { _active = 0 }
+        hover = -1; hoverClose = -1
+        tabDirty = true
+        core.markFrameRedraw()
+        return true
+    }
+    func on_close(func(int):void cb) { onClose = cb }
     func set_active(int idx) {
         if idx < 0 or idx >= _tabs.len() { return }
         if idx == _active { return }
@@ -395,6 +425,17 @@ export struct TabControl impl Widget, Themeable, Tickable {
         return mx >= x and mx <= x + w and my >= y and my <= y + h
     }
 
+    // 标签 i 的关闭按钮矩形 [x,y,w,h]（closable 且 show_header 才有效）
+    pri func closeRect(int i): Array[float] {
+        Array[float] none = []
+        if not closable or not showHeader or i < 0 or i >= _tabs.len() { return none }
+        var rs = tabRects()
+        if i >= rs.len() { return none }
+        var rr = rs[i]
+        float cs = 14.0
+        return [rr[0] + rr[2] - cs - 5.0, rr[1] + (rr[3] - cs) / 2.0, cs, cs]
+    }
+
     // 该页有没有图标（越界 / 空串 ⇒ 没有 ✓）
     pri func has_icon(int i): bool {
         return i >= 0 and i < _tabIcons.len() and _tabIcons[i] != ""
@@ -428,7 +469,9 @@ export struct TabControl impl Widget, Themeable, Tickable {
                 var[float, float](_tw, _th) = _font.measureString(_tabs[i])
                 // 有图标 ⇒ 标签宽多出「图标 16 + 间距 6」（见 draw 里同一套口径 ✓）
                 float iw = if has_icon(i) then tabIconSize + 6.0 else 0.0
-                tw = _tw + 28.0 + iw
+                // closable：右侧留出 × 的位置（14 宽 + 6 间距）
+                float cw = if closable then 20.0 else 0.0
+                tw = _tw + 28.0 + iw + cw
                 if tw < 48.0 { tw = 48.0 }
                 tabW.add(tw)
             }
@@ -472,16 +515,35 @@ export struct TabControl impl Widget, Themeable, Tickable {
                 if mx >= r[0] and mx <= r[0] + r[2] and my >= r[1] and my <= r[1] + r[3] { hitTab = i }
             }
 
+            // 关闭按钮命中（closable：优先于标签切换）
+            int hitClose = -1
+            if closable {
+                for rs.len() to i {
+                    var cr = closeRect(i)
+                    if cr.len() > 0 and mx >= cr[0] and mx <= cr[0] + cr[2]
+                       and my >= cr[1] and my <= cr[1] + cr[3] { hitClose = i }
+                }
+            }
+
             if ev.isMouseMotion() {
                 int prevHover = hover
                 hover = hitTab
+                int prevClose = hoverClose
+                hoverClose = hitClose
                 if cursor >= 0 and hover >= 0 { core.requestCursor(cursor) }
-                if hover != prevHover { core.markFrameRedraw() } else { core.markFrameMotion() }
+                if hover != prevHover or hoverClose != prevClose { core.markFrameRedraw() }
+                else { core.markFrameMotion() }
+            }
+
+            // 点关闭按钮：回调由应用删除页（框架不擅自删，避免悬空引用）
+            if ev.isMouseButtonDown() and hitClose >= 0 {
+                if onClose != null { onClose(hitClose) }
+                return
             }
 
             // 点击标签栏：切换页。若光标落在某打开的弹层（下拉/菜单）范围内则不切换，避免误触；
             // 同时关闭所有打开的下拉框，确保切页后弹层不残留/错位。
-            if ev.isMouseButtonDown() and hitTab >= 0 {
+            if ev.isMouseButtonDown() and hitTab >= 0 and hitClose < 0 {
                 if not core.inPopupCapture(mx, my) {
                     set_active(hitTab)   // 内部会关闭所有已展开的下拉框
                 } else {
@@ -568,7 +630,9 @@ export struct TabControl impl Widget, Themeable, Tickable {
                 float iw = if hasI then tabIconSize else 0.0
                 float gap = if hasI then 6.0 else 0.0
                 float totalW = iw + gap + tw
-                float bx = rr[0] + (rr[2] - totalW) / 2.0
+                // closable：文字区避开右侧 ×（左侧留一半，视觉居中稍偏左）
+                float contentW = rr[2] - (if closable then 20.0 else 0.0)
+                float bx = rr[0] + (contentW - totalW) / 2.0
                 float ty = rr[1] + (rr[3] - th) / 2.0
                 if hasI {
                     var tex = tab_icon_tex(r, i)
@@ -583,6 +647,18 @@ export struct TabControl impl Widget, Themeable, Tickable {
                 r.drawText(_font, _tabs[i], r.snapX(bx), r.snapY(ty), tC)
             }
 
+            // 关闭按钮 ×（两条对角线，hover 变红）
+            if closable and showHeader {
+                var cr = closeRect(i)
+                if cr.len() > 0 {
+                    float cx0 = cr[0] + 2.0, cy0 = cr[1] + 2.0
+                    float cx1 = cr[0] + cr[2] - 2.0, cy1 = cr[1] + cr[3] - 2.0
+                    Color cc = if i == hoverClose then closeHoverColor else closeColor
+                    r.setColor(cc)
+                    r.drawLine(cx0, cy0, cx1, cy1)
+                    r.drawLine(cx1, cy0, cx0, cy1)
+                }
+            }
         }
 
         // 激活标签下划线（隐藏表头时同样不画 ✓）—— 圆角端点，配胶囊底不突兀

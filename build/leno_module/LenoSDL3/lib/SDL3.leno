@@ -180,7 +180,8 @@ export func createPanel(Dict opts): Panel        { return pnl.createPanel(opts) 
 @optkeys(["accent_color:color", "active", "active_color:color", "active_text_color:color", "bar_color:color", "bg_color:color",
           "border:bool", "border_color:color", "clip:bool", "cursor", "enabled:bool", "font_path:string", "font_size:num",
           "font_style:int", "h:num", "show_header:bool", "tab_color:color", "tab_h:num", "tab_icon_size:float", "tab_icons:Array",
-          "tab_radius:float", "tabs:Array", "text_color:color", "underline:bool", "visible:bool", "w:num", "x:num", "y:num"])
+          "tab_radius:float", "tabs:Array", "text_color:color", "underline:bool", "visible:bool", "w:num", "x:num", "y:num",
+          "closable:bool", "close_color:color", "close_hover_color:color"])
 export func createTabControl(Dict opts): TabControl { return tab.createTabControl(opts) }
 @optkeys(["arrow_color:color", "arrow_w:float", "bg_color:color", "border_color:color", "cursor", "decimals:int", "enabled:bool",
           "focus_color:color", "font_size:num", "h:num", "int_mode:bool", "max:float", "min:float", "placeholder:string", "step:float", "tip:string",
