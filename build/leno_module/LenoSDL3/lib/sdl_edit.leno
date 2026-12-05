@@ -1976,9 +1976,25 @@ _drawBorder = opts.get("border", true)
                 if password { seg = "*".rep(seg.len()) }
                 float ly = y + pad + di * lineHeight - scrollY
                 if hiCb != null and not password {
-                    // 先画默认色整行（未着色片段保持原色），再叠加着色区间
-                    r.drawText(_font, seg, r.snapX(x + pad + gw - scrollX), r.snapY(ly), txtColor)
                     var spans = hi_spans(li, lines[li])
+                    // ★ 2026-12-06：片段若**从段首到段尾连续覆盖**，就只按片段画、不再先画整行。
+                    //   为什么：基础层整行是一张纹理、着色层是逐片段另一批纹理。行里一旦有
+                    //   emoji（走 fallback 彩色字体），两批纹理的字体/字形宽度对不齐 ⇒ 同一行
+                    //   文字被画两遍、错开 1px，看着"加粗/重影"（实测 music_data.leno 的 ☀-✿ 行）。
+                    //   覆盖完整时只画一遍，从根上消除重影；覆盖不完整（应用返回零散片段）仍走老路径。
+                    bool covered = spans.len() > 0
+                    int cur = c0
+                    for spans to s0 {
+                        if s0.end <= cur { continue }
+                        if s0.start > cur { covered = false; break }
+                        cur = s0.end
+                        if cur >= c1 { break }
+                    }
+                    if cur < c1 { covered = false }
+
+                    if not covered {
+                        r.drawText(_font, seg, r.snapX(x + pad + gw - scrollX), r.snapY(ly), txtColor)
+                    }
                     for spans to sp {
                         int a = sp.start; int b = sp.end
                         if b <= c0 or a >= c1 { continue }
