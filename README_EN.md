@@ -37,7 +37,8 @@ Four differences you can verify yourself:
 
 | | |
 | --- | --- |
-| Version | 0.3.1 |
+| Version | 0.4.0 |
+| Website · docs | <https://s4.v100.vip:19416/> (downloads: <https://s4.v100.vip:19416/download.html>) |
 | License | Apache 2.0 |
 | Build script | Windows `build.bat` / Linux · macOS `build.sh` |
 | Repo size | 20 built-in modules · 21 extension modules · 58 SDL3 source files · 814 test files · 813 example files · 91 docs |

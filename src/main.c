@@ -162,7 +162,23 @@
 //   同步点（唯一事实来源就是下面这一行 ✓）：
 //     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
 //     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
-#define LENO_VERSION "0.3.1"
+// ★ 2026-12-05：第十个对外发行版 ⇒ 0.3.1 → **0.4.0**（发行目录 v0.4.0）
+//   这次走 **minor**：不是纯 patch，有新增能力与模块形态变化 ——
+//   · 新模块 **LenoTar**（tar / tar.gz），与 LenoZip 同一套「容器 + 流式编解码」口径
+//   · **LenoZlib** 接入原生 zlib，LenoCompress 的 deflate 切原生（Zip 大包提速 10 倍+）
+//   · **LenoImage** 编解码全部切原生 stb_image；补 GIF/WebP/JPEG（EXIF 自动转正）/BMP 编码
+//   · **LenoCrypto** 算法下沉 crypto_native.dll；补 CSPRNG / HKDF / ChaCha20-Poly1305 / RSA 等
+//   · **LenoSDL3** 去掉 SDL3_image 依赖（纹理直传 + 动画走 LenoImage）；UI 字号缩放、
+//     缺字回退（韩文/emoji 不再方块）、msgBoxIn 窗口内浮层、菜单 icon_follow_text
+//   · **LenoZip** 新增 list(path)：只读中央目录（不解压），列发行包清单用
+//   其余 100+ 提交以**静默错误修复**为主（ffi / io / files / rands / regexs / sqlite /
+//   asyncs.timeout / dirs / codegen 崩溃 / 诊断口径），逐条见 RELEASE_NOTES.md。
+//   ⚠ 字节码 / 模块缓存版本**未变**（仍 v3.2.44 / v60）：旧 `.lenb` 可直接跑；
+//     但 `-p` 打包内嵌的 VM 换了，**打包产物请重打**。
+//   同步点（唯一事实来源就是下面这一行 ✓）：
+//     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
+//     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
+#define LENO_VERSION "0.4.0"
 
 // 全局标志
 int debugMode = 0;
