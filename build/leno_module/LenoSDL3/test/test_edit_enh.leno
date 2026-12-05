@@ -97,7 +97,7 @@ func step_api() {
     check(not ed.is_folded(1), "unfold_all 全展开")
     ed.set_fold_arrows(true)
     check(ed.is_fold_arrows(), "set_fold_arrows(true)")
-    ed.set_fold_arrows(false)
+    // 保持开启：后面的折角悬停用例要用
 }
 
 // ③ Shift 扩选：准备
@@ -198,6 +198,21 @@ func step_fold_1() {
     check(gEd.get_cursor_line() == 4,
           "折叠后 DOWN 跳过隐藏行，落到 } 行（" + _str(gEd.get_cursor_line()) + "）")
     gEd.unfold_all()
+    // 折角上的悬停光标：x 取"折角中心"（编辑器 x=0 + pad 8 + gutter - 9），y 取第 2 行行中
+    float cx0 = 8.0 + gEd.get_gutter_w() - 9.0
+    float cy0 = 8.0 + gEd.get_line_height() * 1.5
+    SDL3.testMoveAt(gWid, cx0, cy0)
+}
+
+func step_hover_1() {
+    int cur = SDL3.testLastAppliedCursor()
+    check(cur == 11, "折角上悬停 → 手型光标（" + _str(cur) + "）")
+    SDL3.testMoveAt(gWid, 200.0, 45.0)
+}
+
+func step_hover_2() {
+    int cur = SDL3.testLastAppliedCursor()
+    check(cur == 1, "正文上悬停 → I 型光标（" + _str(cur) + "）")
 }
 
 func finish() {
@@ -221,7 +236,7 @@ main() {
         font_size: 15.0,
         tab_size: 4, soft_tabs: true,
         auto_indent: true, auto_pairs: true,
-        current_line: true, indent_guides: true,
+        current_line: true, indent_guides: true, fold_arrows: true,
         line_numbers: true
     })
     win.add(gEd)
@@ -245,7 +260,9 @@ main() {
         eif gStep == 15 { step_ret_2() }
         eif gStep == 16 { step_ret_3() }
         eif gStep == 17 { step_fold_1() }
-        eif gStep == 18 { finish() }
+        eif gStep == 18 { step_hover_1() }
+        eif gStep == 19 { step_hover_2() }
+        eif gStep == 20 { finish() }
     })
     win.run(
         func(Event e): bool { return true },

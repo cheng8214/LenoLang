@@ -560,6 +560,9 @@ _drawBorder = opts.get("border", true)
         rebuild_lines()
         return lines.len()
     }
+    // 行高 / 行号栏宽度（应用要自己画行内东西、或做自动化点击时用）
+    func get_line_height(): float { return lineHeight }
+    func get_gutter_w(): float { return gutter_w() }
     // 全选（程序化，与 Ctrl+A 同一效果）
     func select_all() {
         if multiline { rebuild_lines() }
@@ -1614,6 +1617,10 @@ _drawBorder = opts.get("border", true)
             if colorSwatches and in_any_swatch(emx, emy) {
                 core.requestCursor(core.SystemCursor.POINTER)
             }
+            // 折叠折角上也是手型 —— 它是个可以点的开关，给 I 型光标会让人以为只能选字
+            if fold_hit(emx, emy) >= 0 {
+                core.requestCursor(core.SystemCursor.POINTER)
+            }
             // 悬停提示：命中编辑区上报；离开由 tipEndMotion 统一清除
             if hit and _tip != "" { tip.tipReport(_tip, emx, emy) }
         }
@@ -1745,22 +1752,11 @@ _drawBorder = opts.get("border", true)
             if inside and not draggingVScroll and not draggingHScroll {
                 // ★ 折叠折角（2026-12-06）：点中行号与正文之间的 ∨/› 只切折叠，不动光标
                 if multiline and showFoldArrows {
-                    float gw0 = gutter_w()
-                    float zx0 = x + padX + gw0 - 22.0
-                    float zx1 = x + padX + gw0 - 2.0
-                    if emx >= zx0 and emx <= zx1 {
-                        float visW0 = w - padX * 2.0 - sb_width()
-                        if wordWrap { visW0 = w - padX * 2.0 }
-                        ensure_layout(visW0 - gw0)
-                        int di0 = _int((emy - y - padX + scrollY) / lineHeight)
-                        if di0 >= 0 and di0 < drCount {
-                            int li0 = drLi[di0]
-                            if is_foldable(li0) {
-                                toggle_fold(li0)
-                                mouseDown = false
-                                return
-                            }
-                        }
+                    int fh = fold_hit(emx, emy)
+                    if fh >= 0 {
+                        toggle_fold(fh)
+                        mouseDown = false
+                        return
                     }
                 }
                 // 双击检测（400ms 内，位置接近）
@@ -2775,6 +2771,23 @@ _drawBorder = opts.get("border", true)
         }
     }
 
+    // 折角命中：返回折角所在逻辑行（-1 = 没命中）。绘制 / 点击 / 手型光标共用这一份坐标，
+    //   免得三处各写一套 px（"看得见却点不到"就是这么来的）。
+    pri func fold_hit(float mx, float my): int {
+        if not multiline or not showFoldArrows { return -1 }
+        if my < y or my > y + h { return -1 }
+        float gw0 = gutter_w()
+        if mx < x + padX + gw0 - 19.0 or mx > x + padX + gw0 - 2.0 { return -1 }
+        float visW0 = w - padX * 2.0 - sb_width()
+        if wordWrap { visW0 = w - padX * 2.0 }
+        ensure_layout(visW0 - gw0)
+        int di0 = _int((my - y - padX + scrollY) / lineHeight)
+        if di0 < 0 or di0 >= drCount { return -1 }
+        int li0 = drLi[di0]
+        if is_foldable(li0) { return li0 }
+        return -1
+    }
+
     pri func render_ml(Renderer r) {
         _font.setSSAA(r.getSSAA())   // 让 measureString 与 SSAA 绘制宽度一致，光标/选区对齐且不变形
         rebuild_lines()
@@ -2820,7 +2833,8 @@ _drawBorder = opts.get("border", true)
                 // 折角（★ 2026-12-06，照 VS Code）：半三角「∨」展开 /「›」折叠，夹在行号与正文之间。
                 //   点击命中在 process() 的 gutter 分支里，与这里同一套坐标。
                 if showFoldArrows and is_foldable(lno) {
-                    _draw_chevron(r, x + pad + gw - 6.0 - foldGap / 2.0, ny + lineHeight / 2.0,
+                    // 往代码这边靠一点（VS Code 的折角紧挨着正文，不在行号后面留大空当）
+                    _draw_chevron(r, x + pad + gw - 9.0, ny + lineHeight / 2.0,
                                   not is_folded(lno), theme.withAlpha(txtColor, 140))
                 }
             }
