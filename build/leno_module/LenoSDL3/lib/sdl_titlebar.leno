@@ -35,7 +35,8 @@
 //   icon_restore    还原图标图片路径
 //   icon_close      关闭图标图片路径
 //   icon_size       图标图片显示尺寸（默认 16）
-//   title_align     标题对齐: "left"（默认）或 "center"
+//   title_align     标题对齐: "left"（默认）或 "center"（相对**整个窗口**居中；
+//                   有嵌入式菜单/中间控件时也是窗口居中，不跟着菜单右边缘偏）
 //   title_pad       标题水平内边距（默认 12）
 //   resizable       是否允许拖边缘缩放（默认 true = 历史行为 ✓）
 //                   ⚠ **弹窗必须传 false** —— 见 sdl_dialog.dialogTitleBar（msg 弹窗能改大小）
@@ -956,8 +957,16 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             float blockW = tw
             if hasIcon { blockW = blockW + iconS + titleIconGap }
             float bx = titleLeft
-            if titleAlign == ALIGN_CENTER or centerWidget != null {
-                // 居中：图标 + 文字**一起**在 titleLeft ~ titleRight 范围内居中
+            if titleAlign == ALIGN_CENTER {
+                // ★ 2026-12-06：ALIGN_CENTER = **整个窗口**居中。
+                //   此前它和「中间控件（嵌入式菜单）与按钮之间的空白」一起算 ⇒ 菜单只在左边
+                //   占一块、标题被挤到偏右：实测 1080 宽的窗口里标题中心在 727，窗口中心是 540
+                //   （LenoIDE 用户截图）。标题太长会压到右侧窗口按钮时，才往左让。
+                bx = x + (w - blockW) * 0.5
+                if bx < x + titlePad { bx = x + titlePad }
+                if bx + blockW > titleRight { bx = titleRight - blockW }
+            } else if centerWidget != null {
+                // 左对齐 + 中间控件：在中间控件与按钮之间的空白里居中（老行为）
                 bx = titleLeft + (titleRight - titleLeft - blockW) * 0.5
                 if bx < titleLeft { bx = titleLeft }
                 if bx + blockW > titleRight { bx = titleRight - blockW }
