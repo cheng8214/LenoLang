@@ -1114,10 +1114,18 @@ _drawBorder = opts.get("border", true)
                 return
             }
             if ev.isMouseButtonUp() { pkDrag = 0; return }
-            if ev.isMouseMotion() and pkDrag != 0 {
-                if not core.mouseLeftDown() { pkDrag = 0; return }   // 窗口外松开兜底
-                if pkDrag == 1 { apply_picker_sv(emx, emy, false) }
-                else { apply_picker_hue(emy, false) }
+            if ev.isMouseMotion() {
+                // 拾色器里用十字光标（SV/色相条上），拖动也保持
+                var sv = pk_sv()
+                var hb = pk_hue()
+                bool overPick = (emx >= sv[0] and emx <= sv[0] + sv[2] and emy >= sv[1] and emy <= sv[1] + sv[3])
+                             or (emx >= hb[0] and emx <= hb[0] + hb[2] and emy >= hb[1] and emy <= hb[1] + hb[3])
+                if overPick { core.requestCursor(core.SystemCursor.CROSSHAIR) }
+                if pkDrag != 0 {
+                    if not core.mouseLeftDown() { pkDrag = 0; return }   // 窗口外松开兜底
+                    if pkDrag == 1 { apply_picker_sv(emx, emy, false) }
+                    else { apply_picker_hue(emy, false) }
+                }
                 return
             }
             return
@@ -1148,6 +1156,10 @@ _drawBorder = opts.get("border", true)
             if hit != hoverText { core.markFrameRedraw() } else { core.markFrameMotion() }
             hoverText = hit
             if hit { core.requestCursor(core.SystemCursor.TEXT) }
+            // 色块上是手型（POINTER 优先级高于 TEXT，会覆盖 I 型光标）
+            if colorSwatches and in_any_swatch(emx, emy) {
+                core.requestCursor(core.SystemCursor.POINTER)
+            }
             // 悬停提示：命中编辑区上报；离开由 tipEndMotion 统一清除
             if hit and _tip != "" { tip.tipReport(_tip, emx, emy) }
         }
@@ -2286,6 +2298,14 @@ _drawBorder = opts.get("border", true)
 
     pri func pk_sv(): Array[float]  { return [pkX + 10.0, pkY + 30.0, 150.0, 120.0] }
     pri func pk_hue(): Array[float] { return [pkX + 170.0, pkY + 30.0, 14.0, 120.0] }
+
+    // 鼠标是否落在某个颜色色块上（悬停手型 / 点击命中共用）
+    pri func in_any_swatch(float mx, float my): bool {
+        for cHits to gh {
+            if mx >= gh.x and mx <= gh.x + gh.w and my >= gh.y and my <= gh.y + gh.h { return true }
+        }
+        return false
+    }
 
     pri func hsv_rgb(float h, float s, float v): Color {
         float hh = h / 60.0
