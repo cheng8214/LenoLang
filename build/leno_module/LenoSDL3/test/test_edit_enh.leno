@@ -79,6 +79,25 @@ func step_api() {
     check(nrep == 3, "replace_all_text 命中 3 处（" + _str(nrep) + "）")
     check_eq(ed.get_text(), "XX\nX\n", "replace_all_text 结果正确")
     check(ed.replace_all_text("zzz", "!") == 0, "replace_all_text 无命中返回 0")
+
+    // 折叠（★ 2026-12-06，indentation 模型）
+    ed.set_text("main()\n{\n    a\n    b\n}\nx")
+    check(ed.is_foldable(1), "缩进折叠：{ 行可折叠")
+    check(ed.get_fold_end(1) == 3, "折叠区间到块尾（" + _str(ed.get_fold_end(1)) + "）")
+    check(not ed.is_foldable(0), "main() 行不可折叠（下一行没有更深）")
+    ed.set_cursor(2, 0)
+    ed.fold_line(1)
+    check(ed.is_folded(1), "fold_line 生效")
+    check(ed.get_cursor_line() == 1, "光标从折叠区提到折叠行（" + _str(ed.get_cursor_line()) + "）")
+    ed.unfold_line(1)
+    check(not ed.is_folded(1), "unfold_line 生效")
+    ed.fold_all()
+    check(ed.is_folded(1), "fold_all 折叠了外层")
+    ed.unfold_all()
+    check(not ed.is_folded(1), "unfold_all 全展开")
+    ed.set_fold_arrows(true)
+    check(ed.is_fold_arrows(), "set_fold_arrows(true)")
+    ed.set_fold_arrows(false)
 }
 
 // ③ Shift 扩选：准备
@@ -168,6 +187,17 @@ func step_ret_2() {
 
 func step_ret_3() {
     check_eq(gEd.get_text(), "abc\n", "无缩进行回车不凭空加空格")
+    // 折叠后方向键按**显示行**走（跳过被折掉的行）
+    gEd.set_text("main()\n{\n    a\n    b\n}\nx")
+    gEd.set_cursor(1, 0)
+    gEd.fold_line(1)
+    key(Scancode.DOWN, 0)
+}
+
+func step_fold_1() {
+    check(gEd.get_cursor_line() == 4,
+          "折叠后 DOWN 跳过隐藏行，落到 } 行（" + _str(gEd.get_cursor_line()) + "）")
+    gEd.unfold_all()
 }
 
 func finish() {
@@ -214,7 +244,8 @@ main() {
         eif gStep == 14 { step_ret_1() }
         eif gStep == 15 { step_ret_2() }
         eif gStep == 16 { step_ret_3() }
-        eif gStep == 17 { finish() }
+        eif gStep == 17 { step_fold_1() }
+        eif gStep == 18 { finish() }
     })
     win.run(
         func(Event e): bool { return true },

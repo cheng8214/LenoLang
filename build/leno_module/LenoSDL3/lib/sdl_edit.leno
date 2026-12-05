@@ -142,6 +142,20 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     bool showIndentGuides = false       // 缩进参考线
     string searchText = ""              // 查找高亮（set_search 设置；空 = 不清）
     Array[EditDecoration] decorations = []   // 行内装饰（诊断下划线 / 背景 / inlay 提示）
+
+    // ==================== 代码折叠（2026-12-06）====================
+    // 模型照 Monaco/VS Code 的 **indentation folding**：不解析语法树，只看缩进 ——
+    //   某行后面如果接着更深缩进的块，这行就可折叠，折叠区间是那一段连续更深缩进的行。
+    //   好处：对任何语言都成立（Leno/Python/YAML/JSON 都行），不需要 parser；
+    //   代价：`{` 单独一行时折叠的是**块体**，两个大括号本身保持可见（和 VS Code 一致）。
+    // 折叠只影响**显示行表**（drLi/drC0/drC1）：被折的行不进表 ⇒ 渲染/滚动/点击/光标
+    //   全都自动跟着变，不需要在各处各写一遍"跳过隐藏行"。
+    bool showFoldArrows = false       // 行号栏画 ▾/▸（默认关；IDE 打开）
+    pri Array[int] foldEnd = []       // 逻辑行 → 可折叠到的结束行（含），-1 = 不可折叠
+    pri Array[bool] foldCollapsed = [] // 逻辑行 → 已折叠
+    pri bool foldDirty = true         // 折叠模型需重算（文本变化）
+    // 折叠状态变化回调：(逻辑行, 是否折叠)；line < 0 表示"全部折叠/展开"（★ 2026-12-06）
+    pri func(int, bool):void onFold = null
     pri int selAnchor = -1              // Shift 扩选的锚点（-1 = 无）
     pri int blinkTime = 0               // 光标闪烁 tick
     pri Timer? blinkTimer              // 光标闪烁定时器（500ms 间隔驱动空闲闪烁）
@@ -291,6 +305,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
         cachedMaxW = -1.0
         drDirty = true
         lwDirty = true
+        foldDirty = true      // 行结构变了 ⇒ 折叠区间要重算（见 build_fold_model）
         invalidate_sb()   // 文本结构变化，滚动条尺寸需重算
 
         // 从 text 拆分行（用 split 处理所有 \n，包括末尾换行产生的空行）
@@ -430,6 +445,7 @@ _drawBorder = opts.get("border", true)
         autoPairs = opts.get("auto_pairs", false)
         showCurLine = opts.get("current_line", false)
         showIndentGuides = opts.get("indent_guides", false)
+        showFoldArrows = opts.get("fold_arrows", false)
 
         // 状态
         focused    = false
@@ -560,6 +576,8 @@ _drawBorder = opts.get("border", true)
     // 设置光标（行列都按 0 起；越界自动夹取）
     func set_cursor(int line, int col) {
         rebuild_lines()
+        ensure_fold()
+        reveal_line(line)          // 目标行被折叠藏起来 ⇒ 先展开外层（不然看不到光标）
         if lines.len() == 0 { cursorLine = 0; cursorCol = 0; cursorPos = 0; return }
         if line < 0 { line = 0 }
         if line >= lines.len() { line = lines.len() - 1 }
@@ -682,8 +700,145 @@ _drawBorder = opts.get("border", true)
         return total
     }
 
+    // ==================== 折叠：模型 + 操作 ====================
+    // 重算 foldEnd（indentation 模型）：某行之后若接着"更深缩进"的连续行，这行就可折叠。
+    // 空行算块内（和 VS Code 一致：块中间的空行不会提前截断折叠区间）。
+    pri func build_fold_model() {
+        Array[bool] oldC = foldCollapsed
+        foldEnd = []; foldCollapsed = []
+        int n = lines.len()
+        for n to li {
+            foldEnd.add(-1)
+            // 旧折叠状态按历史行号继承（文本小改时不会"折一个全开"）
+            foldCollapsed.add(if li < oldC.len() then oldC[li] else false)
+        }
+        for n to li {
+            var ln = lines[li]
+            int ind = leading_ws(ln)
+            if ind >= ln.len() { continue }                  // 空行不能做折叠头
+            int nb = li + 1
+            while nb < n {
+                var l2 = lines[nb]
+                if leading_ws(l2) < l2.len() { break }
+                nb = nb + 1
+            }
+            if nb >= n { continue }
+            if leading_ws(lines[nb]) <= ind { continue }     // 下一行不更深 ⇒ 不可折叠
+            int end = nb
+            int k = nb
+            while k + 1 < n {
+                k = k + 1
+                var lk = lines[k]
+                if leading_ws(lk) >= lk.len() { continue }   // 空行算块内
+                if leading_ws(lk) > ind { end = k } else { break }
+            }
+            foldEnd[li] = end
+            if foldCollapsed[li] and end <= li { foldCollapsed[li] = false }
+        }
+        foldDirty = false
+    }
+
+    pri func ensure_fold() {
+        if foldDirty { rebuild_lines(); build_fold_model() }
+    }
+
+    // 折叠/展开后统一收尾（显示行表、滚动条、光标可见性）
+    pri func _fold_changed() {
+        drDirty = true
+        invalidate_sb(); adjust_scroll()
+        showCursor = true; blinkTime = core.getTicks()
+        update_ime()
+        core.markFrameRedraw()
+    }
+
+    func set_fold_arrows(bool v) {
+        if showFoldArrows == v { return }
+        showFoldArrows = v
+        drDirty = true
+        core.markFrameRedraw()
+    }
+    func is_fold_arrows(): bool { return showFoldArrows }
+    // 折叠状态变化回调（line < 0 = 全部折叠/展开）
+    func on_fold(func(int, bool):void cb) { onFold = cb }
+
+    func is_foldable(int line): bool {
+        ensure_fold()
+        return line >= 0 and line < foldEnd.len() and foldEnd[line] > line
+    }
+    func is_folded(int line): bool {
+        ensure_fold()
+        return line >= 0 and line < foldCollapsed.len() and foldCollapsed[line]
+    }
+    // 可折叠区间结束行（-1 = 不可折叠）
+    func get_fold_end(int line): int {
+        ensure_fold()
+        if line >= 0 and line < foldEnd.len() { return foldEnd[line] }
+        return -1
+    }
+
+    func fold_line(int line) {
+        ensure_fold()
+        if not is_foldable(line) or foldCollapsed[line] { return }
+        foldCollapsed[line] = true
+        // 光标落在被折掉的区间里 ⇒ 提到折叠行行尾（否则它停在一个不存在的显示行上）
+        if cursorLine > line and cursorLine <= foldEnd[line] {
+            cursorLine = line
+            cursorCol = lines[line].len()
+            cursorPos = col_to_pos(cursorLine, cursorCol)
+            clear_sel()
+        }
+        _fold_changed()
+        if onFold != null { onFold(line, true) }
+    }
+
+    func unfold_line(int line) {
+        ensure_fold()
+        if line < 0 or line >= foldCollapsed.len() or not foldCollapsed[line] { return }
+        foldCollapsed[line] = false
+        _fold_changed()
+        if onFold != null { onFold(line, false) }
+    }
+
+    func toggle_fold(int line) {
+        ensure_fold()
+        if is_folded(line) { unfold_line(line) } else { fold_line(line) }
+    }
+
+    // 全部折叠（只折最外层；再折一次会把里层也折上，效果一样）
+    func fold_all() {
+        ensure_fold()
+        for foldEnd.len() to i {
+            if foldEnd[i] > i { foldCollapsed[i] = true }
+        }
+        _fold_changed()
+        if onFold != null { onFold(-1, true) }
+    }
+    func unfold_all() {
+        ensure_fold()
+        bool did = false
+        for foldCollapsed.len() to i {
+            if foldCollapsed[i] { foldCollapsed[i] = false; did = true }
+        }
+        if did {
+            _fold_changed()
+            if onFold != null { onFold(-1, false) }
+        }
+    }
+
+    // 让第 line 行可见（被其它折叠块藏起来时把外层展开）—— set_cursor / 搜索结果定位用
+    func reveal_line(int line) {
+        ensure_fold()
+        bool changed = false
+        for foldCollapsed.len() to i {
+            if foldCollapsed[i] and foldEnd[i] >= line and i < line { foldCollapsed[i] = false; changed = true }
+        }
+        if changed { drDirty = true; invalidate_sb() }
+    }
+
     func scroll_to_line(int li) {
         rebuild_lines()
+        ensure_fold()
+        reveal_line(li)
         if li < 0 { li = 0 }
         float visH = h - padX * 2.0 - 8.0
         if visH < 1.0 { visH = 1.0 }
@@ -876,7 +1031,8 @@ _drawBorder = opts.get("border", true)
             var[float, float](nw, _nh) = ff.measureString(_str(n))
             // ★ 2026-12-06：右侧留白 14 → 20 —— 缩进参考线要画在"正文左侧 6px"（对齐 VS Code），
             //   不留这点空隙的话线会紧贴着行号。文字整体右移 6px，不影响任何坐标换算。
-            return nw + 20.0
+            //   开了折叠箭头再让出 16px（▾/▸ 画在行号左边，行号本身仍右对齐 ✓）。
+            return nw + 20.0 + (if showFoldArrows then 16.0 else 0.0)
         }
         return 0.0
     }
@@ -1589,6 +1745,23 @@ _drawBorder = opts.get("border", true)
             var inside = contains(emx, emy)
             if inside { focus() } else { blur() }
             if inside and not draggingVScroll and not draggingHScroll {
+                // ★ 折叠箭头（2026-12-06）：点中行号栏左侧的 ▾/▸ 只切折叠，不动光标
+                if multiline and showFoldArrows
+                   and emx >= x + padX + 2.0 and emx <= x + padX + 18.0 {
+                    float gw0 = gutter_w()
+                    float visW0 = w - padX * 2.0 - sb_width()
+                    if wordWrap { visW0 = w - padX * 2.0 }
+                    ensure_layout(visW0 - gw0)
+                    int di0 = _int((emy - y - padX + scrollY) / lineHeight)
+                    if di0 >= 0 and di0 < drCount {
+                        int li0 = drLi[di0]
+                        if is_foldable(li0) {
+                            toggle_fold(li0)
+                            mouseDown = false
+                            return
+                        }
+                    }
+                }
                 // 双击检测（400ms 内，位置接近）
                 var now = core.getTicks()
                 var isDbl = now - _lastClickTime < 400
@@ -2116,6 +2289,9 @@ _drawBorder = opts.get("border", true)
                         cachedLen = -1; cachedMaxW = -1; lwDirty = true; changed = true
                     }
                 }
+                // 折叠快捷键（★ 2026-12-06，与 VS Code 一致）：Ctrl+Shift+[ 折叠 / Ctrl+Shift+] 展开
+                if shift and sc == Scancode.LEFTBRACKET  { toggle_fold(cursorLine); return }
+                if shift and sc == Scancode.RIGHTBRACKET { unfold_line(cursorLine); return }
             }
 
             // 退格
@@ -2635,6 +2811,14 @@ _drawBorder = opts.get("border", true)
                 var[float, float](nw, _nh0) = _font.measureString(num)
                 float ny = y + pad + di2 * lineHeight - scrollY
                 r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - nw), r.snapY(ny), gutterText)
+                // 折叠箭头（★ 2026-12-06）：在行号左侧留白里画 ▾（展开）/ ▸（折叠）。
+                //   点击命中在 process() 的 gutter 分支里，间距与这里保持同一套坐标。
+                if showFoldArrows and is_foldable(lno) {
+                    float ccx = x + pad + 9.0
+                    float ccy = ny + lineHeight / 2.0
+                    r.drawTriangleC(ccx, ccy, 4.2, if is_folded(lno) then 90.0 else 180.0,
+                                    theme.withAlpha(txtColor, 130))
+                }
             }
         }
 
@@ -2831,6 +3015,16 @@ _drawBorder = opts.get("border", true)
                     }
                 } else {
                     r.drawText(_font, seg, r.snapX(x + pad + gw - scrollX), r.snapY(ly), txtColor)
+                }
+                // 折叠占位（★ 2026-12-06）：折叠行文字末尾画「…」小盒子（VS Code 同款）。
+                //   只在**该逻辑行的最后一段**画（自动换行时别每段都冒一个）。
+                if li < foldCollapsed.len() and foldCollapsed[li] and foldEnd[li] > li
+                   and c1 >= lines[li].len() {
+                    var[float, float](twm, _thm) = _font.measureString(seg)
+                    float bxm = x + pad + gw + twm + 10.0 - scrollX
+                    r.setColor(theme.withAlpha(txtColor, 26))
+                    r.fillRoundedRect(bxm, ly + 3.0, 30.0, lineHeight - 6.0, 4.0)
+                    r.drawText(_font, "…", bxm + 10.0, r.snapY(ly), theme.withAlpha(txtColor, 120))
                 }
             }
         }
@@ -3273,7 +3467,11 @@ _drawBorder = opts.get("border", true)
 
     // 仅重算单个逻辑行的显示行段（增量），代价 O(该行长度) 而非 O(全文)
     pri func rebuild_line_segment(int li, float visW) {
-        if drLStart.len() != lines.len() or li < 0 or li >= lines.len() or visW != drVisW {
+        // 有折叠时显示行表不再"每逻辑行至少一行"（被折的行有 0 行）⇒ 增量路径的
+        //   drLStart/drLCnt 对账不成立，直接整表重建（折叠态下本来也不多）
+        bool folded = false
+        for foldCollapsed.len() to i { if foldCollapsed[i] { folded = true; break } }
+        if folded or drLStart.len() != lines.len() or li < 0 or li >= lines.len() or visW != drVisW {
             build_display_rows(visW); drVisW = visW; drWrap = wordWrap
             drDirty = false; dirtyLine = -1; return
         }
@@ -3315,8 +3513,15 @@ _drawBorder = opts.get("border", true)
         drLi = []; drC0 = []; drC1 = []
         drLStart = []; drLCnt = []
         if visW <= 0 { visW = 1.0 }
+        ensure_fold()
+        int skipTo = -1              // 折叠掉的逻辑行区间（含），-1 = 没在折叠里
         for lines.len() to li {
             var ln = lines[li]
+            if li <= skipTo {
+                // ★ 折叠：被折掉的逻辑行**不进显示行表** ⇒ 渲染/滚动/命中/光标全自动跳过
+                drLStart.add(drLi.len()); drLCnt.add(0)
+                continue
+            }
             drLStart.add(drLi.len())
             if not wordWrap {
                 drLi.add(li); drC0.add(0); drC1.add(ln.len())
@@ -3332,6 +3537,9 @@ _drawBorder = opts.get("border", true)
                 }
                 if wl.len() == 0 { drLi.add(li); drC0.add(0); drC1.add(0) }
                 drLCnt.add(wl.len())
+            }
+            if li < foldCollapsed.len() and foldCollapsed[li] and foldEnd[li] > li {
+                skipTo = foldEnd[li]
             }
         }
         drCount = drLi.len()
