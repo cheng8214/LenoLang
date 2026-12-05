@@ -42,6 +42,24 @@ export struct HiSpan {
     Color color = 0
 }
 
+// ==================== 行内装饰（★ 2026-12-06，为 LSP / 诊断预留）====================
+// 为什么要"带宽度"的装饰：语法高亮（HiSpan）只能给**已有字符**上色，无法表达
+//   "这段字符下面画波浪线"（诊断）和"行尾画一段灰色提示文字"（inlay hint）。
+//   这两种都要按字符列折算 x 坐标 —— 也就是宽度必须由 Edit 自己量（外部量不准）。
+// 三种形态：
+//   kind 0 = 下划线（range 下方 2px 实线，诊断/错误用）
+//   kind 1 = 背景色块（range 铺一层淡色底）
+//   kind 2 = 行内后缀文字（在 startCol 处 **不改排版** 地画 text，典型是灰色提示）
+// ⚠ 行号 0 起；startCol/endCol 是**列**（0 起，endCol 不含），与 set_cursor 口径一致。
+export struct EditDecoration {
+    int line = 0
+    int startCol = 0
+    int endCol = 0
+    int kind = 0
+    Color color = #FF4040FF
+    string text = ""
+}
+
 
 // 双击选词的"词分隔标点"集合：由**同一份字面量**一次性算出码点（12 个 ASCII + 10 个全角 = 22 个）
 //   ⚠ 必须是**模块级**声明：`var` 不能当 struct 字段（放进 struct 体会报「struct 字段不能使用 var ✗」实测）
@@ -111,6 +129,20 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     float pkX = 0.0, pkY = 0.0
     float pkHue = 0.0, pkSat = 1.0, pkVal = 1.0
     int  pkDrag = 0                     // 0=无 1=拖 SV 2=拖色相
+
+    // ==================== 编辑器增强（2026-12-06）====================
+    // ⚠ 这四项**默认关**：它们只对代码编辑器有意义，普通表单输入框（搜索框/密码框）
+    //   若默认开就会"打个左括号自动补右括号" —— 对非代码场景是纯干扰。
+    //   需要的行为由应用显式传 opts（LenoIDE 的代码编辑器全部打开）。
+    int  tabSize = 4                    // Tab 宽度（软空格）
+    bool softTabs = true                // Tab 键插空格；false = 插 \t
+    bool autoIndent = false             // 回车继承缩进 / 行尾是 {([ 再加一级
+    bool autoPairs = false              // 括号/引号自动配对、闭合符跳过、退格成对删
+    bool showCurLine = false            // 当前行高亮
+    bool showIndentGuides = false       // 缩进参考线
+    string searchText = ""              // 查找高亮（set_search 设置；空 = 不清）
+    Array[EditDecoration] decorations = []   // 行内装饰（诊断下划线 / 背景 / inlay 提示）
+    pri int selAnchor = -1              // Shift 扩选的锚点（-1 = 无）
     pri int blinkTime = 0               // 光标闪烁 tick
     pri Timer? blinkTimer              // 光标闪烁定时器（500ms 间隔驱动空闲闪烁）
     pri bool showCursor = true
@@ -390,6 +422,14 @@ _drawBorder = opts.get("border", true)
         readOnly   = opts.get("readonly", false)
         wordWrap   = opts.get("wordWrap", false)
         colorSwatches = opts.get("color_swatches", false)
+        tabSize = opts.get("tab_size", 4)
+        if tabSize < 1 { tabSize = 1 }
+        if tabSize > 16 { tabSize = 16 }
+        softTabs = opts.get("soft_tabs", true)
+        autoIndent = opts.get("auto_indent", false)
+        autoPairs = opts.get("auto_pairs", false)
+        showCurLine = opts.get("current_line", false)
+        showIndentGuides = opts.get("indent_guides", false)
 
         // 状态
         focused    = false
@@ -468,6 +508,265 @@ _drawBorder = opts.get("border", true)
         core.markFrameRedraw()
     }
     func set_pos(float px, float py)    { x = px; y = py }
+
+    // ==================== 编程式编辑 API（2026-12-06）====================
+    func set_tab_size(int n) {
+        if n < 1 { n = 1 }
+        if n > 16 { n = 16 }
+        tabSize = n
+        core.markFrameRedraw()
+    }
+    func get_tab_size(): int { return tabSize }
+
+    func set_word_wrap(bool v) {
+        if wordWrap == v { return }
+        wordWrap = v
+        scrollX = 0.0                 // 折行模式没有横向滚动
+        drDirty = true; lwDirty = true
+        invalidate_sb(); adjust_scroll()
+        core.markFrameRedraw()
+    }
+    func is_word_wrap(): bool { return wordWrap }
+
+    // 编辑器观感开关（当前行高亮 / 缩进参考线 / 自动缩进 / 自动配对）
+    func set_current_line(bool v)  { showCurLine = v; core.markFrameRedraw() }
+    func is_current_line(): bool   { return showCurLine }
+    func set_indent_guides(bool v) { showIndentGuides = v; core.markFrameRedraw() }
+    func is_indent_guides(): bool  { return showIndentGuides }
+    func set_auto_indent(bool v)   { autoIndent = v }
+    func is_auto_indent(): bool    { return autoIndent }
+    func set_auto_pairs(bool v)    { autoPairs = v }
+    func is_auto_pairs(): bool     { return autoPairs }
+
+    // 行数（多行）/ 字符数（单行）
+    func get_line_count(): int {
+        if not multiline { return 1 }
+        rebuild_lines()
+        return lines.len()
+    }
+    // 全选（程序化，与 Ctrl+A 同一效果）
+    func select_all() {
+        if multiline { rebuild_lines() }
+        selStart = 0
+        selEnd = get_text().len()
+        selAnchor = 0
+        selActive = selEnd > 0
+        core.markFrameRedraw()
+    }
+
+    func get_cursor_line(): int { return cursorLine }
+    func get_cursor_col(): int  { return cursorCol }
+
+    // 设置光标（行列都按 0 起；越界自动夹取）
+    func set_cursor(int line, int col) {
+        rebuild_lines()
+        if lines.len() == 0 { cursorLine = 0; cursorCol = 0; cursorPos = 0; return }
+        if line < 0 { line = 0 }
+        if line >= lines.len() { line = lines.len() - 1 }
+        if col < 0 { col = 0 }
+        if col > lines[line].len() { col = lines[line].len() }
+        cursorLine = line; cursorCol = col
+        cursorPos = col_to_pos(line, col)
+        clear_sel()
+        showCursor = true; blinkTime = core.getTicks()
+        adjust_scroll(); update_ime()
+        core.markFrameRedraw()
+    }
+
+    // 选中 [l1,c1] ~ [l2,c2]（0 起、结束位置不含）；光标停在结束端
+    func select_range(int l1, int c1, int l2, int c2) {
+        rebuild_lines()
+        if lines.len() == 0 { return }
+        if l1 < 0 { l1 = 0 }
+        if l1 >= lines.len() { l1 = lines.len() - 1 }
+        if l2 < 0 { l2 = 0 }
+        if l2 >= lines.len() { l2 = lines.len() - 1 }
+        if c1 < 0 { c1 = 0 }
+        if c1 > lines[l1].len() { c1 = lines[l1].len() }
+        if c2 < 0 { c2 = 0 }
+        if c2 > lines[l2].len() { c2 = lines[l2].len() }
+        int a = col_to_pos(l1, c1)
+        int b = col_to_pos(l2, c2)
+        if a > b { var t = a; a = b; b = t; var tl = l1; l1 = l2; l2 = tl; var tc = c1; c1 = c2; c2 = tc }
+        selStart = a; selEnd = b
+        selActive = a != b
+        cursorLine = l2; cursorCol = c2; cursorPos = b
+        showCursor = true; blinkTime = core.getTicks()
+        adjust_scroll(); update_ime()
+        core.markFrameRedraw()
+    }
+
+    func get_selected_text(): string { return sel_text() }
+
+    // 在光标处插入文本（有选区先替换）；支持多行
+    func insert_text(string s): bool {
+        if s == "" or readOnly { return false }
+        rebuild_lines()
+        save_undo(); mergeUndo = false
+        if not multiline {
+            if selActive { cursorPos = del_sel() }
+            cursorPos = _ins_at(cursorPos, s)
+            dirty = true
+            if onChange != null { onChange() }
+            core.markFrameRedraw()
+            return true
+        }
+        if selActive { del_sel_lines() }
+        if lines.len() == 0 { lines.add("") }
+        var left = lines[cursorLine].slice(0, cursorCol - 1)
+        var right = lines[cursorLine].slice(cursorCol, lines[cursorLine].len() - 1)
+        var plines = (left + s).lines()
+        lines.remove(cursorLine)
+        for plines.len() to pi { lines.insert(cursorLine + pi, plines[pi]) }
+        var li = cursorLine + plines.len() - 1
+        lines[li] = lines[li] + right
+        cursorLine = li
+        cursorCol = (plines[plines.len() - 1]).len()
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true
+        cursorPos = col_to_pos(cursorLine, cursorCol)
+        textDirty = true
+        invalidate_sb()
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
+        return true
+    }
+
+    // 用 t 替换 [l1,c1]~[l2,c2]
+    func replace_range(int l1, int c1, int l2, int c2, string t): bool {
+        select_range(l1, c1, l2, c2)
+        return insert_text(t)
+    }
+
+    // 全文替换（★ 2026-12-06，给"全部替换"用）
+    // 为什么不让调用方循环 find_next + insert_text：那是 O(匹配数 × 全文)（每次 find_next
+    // 都 get_text() 重建整串），几千处命中就会卡住界面。这里按**行**跑一遍，O(全文)。
+    // ⚠ needle 不能跨行（LSP/IDE 的查找都是单行词）；返回替换次数。
+    func replace_all_text(string needle, string repl): int {
+        if needle == "" or readOnly { return 0 }
+        rebuild_lines()
+        if lines.len() == 0 { return 0 }
+        if not strings.has(get_text(), needle) { return 0 }
+        // 先存快照再改（save_undo 存的是"改之前"的状态）
+        save_undo(); mergeUndo = false
+        int total = 0
+        for lines.len() to li {
+            var ln = lines[li]
+            if not strings.has(ln, needle) { continue }
+            var out = ""
+            int pos = 0
+            int hit = 0
+            while true {
+                int i = strings.find(ln, needle, pos, true)
+                if i < 0 { break }
+                out = out + ln.slice(pos, i - 1) + repl
+                pos = i + needle.len()
+                hit = hit + 1
+            }
+            if hit > 0 {
+                out = out + ln.slice(pos, ln.len() - 1)
+                lines[li] = out
+                total = total + hit
+            }
+        }
+        if total > 0 {
+            cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true
+            textDirty = true
+            cursorLine = 0; cursorCol = 0; cursorPos = 0
+            clear_sel()
+            invalidate_sb(); adjust_scroll()
+            showCursor = true; blinkTime = core.getTicks()
+            update_ime()
+            if onChange != null { onChange() }
+            core.markFrameRedraw()
+        }
+        return total
+    }
+
+    func scroll_to_line(int li) {
+        rebuild_lines()
+        if li < 0 { li = 0 }
+        float visH = h - padX * 2.0 - 8.0
+        if visH < 1.0 { visH = 1.0 }
+        scrollY = _float(li) * lineHeight
+        float maxY = content_height() - visH
+        if scrollY > maxY { scrollY = maxY }
+        if scrollY < 0.0 { scrollY = 0.0 }
+        core.markFrameRedraw()
+    }
+
+    // 查找：从当前光标（或选区末端）往后找；到文件末尾回绕。命中就选中并滚到可见。
+    func find_next(string needle): bool {
+        if needle == "" { return false }
+        rebuild_lines()
+        var t = get_text()
+        int from = cursorPos
+        if selActive and selEnd > selStart { from = selEnd }
+        int idx = strings.find(t, needle, from, true)
+        if idx < 0 { idx = strings.find(t, needle, 0, true) }
+        if idx < 0 { return false }
+        int l1 = pos_to_line(idx)
+        int c1 = pos_to_col(idx)
+        int l2 = pos_to_line(idx + needle.len())
+        int c2 = pos_to_col(idx + needle.len())
+        select_range(l1, c1, l2, c2)
+        return true
+    }
+
+    // 查找：从当前光标往前找；到文件开头回绕
+    func find_prev(string needle): bool {
+        if needle == "" { return false }
+        rebuild_lines()
+        var t = get_text()
+        int from = cursorPos
+        if selActive and selStart < selEnd { from = selStart }
+        int best = -1
+        int pos = 0
+        while true {
+            int idx = strings.find(t, needle, pos, true)
+            if idx < 0 or idx >= from { break }
+            best = idx
+            pos = idx + 1
+        }
+        if best < 0 {
+            int first = strings.find(t, needle, 0, true)
+            if first >= 0 {
+                pos = first + 1
+                while true {
+                    int idx = strings.find(t, needle, pos, true)
+                    if idx < 0 { break }
+                    best = idx
+                    pos = idx + 1
+                }
+            }
+        }
+        if best < 0 { return false }
+        int l1 = pos_to_line(best)
+        int c1 = pos_to_col(best)
+        int l2 = pos_to_line(best + needle.len())
+        int c2 = pos_to_col(best + needle.len())
+        select_range(l1, c1, l2, c2)
+        return true
+    }
+
+    // 高亮所有匹配（渲染层画淡黄底；空串清除）
+    func set_search(string s) {
+        if searchText == s { return }
+        searchText = s
+        core.markFrameRedraw()
+    }
+
+    // ---- 行内装饰（诊断 / inlay 提示；见 EditDecoration 的说明）----
+    // 每次整批替换（LSP 每次 publishDiagnostics 都直接给全量，避免增删对账）
+    func set_decorations(Array[EditDecoration] ds) {
+        decorations = ds
+        core.markFrameRedraw()
+    }
+    func clear_decorations() {
+        if decorations.len() == 0 { return }
+        decorations = []
+        core.markFrameRedraw()
+    }
+    func get_decoration_count(): int { return decorations.len() }
     // ★★ 2026-11-03 修「多行 Edit 滚轮/滚动条滚不动」（用户实测，抓日志定位）：
     //   父容器（VBox/HBox）**每帧 relayout 都会调 set_size**，即使尺寸一个像素都没变。
     //   原来这里无条件 `adjust_scroll()`，而 adjust_scroll_ml 的语义是"光标不在可视区就滚到光标处"
@@ -552,7 +851,6 @@ _drawBorder = opts.get("border", true)
     func isContextMenuOpen(): bool { return ctxMenu != null and ctxMenu.isOpen() }
     // 注册上下文菜单自定义回调（内置动作执行之后触发，参数为项 id）
     func on_context_select(func(string):void cb) { onCtxSelect = cb }
-    func set_word_wrap(bool w)  { wordWrap = w; scrollX = 0.0; drDirty = true; invalidate_sb() }
     func set_line_numbers(bool v) { showLineNumbers = v; drDirty = true; invalidate_sb() }
     // 设置按行语法着色回调：签名 func(string line, int lineIndex): Array[HiSpan]
     func set_highlighter(func(string, int): Array[HiSpan] cb) {
@@ -1363,6 +1661,160 @@ _drawBorder = opts.get("border", true)
     pri func clear_sel() {
         selActive = false
         selStart = -1
+        selAnchor = -1
+    }
+
+    // ---- 键盘扩选的公共原语（★ 2026-12-06，Shift+方向/Home/End 用）----
+    // 开始扩选：把"按下前的光标"记成锚点（已有选区则保留原锚点，方向反过来时仍按锚点伸缩 ✓）
+    pri func sel_begin() {
+        if not selActive or selAnchor < 0 { selAnchor = cursorPos }
+    }
+    // 结束扩选：把当前光标作为另一端；两端重合就退化成无选区
+    pri func sel_extend() {
+        if selAnchor < 0 { selAnchor = cursorPos }
+        int a = selAnchor
+        int b = cursorPos
+        if a == b { selActive = false; selStart = a; selEnd = b; return }
+        selStart = a; selEnd = b
+        selActive = true
+    }
+    // 缩进单位（softTabs ⇒ 空格；否则 \t）
+    pri func indent_unit(): string {
+        if softTabs { return " ".rep(tabSize) }
+        return "\t"
+    }
+    // 从 start 列起"到下一个制表位"要补几个空格（软 Tab 用）
+    pri func indent_to_stop(int col): int {
+        if not softTabs { return 0 }
+        int m = col % tabSize
+        if m == 0 { return tabSize }
+        return tabSize - m
+    }
+    // 行首空白（空格 / Tab）长度
+    pri func leading_ws(string ln): int {
+        int i = 0
+        int n = ln.len()
+        while i < n {
+            var c = ln[i]
+            if c != " " and c != "\t" { break }
+            i = i + 1
+        }
+        return i
+    }
+    // 行首最后一个非空白字符（没有 ⇒ ""）
+    pri func last_sig_char(string ln, int upto): string {
+        int i = upto - 1
+        while i >= 0 {
+            var c = ln[i]
+            if c != " " and c != "\t" { return c }
+            i = i - 1
+        }
+        return ""
+    }
+    // 开符号 ⇒ 配对的闭符号（非配对符号返回 ""）
+    pri func pair_close(string ch): string {
+        if ch == "(" { return ")" }
+        if ch == "[" { return "]" }
+        if ch == "{" { return "}" }
+        if ch == "\"" { return "\"" }
+        if ch == "'" { return "'" }
+        if ch == "`" { return "`" }
+        return ""
+    }
+    // ln[i] 与 ln[i+1] 是否构成一对配对标点（退格成对删 + 输入闭合符跳过共用）
+    pri func is_pair_at(string ln, int i): bool {
+        if i < 0 or i + 1 >= ln.len() { return false }
+        var a = ln[i]
+        var b = ln[i + 1]
+        return (a == "(" and b == ")") or (a == "[" and b == "]")
+            or (a == "{" and b == "}") or (a == b and (a == "\"" or a == "'" or a == "`"))
+    }
+    // 引号后面是否适合自动配对（词中间打引号不该补：it's / 已有引号）
+    pri func quote_ok_after(string nxt): bool {
+        if nxt == "" or nxt == " " or nxt == "\t" or nxt == "\r" { return true }
+        for [")", "]", "}", ",", ";", ":", "=", "("] to x {
+            if nxt == x { return true }
+        }
+        return false
+    }
+    // 多行缩进/反缩进：选区覆盖的每一行整体加/减一级；无跨行选区时按光标处补到制表位
+    pri func indent_sel(bool outdent) {
+        rebuild_lines()
+        if lines.len() == 0 { return }
+        if not multiline {
+            // 单行模式不缩进（语义上就是"插空格"，交给普通输入路径）
+            return
+        }
+        var a = selStart; var b = selEnd
+        if a > b { var t = a; a = b; b = t }
+        bool multi = selActive and a >= 0 and a != b and pos_to_line(a) != pos_to_line(b)
+        if not multi {
+            if outdent {
+                // 单行反缩进：删掉行首最多一级空白（Tab 或 tabSize 个空格）
+                var ln = lines[cursorLine]
+                int ws = leading_ws(ln)
+                if ws > 0 {
+                    save_undo(); mergeUndo = false
+                    int cut = 0
+                    if ln[0] == "\t" { cut = 1 }
+                    else { cut = ws; if cut > tabSize { cut = tabSize } }
+                    lines[cursorLine] = ln.slice(cut, ln.len())
+                    cursorCol = cursorCol - cut
+                    if cursorCol < 0 { cursorCol = 0 }
+                    cachedLen = -1; cachedMaxW = -1; lwDirty = true; dirtyLine = cursorLine
+                    cursorPos = col_to_pos(cursorLine, cursorCol)
+                    textDirty = true; invalidate_sb(); adjust_scroll()
+                    if onChange != null { onChange() }
+                    core.markFrameRedraw()
+                }
+                return
+            }
+            save_undo(); mergeUndo = false
+            var ln2 = lines[cursorLine]
+            string ins = ""
+            if softTabs { ins = " ".rep(indent_to_stop(cursorCol)) } else { ins = "\t" }
+            lines[cursorLine] = ln2.slice(0, cursorCol - 1) + ins + ln2.slice(cursorCol, ln2.len())
+            cursorCol = cursorCol + ins.len()
+            cachedLen = -1; cachedMaxW = -1; lwDirty = true; dirtyLine = cursorLine
+            cursorPos = col_to_pos(cursorLine, cursorCol)
+            textDirty = true; invalidate_sb(); adjust_scroll()
+            if onChange != null { onChange() }
+            core.markFrameRedraw()
+            return
+        }
+        // 跨行：整块处理
+        int ls = pos_to_line(a)
+        int le = pos_to_line(b)
+        save_undo(); mergeUndo = false
+        if outdent {
+            for ls : le to li {
+                var ln = lines[li]
+                int ws = leading_ws(ln)
+                if ws <= 0 { continue }
+                int cut = 0
+                if ln[0] == "\t" { cut = 1 }
+                else if softTabs { cut = tabSize; if cut > ws { cut = ws } }
+                else { continue }
+                lines[li] = ln.slice(cut, ln.len())
+            }
+        } else {
+            string ins = indent_unit()
+            for ls : le to li { lines[li] = ins + lines[li] }
+        }
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true
+        textDirty = true; invalidate_sb()
+        // 选区重置为整块（缩进后行内容变了，原来的字符下标不再可靠）
+        cursorLine = le
+        cursorCol = lines[le].len()
+        cursorPos = col_to_pos(cursorLine, cursorCol)
+        selStart = line_pos(ls)
+        selEnd = cursorPos
+        selAnchor = selStart
+        selActive = true
+        adjust_scroll(); showCursor = true; blinkTime = core.getTicks()
+        update_ime()
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
     }
 
     // 双击选词
@@ -1463,9 +1915,10 @@ _drawBorder = opts.get("border", true)
             int sc = ev.scancode()
             bool changed = false
 
-            // Ctrl 组合键
+            // Ctrl / Shift 组合键（SDL_KMOD_LSHIFT=1, RSHIFT=2, LCTRL=64, RCTRL=128）
             int mod = ev.keyMod()
             bool ctrl = (mod & 64) != 0 or (mod & 128) != 0
+            bool shift = (mod & 3) != 0
             if ctrl {
                 if sc == Scancode.A {
                     selStart = 0; selEnd = text.len(); selActive = true
@@ -1502,6 +1955,11 @@ _drawBorder = opts.get("border", true)
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false
                     cursorPos = del_sel(); changed = true
+                } else if autoPairs and cursorPos > 0 and cursorPos < text.len()
+                          and is_pair_at(text, cursorPos - 1) {
+                    // 自动配对产生的 `()` 一并删掉（退格只退一层）
+                    save_undo(); mergeUndo = false
+                    cursorPos = _del_range(cursorPos - 1, cursorPos + 1); changed = true
                 } else if cursorPos > 0 {
                     save_undo(); mergeUndo = false
                     cursorPos = _del_range(cursorPos - 1, cursorPos); changed = true
@@ -1517,10 +1975,16 @@ _drawBorder = opts.get("border", true)
                     changed = true
                 }
             }
-            if sc == Scancode.LEFT  { if cursorPos > 0 { cursorPos -= 1; clear_sel() }; mergeUndo = false }
-            if sc == Scancode.RIGHT { if cursorPos < text.len() { cursorPos += 1; clear_sel() }; mergeUndo = false }
-            if sc == Scancode.HOME  { cursorPos = 0; clear_sel(); mergeUndo = false }
-            if sc == Scancode.END   { cursorPos = text.len(); clear_sel(); mergeUndo = false }
+            // ★ 2026-12-06：方向键 / Home / End 支持 **Shift 扩选**（原来只有鼠标拖选 = 手残）
+            if sc == Scancode.LEFT or sc == Scancode.RIGHT or sc == Scancode.HOME or sc == Scancode.END {
+                if shift { sel_begin() } else { clear_sel() }
+                if sc == Scancode.LEFT  { if cursorPos > 0 { cursorPos -= 1 } }
+                if sc == Scancode.RIGHT { if cursorPos < text.len() { cursorPos += 1 } }
+                if sc == Scancode.HOME  { cursorPos = 0 }
+                if sc == Scancode.END   { cursorPos = text.len() }
+                if shift { sel_extend() }
+                mergeUndo = false
+            }
             adjust_scroll()
             // ★ 2026-11-10：小键盘回车（KP_ENTER=88）**也算提交**。
             //   实测（Aria 登录窗场景的键盘探针）：焦点在密码框时按主键盘 RETURN 会触发
@@ -1536,6 +2000,25 @@ _drawBorder = opts.get("border", true)
         if ev.isTextInput() {
             var ch = ev.text()
             if ch != "" {
+                // ★ 2026-12-06：自动配对（与多行同一套规则；默认关）
+                if autoPairs and not selActive and ch.len() == 1 {
+                    var nxt = ""
+                    if cursorPos < text.len() { nxt = text[cursorPos] }
+                    var close = pair_close(ch)
+                    if close != "" and ((ch != "\"" and ch != "'" and ch != "`") or quote_ok_after(nxt)) {
+                        if nxt == close {
+                            cursorPos += 1
+                            mergeUndo = false
+                            on_text_changed()
+                            return
+                        }
+                        save_undo(); mergeUndo = false
+                        cursorPos = _ins_at(cursorPos, ch + close) - 1
+                        on_text_changed()
+                        dirty = true
+                        return
+                    }
+                }
                 cursorPos = del_sel()
                 // 连续输入合并为一次撤销（与多行一致）；选区删除/光标移动则断开
                 bool canMerge = mergeUndo and not selActive and cursorPos == mergePos
@@ -1556,9 +2039,10 @@ _drawBorder = opts.get("border", true)
 
             rebuild_lines()
 
-            // Ctrl 组合键
+            // Ctrl / Shift 组合键（SDL_KMOD_LSHIFT=1, RSHIFT=2, LCTRL=64, RCTRL=128）
             int mod = ev.keyMod()
             bool ctrl = (mod & 64) != 0 or (mod & 128) != 0
+            bool shift = (mod & 3) != 0
             if ctrl {
                 if sc == Scancode.A { selStart = 0; selEnd = get_text().len(); selActive = true; return }
                 if sc == Scancode.Z { undo(); return }
@@ -1605,6 +2089,12 @@ _drawBorder = opts.get("border", true)
             if sc == Scancode.BACKSPACE {
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false; del_sel_lines(); cachedLen = -1; lwDirty = true; changed = true
+                } else if autoPairs and cursorCol > 0 and cursorCol < lines[cursorLine].len()
+                          and is_pair_at(lines[cursorLine], cursorCol - 1) {
+                    // ★ 2026-12-06：自动配对产生的 `()` 一并删掉（退格只退一层，不留孤立右括号）
+                    save_undo(); mergeUndo = false; var lnp = lines[cursorLine]
+                    lines[cursorLine] = lnp.slice(0, cursorCol - 2) + lnp.slice(cursorCol + 1, lnp.len())
+                    cursorCol -= 1; cachedLen -= 2; update_line_width(cursorLine); dirtyLine = cursorLine; changed = true
                 } else if cursorCol > 0 {
                     save_undo(); mergeUndo = false; var ln = lines[cursorLine]
                     lines[cursorLine] = ln.slice(0, cursorCol - 2) + ln.slice(cursorCol, ln.len())
@@ -1632,29 +2122,54 @@ _drawBorder = opts.get("border", true)
                 }
             }
 
-            // 方向键
-            if sc == Scancode.LEFT {
-                if cursorCol > 0 { cursorCol -= 1; moved = true; clear_sel() }
-                else if cursorLine > 0 { cursorLine -= 1; cursorCol = lines[cursorLine].len(); moved = true; clear_sel() }
+            // 方向键（★ 2026-12-06：Shift + 方向 / Home / End 扩选；锚点用 selAnchor）
+            if sc == Scancode.LEFT or sc == Scancode.RIGHT or sc == Scancode.UP
+               or sc == Scancode.DOWN or sc == Scancode.HOME or sc == Scancode.END {
+                if shift { sel_begin() } else { clear_sel() }
+                if sc == Scancode.LEFT {
+                    if cursorCol > 0 { cursorCol -= 1; moved = true }
+                    else if cursorLine > 0 { cursorLine -= 1; cursorCol = lines[cursorLine].len(); moved = true }
+                }
+                if sc == Scancode.RIGHT {
+                    if cursorCol < lines[cursorLine].len() { cursorCol += 1; moved = true }
+                    else if cursorLine < lines.len() - 1 { cursorLine += 1; cursorCol = 0; moved = true }
+                }
+                if sc == Scancode.UP   { move_up(); moved = true }
+                if sc == Scancode.DOWN { move_down(); moved = true }
+                if sc == Scancode.HOME { cursorCol = 0; moved = true }
+                if sc == Scancode.END  { cursorCol = lines[cursorLine].len(); moved = true }
+                if shift {
+                    cursorPos = col_to_pos(cursorLine, cursorCol)
+                    sel_extend()
+                }
                 mergeUndo = false
             }
-            if sc == Scancode.RIGHT {
-                if cursorCol < lines[cursorLine].len() { cursorCol += 1; moved = true; clear_sel() }
-                else if cursorLine < lines.len() - 1 { cursorLine += 1; cursorCol = 0; moved = true; clear_sel() }
-                mergeUndo = false
+
+            // Tab / Shift+Tab：缩进 / 反缩进（★ 2026-12-06，遵循 tab_size + soft_tabs）
+            if sc == Scancode.TAB {
+                if shift { indent_sel(true) } else { indent_sel(false) }
+                return
             }
-            if sc == Scancode.UP     { move_up(); moved = true; clear_sel(); mergeUndo = false }
-            if sc == Scancode.DOWN   { move_down(); moved = true; clear_sel(); mergeUndo = false }
-            if sc == Scancode.HOME   { cursorCol = 0; moved = true; clear_sel(); mergeUndo = false }
-            if sc == Scancode.END    { cursorCol = lines[cursorLine].len(); moved = true; clear_sel(); mergeUndo = false }
 
             // 回车（★ 2026-11-10：小键盘回车同样换行，与单行提交保持同一口径 ✓）
+            //    ★ 2026-12-06：auto_indent ⇒ 新行继承当前行缩进；行尾是 { ( [ 时再加一级
             if sc == Scancode.RETURN or sc == Scancode.KP_ENTER {
                 save_undo(); mergeUndo = false; var ln = lines[cursorLine]
                 var rest = ln.slice(cursorCol, ln.len())
-                lines[cursorLine] = ln.slice(0, cursorCol - 1)
-                lines.insert(cursorLine + 1, rest)
-                cursorLine += 1; cursorCol = 0; cachedLen += 1; cachedMaxW = -1; lwDirty = true; changed = true
+                var head = ln.slice(0, cursorCol - 1)
+                lines[cursorLine] = head
+                string ind = ""
+                if autoIndent {
+                    int ws = leading_ws(ln)
+                    if ws > cursorCol { ws = cursorCol }
+                    ind = ln.slice(0, ws - 1)
+                    if autoPairs {
+                        var lc = last_sig_char(head, head.len())
+                        if lc == "{" or lc == "(" or lc == "[" { ind = ind + indent_unit() }
+                    }
+                }
+                lines.insert(cursorLine + 1, ind + rest)
+                cursorLine += 1; cursorCol = ind.len(); cachedLen += 1; cachedMaxW = -1; lwDirty = true; changed = true
             }
 
             if cursorLine >= lines.len() { cursorLine = lines.len() - 1 }
@@ -1682,11 +2197,37 @@ _drawBorder = opts.get("border", true)
             var ch = ev.text()
             if ch != "" {
                 rebuild_lines()
+                if lines.len() == 0 { lines.add("") }
+                // ★ 2026-12-06：自动配对（默认关，代码编辑器显式打开）
+                if autoPairs and not selActive and ch.len() == 1 {
+                    var ln0 = lines[cursorLine]
+                    var nxt = ""
+                    if cursorCol < ln0.len() { nxt = ln0[cursorCol] }
+                    var close = pair_close(ch)
+                    if close != "" and ((ch != "\"" and ch != "'" and ch != "`") or quote_ok_after(nxt)) {
+                        if nxt == close {
+                            // 闭合符已在光标右侧 ⇒ 直接跨过去，不重复插入
+                            cursorCol += 1
+                            cursorPos = col_to_pos(cursorLine, cursorCol)
+                            showCursor = true; blinkTime = core.getTicks(); mergeUndo = false
+                            update_ime(); core.markFrameRedraw()
+                            return
+                        }
+                        save_undo(); mergeUndo = false
+                        lines[cursorLine] = ln0.slice(0, cursorCol - 1) + ch + close + ln0.slice(cursorCol, ln0.len())
+                        cursorCol += 1
+                        cachedLen = -1; update_line_width(cursorLine); dirtyLine = cursorLine
+                        cursorPos = col_to_pos(cursorLine, cursorCol)
+                        textDirty = true; invalidate_sb(); adjust_scroll()
+                        showCursor = true; blinkTime = core.getTicks(); update_ime()
+                        if onChange != null { onChange() }
+                        return
+                    }
+                }
                 // 连续输入合并撤销：仅当上次也是文本输入、无选区删除、且光标紧接上次结束位置
                 bool canMerge = mergeUndo and not selActive and cursorPos == mergePos
                 if not canMerge { save_undo() }
                 del_sel_lines()
-                if lines.len() == 0 { lines.add("") }
                 var ln = lines[cursorLine]
                 lines[cursorLine] = ln.slice(0, cursorCol - 1) + ch + ln.slice(cursorCol, ln.len())
                 cursorCol += ch.len()
@@ -1944,6 +2485,46 @@ _drawBorder = opts.get("border", true)
             ty = y + (h - textH) / 2.0
         }
 
+        // 行内装饰（★ 2026-12-06：单行模式只认第 0 行）
+        if decorations.len() > 0 and text != "" {
+            for decorations.len() to d1 {
+                var dek = decorations[d1]
+                if dek.line != 0 { continue }
+                int a6 = dek.startCol
+                if a6 < 0 { a6 = 0 }
+                if a6 > text.len() { a6 = text.len() }
+                int b6 = dek.endCol
+                if b6 > text.len() { b6 = text.len() }
+                if b6 < a6 { b6 = a6 }
+                float dx1 = x + pad + text_width_to(a6) - scrollX
+                float dx2 = x + pad + text_width_to(b6) - scrollX
+                if dek.kind == 0 {
+                    r.setColor(dek.color)
+                    r.fillRect(r.snapX(dx1), r.snapY(ty + textH - 3.0), dx2 - dx1, 1.5)
+                } eif dek.kind == 1 {
+                    r.setColor(theme.withAlpha(dek.color, 40))
+                    r.fillRect(r.snapX(dx1), r.snapY(ty), dx2 - dx1, textH)
+                } else {
+                    r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), r.snapY(ty), dek.color)
+                }
+            }
+        }
+
+        // 查找命中高亮（★ 2026-12-06：画在选区之下、文字之上不可见 ⇒ 先画）
+        if searchText != "" and text != "" {
+            var sb = 0
+            while true {
+                int si = strings.find(text, searchText, sb, true)
+                if si < 0 { break }
+                float s1 = text_width_to(si)
+                float s2 = text_width_to(si + searchText.len())
+                r.setColor(#C8A02060)
+                r.fillRect(r.snapX(x + pad + s1 - scrollX), r.snapY(ty), s2 - s1, textH)
+                sb = si + searchText.len()
+                if sb > text.len() { break }
+            }
+        }
+
         // 选区高亮（画在文字【后面】，文字再叠上去仍可见）
         if selActive and selStart >= 0 and selStart != selEnd and text != "" {
             var ss = selStart; var se = selEnd
@@ -2021,6 +2602,93 @@ _drawBorder = opts.get("border", true)
                 var[float, float](nw, _nh0) = _font.measureString(num)
                 float ny = y + pad + di2 * lineHeight - scrollY
                 r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - nw), r.snapY(ny), gutterText)
+            }
+        }
+
+        // ---- 当前行高亮 / 缩进参考线 / 查找命中（2026-12-06，都在选区与文字之下）----
+        if showCurLine and drCount > 0 {
+            for firstLine : lastLineV - 1 to dc1 {
+                if dc1 >= drCount { break }
+                if drLi[dc1] != cursorLine { continue }
+                float cy1 = r.snapY(y + pad + dc1 * lineHeight - scrollY)
+                r.setColor(theme.withAlpha(txtColor, 14))
+                r.fillRect(x + pad + gw, cy1, visW - gw, lineHeight)
+            }
+        }
+        if showIndentGuides and not wordWrap and drCount > 0 {
+            var[float, float](spw, _sph) = _font.measureString(" ")
+            float unitW = spw * _float(tabSize)
+            if unitW > 2.0 {
+                for firstLine : lastLineV - 1 to dg {
+                    if dg >= drCount { break }
+                    int ws = leading_ws(lines[drLi[dg]])
+                    if ws <= 0 { continue }
+                    float gy = y + pad + dg * lineHeight - scrollY
+                    r.setColor(theme.withAlpha(txtColor, 45))
+                    int lv = tabSize
+                    while lv <= ws {
+                        float gx1 = r.snapX(x + pad + gw + unitW * _float(lv / tabSize) - scrollX)
+                        // ★ 用 fillRect 而不是 drawLine：SSAA 下 1px 线段会落在半像素上被
+                        //   抗锯齿摊成两列 ~半透明，实测在浅色底上等于看不见（截图核对过）。
+                        r.fillRect(gx1, gy, 1.0, lineHeight)
+                        lv += tabSize
+                    }
+                }
+            }
+        }
+        if searchText != "" and drCount > 0 {
+            for firstLine : lastLineV - 1 to ds {
+                if ds >= drCount { break }
+                var sli = drLi[ds]; var sc0 = drC0[ds]; var sc1 = drC1[ds]
+                if sc1 <= sc0 { continue }
+                var sseg = lines[sli].slice(sc0, sc1 - 1)
+                if sseg == "" { continue }
+                var sbase = 0
+                float sry = r.snapY(y + pad + ds * lineHeight - scrollY)
+                while true {
+                    int si = strings.find(sseg, searchText, sbase, true)
+                    if si < 0 { break }
+                    var[float, float](hw1, _hh1) = _font.measureString(sseg.slice(0, si - 1))
+                    var[float, float](hw2, _hh2) = _font.measureString(sseg.slice(0, si + searchText.len() - 1))
+                    r.setColor(#C8A02060)
+                    r.fillRect(r.snapX(x + pad + gw + hw1 - scrollX), sry, hw2 - hw1, lineHeight)
+                    sbase = si + searchText.len()
+                    if sbase > sseg.len() { break }
+                }
+            }
+        }
+
+        // ---- 行内装饰（诊断下划线 / 背景 / inlay 提示）----
+        if decorations.len() > 0 and lines.len() > 0 {
+            for firstLine : lastLineV - 1 to dd {
+                if dd >= drCount { break }
+                var dli = drLi[dd]; var dc0 = drC0[dd]; var dc1 = drC1[dd]
+                float dy1 = r.snapY(y + pad + dd * lineHeight - scrollY)
+                for decorations.len() to di5 {
+                    var dek = decorations[di5]
+                    if dek.line != dli { continue }
+                    if dek.startCol < dc0 or dek.startCol > dc1 { continue }
+                    var dln = lines[dli]
+                    int a5 = dek.startCol
+                    if a5 < dc0 { a5 = dc0 }
+                    if a5 > dc1 { a5 = dc1 }
+                    int b5 = dek.endCol
+                    if b5 > dc1 { b5 = dc1 }
+                    if b5 < a5 { b5 = a5 }
+                    var[float, float](dw1, _dh1) = _font.measureString(dln.slice(dc0, a5 - 1))
+                    var[float, float](dw2, _dh2) = _font.measureString(dln.slice(dc0, b5 - 1))
+                    float dx1 = x + pad + gw + dw1 - scrollX
+                    float dx2 = x + pad + gw + dw2 - scrollX
+                    if dek.kind == 0 {
+                        r.setColor(dek.color)
+                        r.fillRect(r.snapX(dx1), r.snapY(dy1 + lineHeight - 3.0), dx2 - dx1, 1.5)
+                    } eif dek.kind == 1 {
+                        r.setColor(theme.withAlpha(dek.color, 40))
+                        r.fillRect(r.snapX(dx1), dy1, dx2 - dx1, lineHeight)
+                    } else {
+                        r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), dy1, dek.color)
+                    }
+                }
             }
         }
 

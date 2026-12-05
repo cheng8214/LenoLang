@@ -90,7 +90,7 @@ use fnt.(Font, TextTexture, sdl3_ttf, SDL_SurfaceInfo)
 use tm.(Timer, TimerCallback)
 use btn.Button
 use lbl.Label
-use edt.(Edit, HiSpan)
+use edt.(Edit, HiSpan, EditDecoration)
 use chk.CheckBox
 use rb.RadioButton
 use tgl.Toggle
@@ -146,7 +146,9 @@ export func createLabel(Dict opts): Label            { return lbl.createLabel(op
           "font_size:num", "font_style:int", "h:num", "multiline:bool", "pad_x:num", "password:bool", "placeholder:string",
           "placeholder_color:color", "radius:num", "readonly:bool", "text:string", "text_color:color", "tip:string", "visible:bool",
           "w:num", "wordWrap:bool", "x:num", "y:num", "line_numbers:bool", "gutter_text_color:color",
-          "color_swatches:bool"])
+          "color_swatches:bool",
+          "tab_size:num", "soft_tabs:bool", "auto_indent:bool", "auto_pairs:bool",
+          "current_line:bool", "indent_guides:bool"])
 export func createEdit(Dict opts): Edit              { return edt.createEdit(opts) }
 @optkeys(["border_color:color", "box:int", "checked:bool", "checked_color:color", "cursor", "enabled:bool", "font_path:string",
           "font_size:num", "font_style:int", "gap:num", "group:string", "text:string", "text_color:color", "tip:string",
