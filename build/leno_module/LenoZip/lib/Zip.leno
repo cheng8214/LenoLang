@@ -15,6 +15,9 @@
 //   for z.entries to e { print(e.name + "  " + _str(e.size)) }
 //   var one = zip.read("in.zip", "readme.txt")  // {ok, data, err}
 //
+//   // ③ 只列清单（不解压）
+//   var lst = zip.list("in.zip")                // {ok, err, count, entries:[{name,size,method,isDir}]}
+//
 // 条目结构：[{name: string, data: string}]（data 可以是任意字节，含 NUL）
 // 解出的条目：{name, data, size, method, crcOk, isDir, err}
 //
@@ -49,6 +52,11 @@ export func save(string path, Array[Dict] entries, bool compress = true): bool {
 // ==================== 读 ====================
 export func decode(string raw): Dict { return zr.decode(raw) }
 export func load(string path): Dict { return zr.load(path) }
+
+// 只列条目（不解压）：{ok, err, count, entries: [{name, size, method, isDir}]}
+//   ⚠ 与 load 的区别：load 会把每个条目解压 + 校验 CRC；list 只读中央目录，
+//     列"包里有什么"（发布包的清单、构建脚本的目录树）时用它。
+export func list(string path): Dict { return zr.list(path) }
 
 // 取单个条目：{ok, data, err}
 export func read(string path, string name): Dict {

@@ -108,7 +108,27 @@ main() {
     if not (ce[0]["crcOk"] as bool) { fail("⑥ 压缩条目 CRC 没通过") }
     print("⑥ deflate 条目 ok：" + _str(storedZip.byte_len()) + "B → " + _str(packedZip.byte_len()) + "B")
 
-    print("test_zip passed（6 组断言）")
+    // ---------- ⑦ list：只读中央目录（不解压），名字 / 解压后大小 / 目录标记 ----------
+    Array[Dict] ls = []
+    ls.add(zip.entry("top.txt", "1234567890"))
+    ls.add(zip.entry("d/sub.txt", rep("x", 100)))
+    ls.add(zip.entry("d/", ""))
+    string lp = dirs.join(_tmpdir(), "lenozip_list.zip")
+    if not zip.save(lp, ls) { fail("⑦ save 失败") }
+    var zl = zip.list(lp)
+    if not (zl["ok"] as bool) { fail("⑦ list 失败：" + (zl["err"] as string)) }
+    eqInt(zl["count"] as int, 3, "⑦ 条目数")
+    Array[Dict] le = zl["entries"] as Array[Dict]
+    eq(le[0]["name"] as string, "top.txt", "⑦ 第 1 个名字")
+    eqInt(le[0]["size"] as int, 10, "⑦ 第 1 个解压后大小")
+    eq(le[1]["name"] as string, "d/sub.txt", "⑦ 第 2 个名字")
+    eqInt(le[1]["size"] as int, 100, "⑦ 第 2 个解压后大小")
+    if not (le[2]["isDir"] as bool) { fail("⑦ 以 / 结尾的条目应标成目录") }
+    var miss = zip.list(dirs.join(_tmpdir(), "no_such_zip_file.zip"))
+    if miss["ok"] as bool { fail("⑦ 不存在的文件不该 ok=true") }
+    print("⑦ list ok：不解压就拿到 3 个条目")
+
+    print("test_zip passed（7 组断言）")
 }
 
 func rep(string s, int n): string {

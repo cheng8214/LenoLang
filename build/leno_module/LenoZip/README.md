@@ -1,10 +1,13 @@
-# LenoZip v0.2.0
+# LenoZip v0.3.0
 
 Leno 的 ZIP 归档模块（容器逻辑纯 Leno；deflate/inflate 走 **LenoCompress → LenoZlib 的原生 zlib**）。
 读写都支持 stored + deflate；**写默认 deflate**（`compress=false` 退回 stored）。
 
 > 2026-12-03：压缩核换成原生后，800 KB 文本压缩 85ms → **6ms**、解压 40ms → **6ms**，
 > 且输出更小（6482B → 2130B）。API 未变。
+>
+> 2026-12-05：新增 `list(path)` —— 只读中央目录（**不解压**），给"包里有什么"这类清单用；
+> 发布包 16MB / 1934 条，`load` 要解压全部条目，`list` 只扫一遍目录表。
 
 ```leno
 import "Zip" as zip
@@ -33,6 +36,7 @@ var one = zip.read("in.zip", "readme.txt") // {ok, data, err}
 | `encode(entries, compress=true)` | 条目数组 → zip 字节（默认 deflate；`false` = stored） |
 | `save(path, entries, compress=true)` | 写文件，返回是否落盘 |
 | `load(path)` | 读文件 → `{ok, err, count, entries}` |
+| `list(path)` | **只列条目**（只读中央目录，不解压）→ `{ok, err, count, entries: [{name, size, method, isDir}]}`；`size` 是解压后大小 |
 | `decode(bytes)` | 从字节读（同上） |
 | `read(path, name)` | 取单条 → `{ok, data, err}` |
 | `names(z)` | 条目名列表（按归档内顺序，目录条目也在） |
