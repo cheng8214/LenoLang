@@ -106,7 +106,9 @@ var rm = d.insertMany("song", many, ["id"])
 口径：
 
 - 列名 = 字段名，按**声明顺序**；表名由调用方给（不做转义 —— 别把用户输入拼进来）
-- 值走 `bind()` 自动分派 `int` / `float` / `string` / `null`；**`bool` 存 0/1**
+- 值走 `bind()` 自动分派 `int` / `float` / `string` / `null`；**`bool` 存 0/1**（2026-12-05 起 `bind` 本身也支持 bool）
+- `queryWithParams(sql, params, cb)` 绑定失败（如 struct / Array / Ptr 这类不支持的实参）**抛错**；
+  不会静默留成 NULL（2026-12-05 修）
 - 失败一律 `Result.err` 并带 SQLite 原话（表不存在、列数不匹配可以分开看）
 - 返回值：`insert` 给 `lastInsertRowid()`，`insertMany` 给成功条数
 
