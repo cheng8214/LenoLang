@@ -57,9 +57,17 @@ export struct MenuItem {
     string image = ""           // 图标路径（可选，空则不绘制图标）
     bool enabled = true
     bool separator = false
+    // ★ 2026-12-06：勾选态（视图 → 显示/隐藏 这类开关项）。
+    //   `checkable` 与 `checked` 分开是为了**整列预留空间**：只有菜单里存在 checkable 项时
+    //   才空出勾位列，这样勾上/取消时文字不会左右跳（VS Code 也是这样）。
+    bool checkable = false
+    bool checked = false
     Array[MenuItem] submenu = []
     func():void action
 }
+
+// 勾位列宽度（0 = 该菜单不预留）
+const float MENU_CHECK_W = 20.0
 
 // 由 Dict 构造一个 MenuItem（递归支持子菜单）。供解析与构建器共用。
 func _makeItem(Dict d): MenuItem {
@@ -76,6 +84,9 @@ func _makeItem(Dict d): MenuItem {
     mi.image     = d.get("image", "")
     mi.enabled   = d.get("enabled", true)
     mi.separator = d.get("separator", false)
+    mi.checked   = d.get("checked", false)
+    // 只写 `checked: true` 也算可勾选项（免得调用方两处都写）
+    mi.checkable = d.get("checkable", mi.checked)
     mi.action    = d.get("action", null) as func():void
     var sub = d.get("submenu", [])
     if sub is Array[Dict] { mi.submenu = parseMenuItems(sub)}
@@ -91,10 +102,19 @@ export func parseMenuItems(Array[Dict] src): Array[MenuItem] {
 }
 
 // ==================== 几何辅助（模块级，供命中判定/绘制共用） ====================
+// 菜单里是否有可勾选项 ⇒ 决定要不要整列预留勾位
+func _hasCheck(Array[MenuItem] items): bool {
+    for items.len() to i {
+        if items[i].checkable and not items[i].separator { return true }
+    }
+    return false
+}
+
 // `Font?`：菜单的字体是**字段** `_font`，字段判空不收窄类型 ⇒ 形参写非可空等于没写。
 // 没字体时无法测量文字，返回"仅图标 + 内边距"的下界宽度，避免 null 流进 measureString。
 func _colW(Array[MenuItem] items, Font? font, float itemH, float imgSize, float imgPad, float imgGap): float {
-    if font == null { return 60.0 + imgSize + imgPad * 2.0 + imgGap }
+    float chkW = if _hasCheck(items) then MENU_CHECK_W else 0.0
+    if font == null { return 60.0 + imgSize + imgPad * 2.0 + imgGap + chkW }
     var f = font      // font 已被收窄为 Font，这行只为下文沿用 `f` 这个名字
     float mw = 120.0
     for items.len() to i {
@@ -106,7 +126,7 @@ func _colW(Array[MenuItem] items, Font? font, float itemH, float imgSize, float 
         if it.image != "" and imgSize > 0.0 { w = w + imgPad + imgSize + imgGap }
         if w > mw { mw = w }
     }
-    return mw + 20.0
+    return mw + 20.0 + chkW
 }
 func _panelH(Array[MenuItem] items, float itemH, float gap): float {
     float hh = 0.0
@@ -338,6 +358,16 @@ export struct MenuBar impl Widget, Themeable, Tickable {
     func setWindowHandle(Ptr[u8] hwnd) { winHnd = hwnd }
     func getWindowHandle(): Ptr[u8] { return winHnd }
     func close() { open = -1; openSub = -1; hoverItem = -1; hoverSub = -1; _menuFade.snap(0.0); _clearActiveMenu(self) }
+
+    // 程序化展开某个顶级菜单（★ 2026-12-06）：键盘菜单键 / 自动化截图探针用。
+    // 与"点击标题"走同一套状态（幂等：传 -1 等于收起），这样渲染与事件互斥规则不会分叉。
+    func open_menu(int idx) {
+        if idx < 0 or idx >= menus.len() { close(); return }
+        closeOtherMenus()
+        open = idx; openSub = -1; hoverItem = -1; hoverSub = -1
+        _menu_shine()
+        _setActiveMenu(self)
+    }
     // 淡入起点：只有"从完全关闭到打开"才从头播；子菜单/换一个顶部菜单不重播 ✓
     pri func _menu_shine() {
         if _menuFade.value() <= 0.01 { _menuFade.snap(0.0) }
@@ -465,6 +495,43 @@ export struct MenuBar impl Widget, Themeable, Tickable {
         for menus[ctxIdx].len() to i {
             if menus[ctxIdx][i].id == id { menus[ctxIdx][i].enabled = en; return }
         }
+    }
+    // 按标题找顶级菜单索引（-1 = 没有）。刷新勾选态时用，免去调用方记"第几个菜单"
+    func menuIndex(string title): int {
+        for _titles.len() to i {
+            if _titles[i] == title { return i }
+        }
+        return -1
+    }
+    // 按 id 设置/清除勾选（★ 2026-12-06）。调用方在"打开菜单前"或"切换开关后"刷一次即可。
+    func setItemChecked(int menuIdx, string id, bool on) {
+        if menuIdx < 0 or menuIdx >= menus.len() { return }
+        for menus[menuIdx].len() to i {
+            if menus[menuIdx][i].id == id {
+                menus[menuIdx][i].checked = on
+                menus[menuIdx][i].checkable = true
+                core.markFrameRedraw()
+                return
+            }
+        }
+    }
+    func setContextItemChecked(int ctxIdx, string id, bool on) {
+        if ctxIdx < 0 or ctxIdx >= menus.len() or not ctxFlag[ctxIdx] { return }
+        for menus[ctxIdx].len() to i {
+            if menus[ctxIdx][i].id == id {
+                menus[ctxIdx][i].checked = on
+                menus[ctxIdx][i].checkable = true
+                core.markFrameRedraw()
+                return
+            }
+        }
+    }
+    func isItemChecked(int menuIdx, string id): bool {
+        if menuIdx < 0 or menuIdx >= menus.len() { return false }
+        for menus[menuIdx].len() to i {
+            if menus[menuIdx][i].id == id { return menus[menuIdx][i].checked }
+        }
+        return false
     }
     // 统计某上下文菜单内“有效项”（非分隔线）数量；供调用方判断空菜单是否需要弹出
     func contextItemCount(int ctxIdx): int {
@@ -852,6 +919,16 @@ export struct MenuBar impl Widget, Themeable, Tickable {
         return imgPad + imgSize + imgGap
     }
 
+    // 勾选标记：两段折线（不画填充块，和菜单里的细线条风格一致）
+    pri func _draw_check(Renderer r, float px, float cy, Color c) {
+        r.setColor(c)
+        r.drawLine(px, cy, px + 4.0, cy + 4.5)
+        r.drawLine(px + 4.0, cy + 4.5, px + 11.0, cy - 4.5)
+        // 偏移 1px 再画一遍 = 2px 粗（1px 细线在浅色底上偏淡，远看不清）
+        r.drawLine(px + 1.0, cy, px + 5.0, cy + 4.5)
+        r.drawLine(px + 5.0, cy + 4.5, px + 12.0, cy - 4.5)
+    }
+
     pri func drawPanel(Renderer r, Array[MenuItem] items, float px, float py, float pw, int hoverIdx) {
         float ph = _panelH(items, itemH, itemGap)
         // ★ 2026-11-27：整块面板按淡入进度乘 alpha（见 _menuFade 注释）
@@ -869,6 +946,8 @@ export struct MenuBar impl Widget, Themeable, Tickable {
         r.pushClipRect(clip.to_ptr())
 
         float iy = py
+        bool hasChk = _hasCheck(items)
+        float chkW = if hasChk then MENU_CHECK_W else 0.0
         for items.len() to i {
             var it = items[i]
             if it.separator {
@@ -889,12 +968,17 @@ export struct MenuBar impl Widget, Themeable, Tickable {
             Color lc = txtColor
             if not it.enabled { lc = disColor }
             lc = _menuA(lc, f)      // 淡入（三角/快捷字都用同一份 lc ✓）
+            // 勾（★ 2026-12-06）：整列已预留 ⇒ 勾/不勾文字位置都不动
+            if hasChk and it.checked { _draw_check(r, px + 11.0, ry + itemH / 2.0, lc) }
             // 图标
-            float iconW = draw_icon(r, it.image, px, ry)
+            float iconW = draw_icon(r, it.image, px + chkW, ry)
             if _font != null and _font.ok {
                 float th = fontH
                 float ty = ry + (if th > itemH then 0.0 else (itemH - th) / 2.0)
-                r.drawText(_font, it.label, r.snapX(px + 12.0 + iconW), r.snapY(ty), lc)
+                // 有图标时文字紧跟图标（+10）；没图标沿用原来的 12 左边距
+                float tx = px + 12.0 + chkW + iconW
+                if iconW > 0.0 { tx = px + chkW + imgPad + imgSize + 10.0 }
+                r.drawText(_font, it.label, r.snapX(tx), r.snapY(ty), lc)
                 if it.shortcut != "" {
                     var[float, float](sw, _sh2) = _font.measureString(it.shortcut)
                     r.drawText(_font, it.shortcut, r.snapX(px + pw - 12.0 - sw), r.snapY(ty), lc)
