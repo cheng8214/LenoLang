@@ -278,11 +278,23 @@ export struct Splitter impl Widget, Themeable, Tickable {
         //   不是"鼠标在控件矩形内" ⇒ 直接暴露给 is_hover() 即可 ✓
         relayout()
 
+        // 窗口失焦：拖拽/悬停状态归零（丢 up 事件时不留"粘手"状态）
+        if ev.isWindowFocusLost() {
+            _dragging = false
+            hover = false
+        }
+
         var[float, float](mx, my) = ev.mousePos()
         if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
 
         // 拖拽中：优先处理（即使鼠标移出分割条区域也继续跟随）
         if _dragging {
+            // ★ 2026-12-06：窗口外松开可能收不到 up ⇒ 用实时左键状态兜底，别让分割条"粘手"
+            if ev.isMouseMotion() and not core.mouseLeftDown() {
+                _dragging = false
+                core.markFrameRedraw()
+                return
+            }
             if ev.isMouseButtonUp() {
                 _dragging = false
                 core.markFrameRedraw()

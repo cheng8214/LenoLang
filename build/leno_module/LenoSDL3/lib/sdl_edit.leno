@@ -1022,6 +1022,22 @@ _drawBorder = opts.get("border", true)
             hover = hmx >= x and hmx <= x + w and hmy >= y and hmy <= y + h
         }
 
+        // ★ 2026-12-06（用户实测）：按住鼠标拖选、移到窗口外松开 ⇒ 收不到 up ⇒ mouseDown 卡住，
+        //   之后**移动鼠标**还在不断扩选区（选中高亮跟着跑）。用实时左键状态兜底清理。
+        //   顺带清滚动条拖拽（同一类"丢 up"）。焦点丢失时也直接归零。
+        if ev.isWindowFocusLost() {
+            mouseDown = false
+            draggingVScroll = false
+            draggingHScroll = false
+        }
+        if ev.isMouseMotion() and (mouseDown or draggingVScroll or draggingHScroll)
+           and not core.mouseLeftDown() {
+            mouseDown = false
+            draggingVScroll = false
+            draggingHScroll = false
+            if selStart == selEnd { selActive = false; selStart = -1 }
+        }
+
         // 内嵌右击上下文菜单已展开：所有事件先交菜单处理（选择/关闭由菜单自身负责）
         if ctxMenuEnabled and ctxMenu != null and ctxMenu.isOpen() {
             // 菜单已展开时再次右键：编辑框内 → 移动到新位置重开；编辑框外 → 关闭。

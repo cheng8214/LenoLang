@@ -551,6 +551,8 @@ export struct ScrollView impl Widget, Themeable, Tickable {
         //   否则 `innerDown` 永远为真、闸门永久敞开（= 这篇修复白做 ✗）
         if ev.isWindowFocusLost() { innerDown = false; mouseIn = false; barHover = false
             panSt = 0; phys.velX = 0.0; phys.velY = 0.0 }   // ★ 丢 up 事件 ⇒ 拖动状态也要归零（否则"粘手" ✗）
+        // ★ 2026-12-06：窗口外松开（焦点没丢也可能收不到 up）⇒ 用实时左键状态兜底
+        if ev.isMouseMotion() and panSt != 0 and not core.mouseLeftDown() { panSt = 0 }
         sync()
         // 滚动条交互优先于内容
         if ev.isMouseButtonDown() and ev.mouseButton() == 1 {

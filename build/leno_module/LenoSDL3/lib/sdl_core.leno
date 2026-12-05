@@ -674,6 +674,10 @@ export func isWindowHidden(Ptr[u8] window): bool {
 }
 
 export func getMouseState(): int { return lib().SDL_GetMouseState(null, null) }
+
+// 左键当前是否按下 —— 给"拖拽状态兜底"用：鼠标在窗口外松开时不一定收到 up 事件
+//   （焦点没丢也可能收不到），这时靠实时按键状态清理鼠标按下标志，见 sdl_edit / sdl_splitter。
+export func mouseLeftDown(): bool { return (getMouseState() & 1) != 0 }
 export func getGlobalMouseState(): int { return lib().SDL_GetGlobalMouseState(null, null) }
 
 // ★ 2026-11-14（Aria 实测反哺）：**当前**鼠标位置（焦点窗口客户区，帧内缓存一次）
