@@ -693,6 +693,13 @@ export struct TreeView impl Widget, Themeable, Tickable {
 
     func on_change(func(Array[int]):void cb) { onChange = cb }
 
+    // 运行时改空态提示（如工程打开前后"还没有工程" → "控件树：下一阶段接入"）
+    func set_placeholder(string t) {
+        if phText == t { return }
+        phText = t
+        core.markFrameRedraw()
+    }
+
     // ★ 2026-12-06：每次**点中节点**都回调（on_change 只在选中项变化时触发 ⇒ 再点同一个
     //   节点一声不响：LenoIDE "关掉标签后点同一个文件打不开，先点别的再点它才行"就是这个）。
     //   箭头展开/勾选框不触发（那是它们自己的语义）。

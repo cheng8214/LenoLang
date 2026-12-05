@@ -55,6 +55,9 @@ export struct TabControl impl Widget, Themeable, Tickable {
 
     float x = 0.0, y = 0.0, w = 400.0, h = 300.0
     pri float tabH = 32.0         // 标签栏高度
+    // ★ 2026-12-06：标签**等分铺满**（设成 panel 顶部的"属性 / AI 助手"那种两页签）：
+    //   放得下时不是按文字宽度排，而是每一页各占 w/n；放不下仍退回自然宽度 + 滚动。
+    pri bool tabFill = false
     pri bool showHeader = true    // 是否绘制标签栏：false = 只当「纯页面容器」用，靠外部按钮 set_active 切页 ✓
     bool _drawBorder = true    // 是否画内容区边框（默认 true = 老行为 ✓）
     pri bool clipContent = true   // 是否把页面内容裁剪到内容区（`clip:false` 关闭；默认 true = 老行为 ✓）
@@ -158,6 +161,7 @@ export struct TabControl impl Widget, Themeable, Tickable {
         w    = opts.get("w", 400)
         h    = opts.get("h", 300)
         tabH = opts.get("tab_h", 32)
+        tabFill = opts.get("tab_fill", false)
         // 隐藏标签栏（默认 false 之外都是老行为 ✓）。用途：像侧栏导航那样用**外部按钮**切页时，
         // 标签栏是多余的；注意**不能**用 `tab_h:0` 代替 ✗ —— render 里标签文字画在 `y - 文字高/2`、
         // 下划线画在 `y - 3`，只是靠"Tab 恰好在窗口最上沿被裁掉"才看不见，一旦 Tab 不在最上沿
@@ -572,6 +576,12 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if n == 0 { return out }
         ensure_font()
         ensure_tab_widths()
+        // 等分铺满：只在"放得下"时生效（放不下仍按自然宽度 + 滚动）
+        if tabFill and tabs_total_w() <= w {
+            float ew = w / n
+            for n to i { out.add([x + ew * i, y, ew, hdrH()]) }
+            return out
+        }
         clamp_scroll()
         float tx = x - _scrollX
         // 表头高 = 0（show_header:false）⇒ 标签矩形高度为 0 ⇒ 命中测试天然失效 ✓
