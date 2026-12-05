@@ -1,0 +1,95 @@
+// test_tab_scroll.leno —— 标签溢出时横向滚动（2026-12-06）
+//
+// 以前放不下就**等宽压缩**（每页 w/n）⇒ 标签一多只剩几像素、文字全废。
+// 现在保持自然宽度 + 整体平移，底部画横向滚动条，切页自动滚进可视区。
+// 本用例钉住：
+//   ① 放不下 ⇒ is_scrollable() 为真、最后一个标签在可视区外
+//   ② set_active(最后一页) ⇒ 自动滚进可视区（左端 >= 0、右端 <= w）
+//   ③ set_scroll_x 越界会被夹到 [0, limit]，能滚回起点
+//   ④ 放得下 ⇒ is_scrollable() 为假、不画滚动条
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_tab_scroll.leno
+import "SDL3" as SDL3
+import maths
+use SDL3.(Event, Renderer, Window, TabControl)
+
+int gFail = 0
+float gW = 300.0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+func wide_titles(): Array[string] {
+    Array[string] out = []
+    for 12 to i { out.add("标签页" + _str(i + 1)) }
+    return out
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "tab scroll test", w: 640, h: 260})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    // 12 个标签塞进 300px ⇒ 必然溢出
+    TabControl tab = win.addTabControl({x: 0, y: 0, w: 300, h: 260,
+        tabs: wide_titles(), active: 0, tab_h: 36, closable: true})
+    // 放得下的对照组（2 个标签 / 640 宽）
+    TabControl small = win.addTabControl({x: 0, y: 180, w: 640, h: 80,
+        tabs: ["甲", "乙"], active: 0, tab_h: 32})
+
+    win.addTimerOnce(300, func() {
+        check(tab.is_scrollable(), "12 个标签放进 300px：可滚动")
+        check(not small.is_scrollable(), "2 个标签 640px：不可滚动")
+        check(tab.scrollbar_rect().len() > 0, "溢出时画滚动条")
+        check(small.scrollbar_rect().len() == 0, "不溢出时不画滚动条")
+
+        var r0 = tab.tab_rect(0)
+        check(r0.len() > 0 and maths.abs(r0[0] - 0.0) < 0.5, "初始滚动位置在起点（tab0.x=" + _str(r0[0]) + "）")
+        var last0 = tab.tab_rect(11)
+        check(last0[0] + last0[2] > gW, "最后一个标签初始在可视区外（右端 " + _str(last0[0] + last0[2]) + "）")
+
+        // 切到最后一页 ⇒ 自动滚进可视区
+        tab.set_active(11)
+        check(tab.get_scroll_x() > 0.0, "切到最后一页后自动滚动（x=" + _str(tab.get_scroll_x()) + "）")
+        var last1 = tab.tab_rect(11)
+        check(last1[0] >= -0.5 and last1[0] + last1[2] <= gW + 0.5,
+            "最后一页完整落在可视区（" + _str(last1[0]) + ".." + _str(last1[0] + last1[2]) + "）")
+
+        // 越界赋值要夹住
+        float lim = tab.get_scroll_limit()
+        tab.set_scroll_x(9999.0)
+        check(maths.abs(tab.get_scroll_x() - lim) < 0.5, "set_scroll_x 夹到上限（lim=" + _str(lim) + "）")
+        tab.set_scroll_x(-50.0)
+        check(tab.get_scroll_x() == 0.0, "set_scroll_x 夹到 0")
+        tab.set_scroll_x(lim)
+        check(maths.abs(tab.get_scroll_x() - lim) < 0.5, "能滚到末尾")
+
+        // 删掉最后一页 ⇒ 滚动上限下降，当前位置必须被夹住（不能停在空白处）
+        tab.removePage(11)
+        check(tab.get_scroll_x() <= tab.get_scroll_limit() + 0.5,
+            "删页后滚动位置被夹住（x=" + _str(tab.get_scroll_x()) + " lim=" + _str(tab.get_scroll_limit()) + "）")
+
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

@@ -121,6 +121,15 @@ export struct TabControl impl Widget, Themeable, Tickable {
     pri func(int):void onClose
     pri int hoverClose = -1    // 悬停的关闭按钮索引，-1 无
 
+    // ★ 2026-12-06：标签栏横向滚动（标签总宽超过控件宽时）
+    //   以前是「等宽压缩」（每页 w/n）：标签一多就只剩几像素宽、文字全糊 ✗。
+    //   现在保持自然宽度、整体平移 `_scrollX`，底部画一条横向滚动条；滚轮/拖拇指都能滚，
+    //   切页时自动把目标标签滚进可视区（scroll_into_view）。
+    pri float _scrollX = 0.0        // 标签条整体左移量（0..tabs_total_w()-w）
+    pri bool _sbDrag = false        // 正在拖滚动条拇指
+    pri float _sbGrabDX = 0.0       // 按下点相对拇指左端的偏移
+    pri bool _scrollMoved = false   // 本帧滚动位置变过 ⇒ 下划线直接落位，不追着滑
+
     pri func ensure_font() {
         if _font == null or not _font.ok {
             if _font != null and _font.ok { fnt.releaseFont(_font) }
@@ -342,6 +351,7 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if _active < 0 { _active = 0 }
         hover = -1; hoverClose = -1
         tabDirty = true
+        clamp_scroll()   // 页少了 ⇒ 滚动上限跟着降，别停在超出总宽的空白处
         core.markFrameRedraw()
         return true
     }
@@ -350,12 +360,61 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if idx < 0 or idx >= _tabs.len() { return }
         if idx == _active { return }
         _active = idx
+        scroll_into_view(idx)   // 2026-12-06：标签栏可横向滚动 ⇒ 切到的页必须滚进可视区
         closePopups()   // 切页时关闭所有已展开的下拉框，避免弹层残留/错位（修复切 tab 下拉仍显示）
         core.markFrameRedraw()   // ★ 切页后强制请求重绘，避免节流跳帧时画面停留在旧页 → 闪烁
         if onChange != null { onChange(_active) }
     }
     func get_active(): int { return _active }
     func tab_count(): int  { return _tabs.len() }
+
+    // ==================== 标签栏横向滚动（2026-12-06）====================
+    // 标签总宽超过控件宽时可用：`is_scrollable()` 判有没有溢出、`get/set_scroll_x` 读写偏移、
+    // `scroll_into_view` 把某页滚进可视区（`set_active` 已自动调用）。
+    // 交互：滚轮在标签栏上左右滚（竖滚轮也映射成横向）、拖底部滚动条拇指、点轨道跳转。
+    func is_scrollable(): bool { return tabs_total_w() > w }
+    func get_scroll_x(): float { return _scrollX }
+    func get_scroll_limit(): float {
+        float lim = tabs_total_w() - w
+        return if lim > 0.0 then lim else 0.0
+    }
+    func set_scroll_x(float v) {
+        float lim = get_scroll_limit()
+        if v < 0.0 { v = 0.0 }
+        if v > lim { v = lim }
+        if maths.abs(v - _scrollX) < 0.01 { return }
+        _scrollX = v
+        _scrollMoved = true
+        hover = -1
+        hoverClose = -1
+        core.markFrameRedraw()
+    }
+    func scroll_into_view(int idx) {
+        if idx < 0 or idx >= _tabs.len() { return }
+        if get_scroll_limit() <= 0.0 { return }
+        ensure_tab_widths()
+        float left = 0.0
+        for idx to i { left = left + tabW[i] }
+        float right = left + tabW[idx]
+        if left < _scrollX { set_scroll_x(left) }
+        eif right > _scrollX + w { set_scroll_x(right - w) }
+    }
+    // 某个标签当前的矩形（含滚动偏移）；越界返回空数组
+    func tab_rect(int idx): Array[float] {
+        var rs = tabRects()
+        if idx < 0 or idx >= rs.len() { return [] }
+        return rs[idx]
+    }
+    // 滚动条拇指矩形 [x, y, w, h]；不溢出 / 隐藏表头时返回空
+    func scrollbar_rect(): Array[float] {
+        float tw = tabs_total_w()
+        if not showHeader or tw <= w { return [] }
+        float thumbW = w * (w / tw)
+        if thumbW < 28.0 { thumbW = 28.0 }
+        float lim = tw - w
+        float t = if lim > 0.0 then _scrollX / lim else 0.0
+        return [x + t * (w - thumbW), y + hdrH() - 3.0, thumbW, 3.0]
+    }
     func set_enabled(bool e) { enabled = e }
     func set_visible(bool v) { visible = v }
     func is_visible(): bool { return visible }
@@ -455,39 +514,53 @@ export struct TabControl impl Widget, Themeable, Tickable {
         return _iconTex[i]
     }
 
+    // 重算标签自然宽度（字体/标签列表变化时；缓存避免每帧 measureString）
+    pri func ensure_tab_widths() {
+        if not tabDirty or _font == null or not _font.ok { return }
+        tabW = []
+        for _tabs.len() to i {
+            float tw = 60.0
+            var[float, float](_tw, _th) = _font.measureString(_tabs[i])
+            // 有图标 ⇒ 标签宽多出「图标 16 + 间距 6」（见 draw 里同一套口径 ✓）
+            float iw = if has_icon(i) then tabIconSize + 6.0 else 0.0
+            // closable：右侧留出 × 的位置（14 宽 + 6 间距）
+            float cw = if closable then 20.0 else 0.0
+            tw = _tw + 28.0 + iw + cw
+            if tw < 48.0 { tw = 48.0 }
+            tabW.add(tw)
+        }
+        tabDirty = false
+    }
+
+    pri func tabs_total_w(): float {
+        ensure_font()
+        ensure_tab_widths()
+        float total = 0.0
+        for tabW.len() to i { total = total + tabW[i] }
+        return total
+    }
+
+    // 把 `_scrollX` 夹回 [0, total-w]（标签增删 / 控件缩放后调用）
+    pri func clamp_scroll() {
+        float lim = tabs_total_w() - w
+        if lim < 0.0 { lim = 0.0 }
+        if _scrollX > lim { _scrollX = lim }
+        if _scrollX < 0.0 { _scrollX = 0.0 }
+    }
+
     // 计算各标签矩形：[rx, ry, rw, rh]
-    // ★ 使用缓存的标签宽度，避免每次调用都 measureString
+    // ★ 2026-12-06：放不下时**不再等宽压缩**（每页 w/n ⇒ 标签一多就只剩几像素、文字全废 ✗），
+    //   改成保持自然宽度 + 整体左移 `_scrollX`，底部画横向滚动条（滚轮 / 拖拇指都能滚 ✓）。
     pri func tabRects(): Array[Array[float]] {
         Array[Array[float]] out = []
         int n = _tabs.len()
         if n == 0 { return out }
         ensure_font()
-        if tabDirty and _font != null and _font.ok {
-            tabW = []
-            for n to i {
-                float tw = 60.0
-                var[float, float](_tw, _th) = _font.measureString(_tabs[i])
-                // 有图标 ⇒ 标签宽多出「图标 16 + 间距 6」（见 draw 里同一套口径 ✓）
-                float iw = if has_icon(i) then tabIconSize + 6.0 else 0.0
-                // closable：右侧留出 × 的位置（14 宽 + 6 间距）
-                float cw = if closable then 20.0 else 0.0
-                tw = _tw + 28.0 + iw + cw
-                if tw < 48.0 { tw = 48.0 }
-                tabW.add(tw)
-            }
-            tabDirty = false
-        }
-        float total = 0.0
-        for tabW.len() to i { total = total + tabW[i] }
-        float tx = x
+        ensure_tab_widths()
+        clamp_scroll()
+        float tx = x - _scrollX
         // 表头高 = 0（show_header:false）⇒ 标签矩形高度为 0 ⇒ 命中测试天然失效 ✓
-        if total > w {
-            // 放不下则等宽分配
-            float ew = w / n
-            for n to i { out.add([tx, y, ew, hdrH()]); tx = tx + ew }
-        } else {
-            for n to i { out.add([tx, y, tabW[i], hdrH()]); tx = tx + tabW[i] }
-        }
+        for n to i { out.add([tx, y, tabW[i], hdrH()]); tx = tx + tabW[i] }
         return out
     }
 
@@ -505,14 +578,60 @@ export struct TabControl impl Widget, Themeable, Tickable {
         }
         var[float, float](mx, my) = ev.mousePos()
 
+        // 滚轮：在标签栏上滚 = 横向滚标签条（没有横向滚轮时用竖轮也行 ✓）
+        //   只吞"落在表头范围内"的滚轮，内容区的滚轮照常转发给页面控件。
+        if showHeader and ev.isMouseWheel() and is_scrollable() {
+            float wmx = ev.wheelMouseX()
+            float wmy = ev.wheelMouseY()
+            if wmx >= x and wmx <= x + w and wmy >= y and wmy <= y + hdrH() {
+                float d = ev.wheelX()
+                if maths.abs(d) < maths.abs(ev.wheelY()) { d = -ev.wheelY() }
+                if d != 0.0 { set_scroll_x(_scrollX - d * 60.0) }
+                return
+            }
+        }
 
         // 标签栏交互（`show_header:false` 时整块跳过 ⇒ 不会误吞内容区的点击 ✓）
         if showHeader {
+            // ① 滚动条优先（拇指压在各标签底边 3px 上，必须先于标签命中判断）
+            var sb = scrollbar_rect()
+            if sb.len() > 0 {
+                bool inTrackY = my >= sb[1] - 4.0 and my <= sb[1] + sb[3] + 4.0
+                if ev.isMouseButtonDown() and ev.mouseButton() == 1 and inTrackY
+                   and mx >= x and mx <= x + w {
+                    if mx >= sb[0] and mx <= sb[0] + sb[2] {
+                        _sbDrag = true
+                        _sbGrabDX = mx - sb[0]
+                    } else {
+                        // 点轨道：把拇指中点对到鼠标位置（编辑器/滚动条通行交互）
+                        float denom = w - sb[2]
+                        if denom > 0.0 {
+                            set_scroll_x((mx - x - sb[2] / 2.0) / denom * get_scroll_limit())
+                        }
+                    }
+                    return
+                }
+            }
+            if _sbDrag {
+                if ev.isMouseButtonUp() { _sbDrag = false; return }
+                if ev.isMouseMotion() {
+                    var s2 = scrollbar_rect()
+                    float tw = if s2.len() > 0 then s2[2] else 0.0
+                    float denom = w - tw
+                    if denom > 0.0 {
+                        set_scroll_x((mx - _sbGrabDX - x) / denom * get_scroll_limit())
+                    }
+                    return
+                }
+            }
+
             var rs = tabRects()
             int hitTab = -1
             for rs.len() to i {
                 var r = rs[i]
-                if mx >= r[0] and mx <= r[0] + r[2] and my >= r[1] and my <= r[1] + r[3] { hitTab = i }
+                // 只在控件矩形内命中：滚动后被裁到左边的标签不应还能点到 ✓
+                if mx >= x and mx <= x + w and mx >= r[0] and mx <= r[0] + r[2]
+                   and my >= r[1] and my <= r[1] + r[3] { hitTab = i }
             }
 
             // 关闭按钮命中（closable：优先于标签切换）
@@ -520,7 +639,8 @@ export struct TabControl impl Widget, Themeable, Tickable {
             if closable {
                 for rs.len() to i {
                     var cr = closeRect(i)
-                    if cr.len() > 0 and mx >= cr[0] and mx <= cr[0] + cr[2]
+                    if cr.len() > 0 and mx >= x and mx <= x + w
+                       and mx >= cr[0] and mx <= cr[0] + cr[2]
                        and my >= cr[1] and my <= cr[1] + cr[3] { hitClose = i }
                 }
             }
@@ -598,12 +718,25 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if not _loaded or not enabled or not visible { return }
         ensure_font()
 
+        // 本帧是否刚滚动过（下划线要直接落位，不能追着滑）
+        bool scrolled = _scrollMoved
+        _scrollMoved = false
+
         // 标签栏背景（`show_header:false` ⇒ 高度 0 ⇒ 等于不画 ✓）
         //   ⚠ `bar_color` 的 **alpha = 0 就不铺底**：浅色主题下默认的 bgInput 是白色，
         //     整条盖在插画上非常突兀（一组三个标签会顶着一条白带 ✗）
         if theme.colorA(barColor) > 0 {
             r.setColor(barColor)
             r.fillRect(x, y, w, hdrH())
+        }
+
+        // 滚动时超出 w 的标签要裁掉（否则会画到控件外、压到旁边控件上 ✗）
+        SDL_Rect? hdrClip = null
+        if showHeader and is_scrollable() {
+            var hc = SDL_Rect.malloc()
+            hc.x = _int(x); hc.y = _int(y); hc.w = _int(w) + 1; hc.h = _int(hdrH()) + 1
+            r.pushClipRect(hc.to_ptr())
+            hdrClip = hc
         }
 
         // 各标签
@@ -668,8 +801,8 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if showHeader and showUnderline and actX >= 0.0 {
             usX.set_speed(_usSpeed)
             usW.set_speed(_usSpeed)
-            if usW.value() <= 0.0 {
-                // 首帧 / 标签栏重建：直接落位，不从 0 滑进来
+            if usW.value() <= 0.0 or scrolled {
+                // 首帧 / 标签栏重建 / 刚滚动：直接落位，不从 0 滑进来、也不追着滑
                 usX.snap(actX); usW.snap(actW)
             } else {
                 usX.set_target(actX); usW.set_target(actW)
@@ -678,6 +811,23 @@ export struct TabControl impl Widget, Themeable, Tickable {
             if mv { core.requestRedraw() }      // 动画没结束就每帧再要一帧 ✓
             r.setColor(accColor)
             r.fillRoundedRect(usX.value(), actY + actH - 3.0, usW.value(), 3.0, 1.5)
+        }
+
+        // 横向滚动条（标签溢出时才有；3px 贴着表头底边，拇指可拖）
+        //   ★ 用**中性灰**而不是 accent：蓝色拇指和"激活标签下划线"长得太像，
+        //     激活页恰好靠左时会误读成下划线（实测截图）。
+        var sb = scrollbar_rect()
+        if showHeader and sb.len() > 0 {
+            r.setColor(theme.withAlpha(txtColor, 45))
+            r.fillRect(x, sb[1], w, sb[3])
+            Color thc = if _sbDrag then theme.withAlpha(txtColor, 220) else theme.withAlpha(txtColor, 140)
+            r.setColor(thc)
+            r.fillRoundedRect(sb[0], sb[1], sb[2], sb[3], 1.5)
+        }
+
+        if hdrClip != null {
+            r.popClipRect()
+            hdrClip?.free()
         }
 
         // 标签栏底边（隐藏表头时这条线会横在内容区顶上 ⇒ 跳过 ✓）
