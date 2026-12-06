@@ -1,22 +1,21 @@
-// sdl_colorpicker.leno — **颜色选择对话框**（★ 2026-11-16）
+// sdl_colorpicker.leno — 颜色选择器（★ 2026-11-16 初版；2026-12-06 按参考图重做成色块版）
 // ----------------------------------------------------------------------------
-// 为什么有这个文件：Aria 的桌面歌词要让用户改配色，结果发现整库**没有**任何颜色选择控件
-//   —— 既没有 color picker 控件，也没封装系统色板。而系统色板本身不跨平台：
-//     Windows → ChooseColor（comdlg32，模态 Win32 对话框）
-//     Linux   → GTK/Qt 色板（额外依赖，还要跟 SDL 抢事件循环）
-//     macOS   → NSColorPanel（要调 ObjC 运行时）
-//   ⇒ 三条路都保不住"一个库三平台一致"这条底线 ⇒ **自己画一个**：全部用框架自带控件
-//     （Panel 预览 + Slider 滑杆 + Button 色板），**零平台相关代码** ✓
+// 为什么自己画：整库没有颜色选择控件，而系统色板（Win32 ChooseColor / GTK / NSColorPanel）
+//   都不跨平台 ⇒ 全用框架自带控件自己画，零平台相关代码 ✓
 //
-// 用法（模态；结果走回调）：
-//   SDL3.pickColor({color: 现有颜色, title: "选个颜色",
-//                   onPick: func(Color c) { ... }})
-//   · color 省略 ⇒ 白色；onPick 省略 ⇒ 只是看看（点确定什么都不做）
-//   · 面板里：8 个常用色板 + R/G/B/A 四条滑杆 + 实时预览 + 十六进制值
-//   · 点「确定」才回调；「取消」/ ESC / ✕ 不回调（调用方状态不变 ✓）
+// 两种形态（面板内容**完全一致**，只是"装在哪"不同）：
+//   · pickColor(opts, cb)             → 独立对话框窗口（老接口，保留）
+//   · pickColorOverlay(win, opts, cb) → 宿主窗口里的**弹出式浮层**（贴锚点，不建 OS 窗口）
+//
+// 面板（2026-12-06 重做，比参考图多几项功能）：
+//   · 左上 rgb(r, g, b) 实时读数；右上 #RRGGBBAA
+//   · 左 S/V 色板（横向饱和度、纵向明度）+ 右色相竖条 + 透明度竖条，三块都能直接拖
+//   · 下面 R/G/B/A 四条滑杆（精确值）、8 个常用色（点一下换 RGB，A 不动）
+//   · 回调只在「确定」时触发；取消 / ESC / 点外面都不回调 ✓
 //
 // ⚠ 主循环已在跑时 `runModal` **只注册不阻塞**（框架约定，见 sdl_dialog.runModal 的注释）
 //   ⇒ 结果一律走 onPick，别写成"runModal 返回后读变量" ✗
+import maths
 import "sdl_dialog.leno" as dlg
 import "sdl_window.leno" as wnd; use wnd.Window
 import "sdl_event.leno" as evt; use evt.Event
@@ -26,12 +25,19 @@ import "sdl_layout.leno" as lay; use lay.(HBox, VBox)
 import "sdl_label.leno" as lbl; use lbl.Label
 import "sdl_button.leno" as btn; use btn.Button
 import "sdl_slider.leno" as sld; use sld.Slider
-import "sdl_panel.leno" as pnl; use pnl.Panel
+import "sdl_canvas.leno" as cnv; use cnv.Canvas
 import "sdl_titlebar.leno" as tbar; use tbar.TitleBar
-import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog   // ★ 窗口内浮层版取色
+import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog
 import "sdl_theme.leno" as theme; use theme.(Theme, Color)
 
 const string HEXDIG = "0123456789ABCDEF"
+
+// 面板尺寸（两个入口共用，改这里就行）
+const int SV_W = 200          // S/V 色板宽
+const int SV_H = 150          // S/V 色板高
+const int STRIP_W = 18        // 色相条 / 透明度条的宽度
+const int BODY_W = 292        // 面板内容宽（SV + 两条竖条 + 内边距）
+const int BODY_H = 400        // 面板内容高（含滑杆 / 常用色 / 按钮）
 
 // 常用色板：**结构体 + 数组**（照 AGENTS.md：数据用 struct，别用平行数组/魔法下标 ✓）
 //   8 个"压在深浅背景上都读得清"的亮色；加色只加一条 ✓
@@ -61,7 +67,7 @@ func palColor(int i): Color {
     return PAL[i].c
 }
 
-// 0..255 → 两位大写十六进制（框架里没有 int→hex 的 native，手写两行比引依赖划算 ✓）
+// 0..255 → 两位大写十六进制（框架里没有 int→hex 的 native，手写几行比引依赖划算 ✓）
 func hex2(int v): string {
     int a = v / 16
     int b = v % 16
@@ -77,62 +83,229 @@ func hexOf(Color c): string {
            hex2(theme.colorB(c)) + hex2(theme.colorA(c))
 }
 
-// 把当前色同步到"预览块 + 十六进制文字 + A 滑杆的渐变"
-//   ⚠ A 通道的渐变要**跟着当前颜色走**（透明 → 不透明的"这个色"）：
-//     写成固定的"透明白 → 不变白"在白底对话框上根本看不出来 ✗（2026-11-16 实测）
-func refresh(Color cur, Panel prev, Label hexl, Array[Slider] sl) {
-    prev.set_bg_color(cur)
-    hexl.set_text(hexOf(cur))
-    if sl.len() >= 4 {
-        sl[3].set_track_gradient(theme.withAlpha(cur, 0), theme.withAlpha(cur, 255))
+func _clamp01(float v): float {
+    if v < 0.0 { return 0.0 }
+    if v > 1.0 { return 1.0 }
+    return v
+}
+
+// HSV(0..360, 0..1, 0..1) → RGB(0..255 浮点)
+//   用"分六段线性插值"而不是 `% 2`：少一个浮点取模，也免得踩 `%` 的重载细节 ✓
+func _hsv2rgb(float h, float s, float v): Array[float] {
+    float hh = h
+    if hh < 0.0 { hh = 0.0 }
+    if hh >= 360.0 { hh = hh - 360.0 }
+    float seg = hh / 60.0
+    int si = _int(seg)
+    float f = seg - _float(si)
+    float p = v * (1.0 - s)
+    float q = v * (1.0 - s * f)
+    float t = v * (1.0 - s * (1.0 - f))
+    float rr = v
+    float gg = t
+    float bb = p
+    if si == 1 { rr = q; gg = v; bb = p }
+    eif si == 2 { rr = p; gg = v; bb = t }
+    eif si == 3 { rr = p; gg = q; bb = v }
+    eif si == 4 { rr = t; gg = p; bb = v }
+    eif si == 5 { rr = v; gg = p; bb = q }
+    return [rr * 255.0, gg * 255.0, bb * 255.0]
+}
+
+// RGB(0..255) → [h(0..360), s(0..1), v(0..1)]
+func _rgb2hsv(int r, int g, int b): Array[float] {
+    float rf = _float(r) / 255.0
+    float gf = _float(g) / 255.0
+    float bf = _float(b) / 255.0
+    float mx = maths.max(rf, maths.max(gf, bf))
+    float mn = maths.min(rf, maths.min(gf, bf))
+    float d = mx - mn
+    float h = 0.0
+    if d > 0.0001 {
+        if mx == rf { h = 60.0 * ((gf - bf) / d) }
+        eif mx == gf { h = 60.0 * ((bf - rf) / d + 2.0) }
+        else { h = 60.0 * ((rf - gf) / d + 4.0) }
     }
+    if h < 0.0 { h = h + 360.0 }
+    float s = 0.0
+    if mx > 0.0001 { s = d / mx }
+    return [h, s, mx]
+}
+
+// hsv → 不透明 Color（画渐变色带用）
+func _hsvc(float h, float s, float v): Color {
+    var rgb = _hsv2rgb(h, s, v)
+    return theme.packColor(_int(rgb[0]), _int(rgb[1]), _int(rgb[2]), 255)
+}
+
+// hsv 写回 rgb（色板/色相条拖完调它）
+func _apply_hsv(Array[float] hsv, Array[int] c) {
+    var rgb = _hsv2rgb(hsv[0], hsv[1], hsv[2])
+    c[0] = _int(rgb[0])
+    c[1] = _int(rgb[1])
+    c[2] = _int(rgb[2])
+}
+
+// 程序改值后同步滑杆位置与右侧数字（用 sync 闸门挡掉 set_value 触发的 on_change ✓）
+func _sync_sliders(Array[bool] sync, Array[Slider] sl, Array[Label] vl, Array[int] c) {
+    sync[0] = true
+    for sl.len() to i {
+        if i < c.len() {
+            sl[i].set_value(_float(c[i]))
+            if i < vl.len() { vl[i].set_text(_str(c[i])) }
+        }
+    }
+    sync[0] = false
+}
+
+// 读数 + 十六进制 + 反推 HSV + 请求重绘（色板/色相/透明度/滑杆/常用色都调它）
+func _refresh_ui(Label readout, Label hexl, Array[int] c, Array[float] hsv) {
+    var nh = _rgb2hsv(c[0], c[1], c[2])
+    // 灰/黑时 rgb→hsv 会把色相算成 0 ⇒ 保留用户原来选的那个色相，否则色相条会"跳回红"
+    if nh[1] > 0.0001 { hsv[0] = nh[0] }
+    hsv[1] = nh[1]
+    hsv[2] = nh[2]
+    readout.set_text("rgb(" + _str(c[0]) + ", " + _str(c[1]) + ", " + _str(c[2]) + ")")
+    hexl.set_text(hexOf(theme.packColor(c[0], c[1], c[2], c[3])))
     core.markFrameRedraw()
 }
 
-// 一条通道行：`R [滑杆]`（滑杆自带数值显示 ✓）
-//   idx：0=R / 1=G / 2=B / 3=A；c 是**引用**（Array 语义）⇒ 滑杆改的是同一份状态 ✓
-func chanRow(string nm, int idx, Array[int] c, Array[Slider] sl, Panel prev, Label hexl, Array[Label] vl): HBox {
-    Theme th = theme.getTheme()
-    HBox row = lay.createHBox({x: 0, y: 0, w: 1, h: 26, pad_x: 0, pad_y: 0, spacing: 10})
-    Label tag = dlg.dialogLabel(nm, 12)
-    // ⚠ `show_value` 关掉：Slider 自带的是 `255.0` 这种浮点格式，做 RGB 通道看着别扭 ✗
-    //   ⇒ 右边自己放一个整数标签（色板回写时也要同步，见 swatchBtn ✓）
-    // 渐变轨道（用户要求：R 从黑到纯红、G 到纯绿、B 到纯蓝、A 从全透明到不透明 ✓）
-    //   ⇒ 一眼看出"往右更深"；比单色轨道 + 一小截填充清楚得多 ✓
-    Color gFrom = 0xFF000000
-    Color gTo = 0xFFFF0000
-    if idx == 1 { gTo = 0xFF00FF00 }
-    if idx == 2 { gTo = 0xFF0000FF }
-    if idx == 3 {
-        // A：透明 → 不透明的**当前颜色**（用固定白色在白底上等于看不见 ✗）
-        Color cur = theme.packColor(c[0], c[1], c[2], c[3])
-        gFrom = theme.withAlpha(cur, 0)
-        gTo = theme.withAlpha(cur, 255)
+// ==================== 绘制 ====================
+// S/V 色板：横向 = 饱和度（0 → 纯色），纵向 = 明度（上白下黑）
+//   两层：先按列画 V=1 的饱和色，再自上而下叠"黑色 + 递增透明度"（150 条，够细）
+func _draw_sv(Renderer r, float x, float y, float w, float h,
+              float hue, float sat, float val) {
+    int wi = _int(w)
+    int hi = _int(h)
+    int i = 0
+    while i < wi {
+        r.setColor(_hsvc(hue, _float(i) / _float(wi), 1.0))
+        r.fillRect(x + _float(i), y, 1.0, _float(hi))
+        i = i + 1
     }
-    Slider s = sld.createSlider({w: 300, h: 18, min: 0, max: 255, value: c[idx], step: 1,
-                                 show_value: false, track_color: th.bgAlt, fill_color: th.accent,
-                                 track_from: gFrom, track_to: gTo})
-    sl.add(s)                       // 收进数组：色板点下去要能**回写滑杆位置** ✓
+    int j = 0
+    while j < hi {
+        float a = _float(j) / _float(hi)
+        r.setColor(theme.packColor(0, 0, 0, _int(a * 255.0)))
+        r.fillRect(x, y + _float(j), w, 1.0)
+        j = j + 1
+    }
+    // 外框 + 选中点（白框套黑框，压在任何底色上都看得见）
+    r.setColor(#00000066)
+    r.drawRect(x, y, w, h)
+    float mx = x + _clamp01(sat) * w
+    float my = y + (1.0 - _clamp01(val)) * h
+    r.setColor(#000000FF)
+    r.drawRect(mx - 4.0, my - 4.0, 8.0, 8.0)
+    r.setColor(#FFFFFFFF)
+    r.drawRect(mx - 3.0, my - 3.0, 6.0, 6.0)
+}
+
+// 色相竖条（0..360 从上到下）
+func _draw_hue(Renderer r, float x, float y, float w, float h, float hue) {
+    int hi = _int(h)
+    int j = 0
+    while j < hi {
+        r.setColor(_hsvc(_float(j) / _float(hi) * 360.0, 1.0, 1.0))
+        r.fillRect(x, y + _float(j), w, 1.0)
+        j = j + 1
+    }
+    float my = y + _clamp01(hue / 360.0) * h
+    r.setColor(#000000FF)
+    r.fillRect(x - 2.0, my - 3.0, w + 4.0, 6.0)
+    r.setColor(#FFFFFFFF)
+    r.fillRect(x - 1.0, my - 2.0, w + 2.0, 4.0)
+    r.setColor(#00000066)
+    r.drawRect(x, y, w, h)
+}
+
+// 透明度竖条：棋盘底 + 当前色 0→255 的**纵向**渐变（上透明、下不透明）+ 位置标记
+//   ⚠ 坚条上的渐变必须**纵向**：横着画的话 18px 宽里只走完一次渐变，看着就是一块棋盘 ✗
+func _draw_alpha(Renderer r, float x, float y, float w, float h,
+                 int cr, int cg, int cb, int a) {
+    int cell = 6
+    int wi = _int(w)
+    int hi = _int(h)
+    int i = 0
+    while i < wi {
+        int j = 0
+        while j < hi {
+            bool dark = ((i / cell) + (j / cell)) % 2 == 1
+            if dark { r.setColor(#D9D9D9FF) } else { r.setColor(#FFFFFFFF) }
+            r.fillRect(x + _float(i), y + _float(j), _float(cell), _float(cell))
+            j = j + cell
+        }
+        i = i + cell
+    }
+    int n = 32
+    int k = 0
+    float bh = h / _float(n)
+    while k < n {
+        r.setColor(theme.packColor(cr, cg, cb, 255 * k / (n - 1)))
+        r.fillRect(x, y + _float(k) * bh, w, bh + 1.0)
+        k = k + 1
+    }
+    float my = y + (_float(a) / 255.0) * h
+    r.setColor(#000000FF)
+    r.fillRect(x - 2.0, my - 2.0, w + 4.0, 4.0)
+    r.setColor(#FFFFFFFF)
+    r.fillRect(x - 1.0, my - 1.0, w + 2.0, 2.0)
+    r.setColor(#00000066)
+    r.drawRect(x, y, w, h)
+}
+
+// ==================== 控件 ====================
+// 整块画布上按下/拖动 ⇒ 按横坐标分区：S/V 色板 | 色相条 | 透明度条
+func _board_pick(float mx, float my, Array[float] hsv, Array[int] c, Array[bool] sync,
+                 Array[Slider] sl, Array[Label] vl, Label readout, Label hexl) {
+    float hueX = _float(SV_W) + 6.0
+    float hueEnd = hueX + _float(STRIP_W)
+    float alphaX = hueEnd + 6.0
+    float vy = _clamp01(my / _float(SV_H))
+    if mx < _float(SV_W) {
+        hsv[1] = _clamp01(mx / _float(SV_W))
+        hsv[2] = 1.0 - vy
+        _apply_hsv(hsv, c)
+    } eif mx >= hueX and mx < hueEnd {
+        hsv[0] = vy * 360.0
+        _apply_hsv(hsv, c)
+    } eif mx >= alphaX {
+        c[3] = _int(vy * 255.0)          // 透明度条是**纵向**的（上透明 → 下不透明）
+    }
+    _sync_sliders(sync, sl, vl, c)
+    _refresh_ui(readout, hexl, c, hsv)
+}
+
+// 一条通道行：`R [滑杆] 值`
+func _chan_row(string nm, int idx, Array[int] c, Array[bool] sync,
+               Array[Slider] sliders, Array[Label] vlabels,
+               Label readout, Label hexl, Array[float] hsv): HBox {
+    Theme th = theme.getTheme()
+    HBox row = lay.createHBox({x: 0, y: 0, w: 1, h: 22, pad_x: 0, pad_y: 0, spacing: 8})
+    row.add(dlg.dialogLabel(nm, 12), {grow: 0, shrink: 0, basis: 14, align: 1})
     Label v = dlg.dialogLabel(_str(c[idx]), 12)
-    vl.add(v)                       // 同上：色板回写时同步数字 ✓
+    Slider s = sld.createSlider({w: 180, h: 16, min: 0, max: 255, value: _float(c[idx]), step: 1,
+                                 show_value: false, track_color: th.bgAlt, fill_color: th.accent})
     s.on_change(func(float fv) {
+        if sync[0] { return }          // 程序同步滑杆时不算用户操作
         c[idx] = _int(fv)
         v.set_text(_str(c[idx]))
-        refresh(theme.packColor(c[0], c[1], c[2], c[3]), prev, hexl, sl)
+        _refresh_ui(readout, hexl, c, hsv)
     })
-    row.add(tag, {grow: 0, shrink: 0, basis: 16, align: 1})
+    sliders.add(s)
+    vlabels.add(v)
     row.add(s, {grow: 1, shrink: 1, align: 1})
-    row.add(v, {grow: 0, shrink: 0, basis: 34, align: 1})
+    row.add(v, {grow: 0, shrink: 0, basis: 32, align: 1})
     return row
 }
 
-// 一颗色板按钮：点了把 RGB 一起换成该色（A 保持；若现在是全透明则顺手给 255）
-func swatchBtn(int idx, Array[int] c, Array[Slider] sl, Array[Label] vl, Panel prev, Label hexl): Button {
+// 常用色按钮：点了换 RGB（A 保持）
+func _preset_btn(int idx, Array[int] c, Array[bool] sync, Array[Slider] sliders,
+                 Array[Label] vlabels, Label readout, Label hexl, Array[float] hsv): Button {
     Color pc = palColor(idx)
-    // 边框要**够深**：白色色板压在白色对话框上时，浅边框根本看不见 ✗（实测）
-    //   ⚠ 这里必须写 `#RRGGBBAA` **字面量**：内部格式是 0xAARRGGBB，
-    //     手写 `0x00000088` 的 alpha 是 00（= 全透明）⇒ 边框等于没画，白块彻底消失 ✗
-    Button b = btn.createButton({w: 32, h: 32, radius: 8, padding: 0.0, shadow: false,
+    // 边框要**够深**：白色色板压在白色面板上时，浅边框根本看不见 ✗（实测）
+    //   ⚠ `#00000088` 是 **RRGGBBAA**（a=0x88）；写成 0x00000088 的 alpha 会是 00 ⇒ 边框等于没画
+    Button b = btn.createButton({w: 26, h: 26, radius: 6, padding: 0.0, shadow: false,
                                 bg_color: pc, hover_color: theme.brighten(pc, 26),
                                 border: true, border_color: #00000088})
     b.set_tip("用「" + palName(idx) + "」")
@@ -140,27 +313,80 @@ func swatchBtn(int idx, Array[int] c, Array[Slider] sl, Array[Label] vl, Panel p
         c[0] = theme.colorR(pc)
         c[1] = theme.colorG(pc)
         c[2] = theme.colorB(pc)
-        if c[3] == 0 { c[3] = 255 }
-        // 滑杆位置 + 右边数字都要跟着走，否则"点了色板但滑杆还停在旧值"看着像没生效 ✗
-        if sl.len() >= 4 {
-            sl[0].set_value(_float(c[0]))
-            sl[1].set_value(_float(c[1]))
-            sl[2].set_value(_float(c[2]))
-            sl[3].set_value(_float(c[3]))
-        }
-        if _env("LENO_CPK_TRACE") != null {
-            print("[colorpicker] 色板点选：" + palName(idx) + " → rgb " +
-                  _str(c[0]) + "," + _str(c[1]) + "," + _str(c[2]) + "\n")
-        }
-        if vl.len() >= 4 {
-            vl[0].set_text(_str(c[0]))
-            vl[1].set_text(_str(c[1]))
-            vl[2].set_text(_str(c[2]))
-            vl[3].set_text(_str(c[3]))
-        }
-        refresh(theme.packColor(c[0], c[1], c[2], c[3]), prev, hexl, sl)
+        _sync_sliders(sync, sliders, vlabels, c)
+        _refresh_ui(readout, hexl, c, hsv)
     })
     return b
+}
+
+// 面板主体：独立窗口版 / 浮层版共用（按钮回调由调用方决定怎么关）
+func _build_body(Array[int] c, func():void onCancel, func():void onOk): VBox {
+    Array[float] hsv = _rgb2hsv(c[0], c[1], c[2])
+    Array[bool] sync = [false]
+    Array[Slider] sliders = []
+    Array[Label] vlabels = []
+
+    VBox body = lay.createVBox({x: 0, y: 0, w: 1, h: 1, pad_x: 14, pad_y: 12, spacing: 6})
+
+    // 读数行：rgb(...) + 十六进制
+    Label readout = dlg.dialogLabel("rgb(0, 0, 0)", 14)
+    Label hexl = dlg.dialogLabel(hexOf(theme.packColor(c[0], c[1], c[2], c[3])), 12)
+    HBox rrow = lay.createHBox({x: 0, y: 0, w: 1, h: 22, pad_x: 0, pad_y: 0, spacing: 8})
+    rrow.add(readout, {grow: 1, shrink: 1, align: 1})
+    rrow.add(hexl, {grow: 0, shrink: 0, align: 1})
+    body.add(rrow, {grow: 0, shrink: 0, align: 3})
+
+    // 先建滑杆（色板/色相条/常用色都要回写它们的位置）
+    HBox rR = _chan_row("R", 0, c, sync, sliders, vlabels, readout, hexl, hsv)
+    HBox rG = _chan_row("G", 1, c, sync, sliders, vlabels, readout, hexl, hsv)
+    HBox rB = _chan_row("B", 2, c, sync, sliders, vlabels, readout, hexl, hsv)
+    HBox rA = _chan_row("A", 3, c, sync, sliders, vlabels, readout, hexl, hsv)
+
+    // 色板 + 色相条 + 透明度条 = **一张画布**
+    //   为什么不分三个 Canvas：Canvas 的拖动判定按"指针在不在**本控件**内"算，色相条只有
+    //   18px 宽 ⇒ 拖歪一点就停（不能跨区拖）。合成一张后整块 248×150 都是拖动区 ✓
+    int boardW = SV_W + 6 + STRIP_W + 6 + STRIP_W
+    Canvas board = cnv.createCanvas({w: boardW, h: SV_H, bg_color: #00000000, border: false})
+    board.on_draw(func(Renderer r, float x, float y, float w, float h) {
+        _draw_sv(r, x, y, _float(SV_W), _float(SV_H), hsv[0], hsv[1], hsv[2])
+        _draw_hue(r, x + _float(SV_W) + 6.0, y, _float(STRIP_W), _float(SV_H), hsv[0])
+        _draw_alpha(r, x + _float(SV_W) + 12.0 + _float(STRIP_W), y,
+                    _float(STRIP_W), _float(SV_H), c[0], c[1], c[2], c[3])
+    })
+    board.on_mouse_down(func(float mx, float my, int b) {
+        if b != 1 { return }
+        _board_pick(mx, my, hsv, c, sync, sliders, vlabels, readout, hexl)
+    })
+    board.on_drag(func(float mx, float my, float dx, float dy) {
+        _board_pick(mx, my, hsv, c, sync, sliders, vlabels, readout, hexl)
+    })
+    body.add(board, {grow: 0, shrink: 0, align: 3})
+
+    body.add(rR, {grow: 0, shrink: 0, align: 3})
+    body.add(rG, {grow: 0, shrink: 0, align: 3})
+    body.add(rB, {grow: 0, shrink: 0, align: 3})
+    body.add(rA, {grow: 0, shrink: 0, align: 3})
+
+    // 常用色
+    HBox pal = lay.createHBox({x: 0, y: 0, w: 1, h: 26, pad_x: 0, pad_y: 0, spacing: 6})
+    int pi = 0
+    while pi < 8 {
+        pal.add(_preset_btn(pi, c, sync, sliders, vlabels, readout, hexl, hsv),
+                {grow: 0, shrink: 0, basis: 26, align: 1})
+        pi = pi + 1
+    }
+    body.add(pal, {grow: 0, shrink: 0, align: 3})
+
+    body.add(dlg.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+    Button cancel = btn.createButton({w: 90, h: 30, text: "取消", type: "dark", font_size: 13})
+    Button ok = btn.createButton({w: 90, h: 30, text: "确定", type: "primary", font_size: 13})
+    cancel.on_click(func() { onCancel() })
+    ok.on_click(func() { onOk() })
+    body.add(dlg.dialogButtonRow([cancel, ok], 10), {grow: 0, shrink: 0, align: 3})
+
+    _refresh_ui(readout, hexl, c, hsv)     // 首帧读数与滑杆数字先对齐
+    return body
 }
 
 // 自测用：最近一次打开的对话框窗口 id（0 = 没开过）
@@ -169,91 +395,36 @@ func swatchBtn(int idx, Array[int] c, Array[Slider] sl, Array[Label] vl, Panel p
 int _lastWid = 0
 export func lastWindowId(): int { return _lastWid }
 
-// ==================== 对外入口 ====================
+// ==================== 入口 1：独立对话框窗口 ====================
 // opts：{ color: Color（可选）, title: string（可选） }
 // onPick：**单独一个形参**，不塞进 Dict ——
 //   ⚠ 2026-11-16 实测：`opts.get("onPick", null) as func(Color):void` **恒为 null**
-//     （带参数的闭包从 `any` 转换不成功；零参数的 `func():void` 才行，
-//       `sdl_menu` 那条就是零参数所以一直没事 ⇒ 这里踩了同一条路的变体 ✗）
-//     表现就是用户报的"选择了没用"：点确定毫无反应、也不报错。
+//     （带参数的闭包从 `any` 转换不成功；零参数的 `func():void` 才行）
 //   ⇒ 回调一律走**强类型形参**，别用 Dict + as 转换 ✓
 export func pickColor(Dict opts, func(Color):void onPick) {
-    Theme th = theme.getTheme()
     Color init = opts.get("color", 0xFFFFFFFF)
     string ttl = opts.get("title", "选择颜色")
-
-    // 当前通道值（闭包要按引用改 ⇒ 单元素数组；这是本库的既有约定 ✓）
     Array[int] c = [theme.colorR(init), theme.colorG(init), theme.colorB(init), theme.colorA(init)]
-    Array[Slider] sl = []
-    Array[Label] vl = []            // 四条通道右侧的整数值标签（跟着滑杆 / 色板走 ✓）
 
-    int dw = 430
-    int dh = 336
+    int dw = BODY_W
+    int dh = BODY_H
     var w = dlg.createDialogWindow({title: ttl, w: dw, h: dlg.DIALOG_TB_H + dh})
     TitleBar tb = dlg.dialogTitleBar(w, ttl)
-    var root = lay.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 18, pad_y: 12, spacing: 8})
+    var root = lay.createVBox({x: 0, y: 0, w: dw, h: dh, pad_x: 0, pad_y: 0, spacing: 0})
     w.setRootAt(root, 0, tb.get_h())
     _lastWid = w.getID()
 
-    root.add(dlg.dialogLabel("点色板选常用色，或用滑杆细调（RGB + 不透明度）", 11), {grow: 0, shrink: 0, align: 0})
-
-    // 预览块 + 十六进制
-    Panel prev = pnl.createPanel({x: 0, y: 0, w: 108, h: 52, radius: 10,
-                                  bg_color: init, border: true, border_color: th.border})
-    Label hexl = dlg.dialogLabel(hexOf(init), 13)
-    HBox prow = lay.createHBox({x: 0, y: 0, w: 1, h: 54, pad_x: 0, pad_y: 0, spacing: 12})
-    prow.add(prev, {grow: 0, shrink: 0, basis: 108, align: 1})
-    prow.add(hexl, {grow: 0, shrink: 0, align: 1})
-    root.add(prow, {grow: 0, shrink: 0, align: 3})
-
-    // 四条通道滑杆（先建，色板要用它们同步位置 ✓）
-    //   ⚠ 这些行必须 `align: 3`（stretch）交给 VBox 撑满：
-    //     写成 align:0（左对齐）时 HBox 只有 1px 宽 ⇒ 滑杆被压成一个点 ✗（2026-11-16 实测）
-    HBox rR = chanRow("R", 0, c, sl, prev, hexl, vl)
-    HBox rG = chanRow("G", 1, c, sl, prev, hexl, vl)
-    HBox rB = chanRow("B", 2, c, sl, prev, hexl, vl)
-    HBox rA = chanRow("A", 3, c, sl, prev, hexl, vl)
-
-    // 8 个常用色板
-    HBox pal = lay.createHBox({x: 0, y: 0, w: 1, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
-    Button s0 = swatchBtn(0, c, sl, vl, prev, hexl)
-    Button s1 = swatchBtn(1, c, sl, vl, prev, hexl)
-    Button s2 = swatchBtn(2, c, sl, vl, prev, hexl)
-    Button s3 = swatchBtn(3, c, sl, vl, prev, hexl)
-    Button s4 = swatchBtn(4, c, sl, vl, prev, hexl)
-    Button s5 = swatchBtn(5, c, sl, vl, prev, hexl)
-    Button s6 = swatchBtn(6, c, sl, vl, prev, hexl)
-    Button s7 = swatchBtn(7, c, sl, vl, prev, hexl)
-    pal.add(s0, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s1, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s2, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s3, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s4, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s5, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s6, {grow: 0, shrink: 0, basis: 32})
-    pal.add(s7, {grow: 0, shrink: 0, basis: 32})
-    root.add(pal, {grow: 0, shrink: 0, align: 3})
-
-    root.add(rR, {grow: 0, shrink: 0, align: 3})
-    root.add(rG, {grow: 0, shrink: 0, align: 3})
-    root.add(rB, {grow: 0, shrink: 0, align: 3})
-    root.add(rA, {grow: 0, shrink: 0, align: 3})
-
-    root.add(dlg.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
-
-    Button cancel = btn.createButton({w: 90, h: 30, text: "取消", type: "dark", font_size: 13})
-    Button ok = btn.createButton({w: 90, h: 30, text: "确定", type: "primary", font_size: 13})
-    cancel.on_click(func() { w.requestClose() })
-    ok.on_click(func() {
-        Color out = theme.packColor(c[0], c[1], c[2], c[3])
-        if _env("LENO_CPK_TRACE") != null {
-            print("[colorpicker] 确定 out=" + _str(out) + " onPick空=" + _str(onPick == null) + "\n")
-        }
-        w.requestClose()
-        // 先关窗再回调：回调里很可能接着开下一个对话框（"换完已唱色再换未唱色"）⇒ 别嵌套模态 ✓
-        if onPick != null { onPick(out) }
-    })
-    root.add(dlg.dialogButtonRow([cancel, ok], 10), {grow: 0, shrink: 0, align: 3})
+    root.add(_build_body(c,
+        func() { w.requestClose() },
+        func() {
+            Color out = theme.packColor(c[0], c[1], c[2], c[3])
+            if _env("LENO_CPK_TRACE") != null {
+                print("[colorpicker] 确定 out=" + _str(out) + " onPick空=" + _str(onPick == null) + "\n")
+            }
+            w.requestClose()
+            // 先关窗再回调：回调里很可能接着开下一个对话框 ⇒ 别嵌套模态 ✓
+            if onPick != null { onPick(out) }
+        }), {grow: 1, shrink: 1, align: 3})
     tb.on_close(func() { w.requestClose() })
 
     dlg.runModal(w,
@@ -267,18 +438,13 @@ export func pickColor(Dict opts, func(Color):void onPick) {
         func(Renderer r) { })
 }
 
-// ==================== 窗口内浮层版（★ 2026-12-06）====================
-// 为什么加：`pickColor` 走 `dlg.createDialogWindow` ⇒ 桌面上会**新开一个 OS 窗口**
-//   （多一条任务栏/Alt-Tab，父窗口隐藏时还弹不出来）。LenoIDE 设计器里"点色块改颜色"
-//   要的是**宿主窗口里的浮层**（用户原话："用浮层弹出颜色选取……你用新窗口选取器干嘛"）。
-//   ⇒ 面板内容与模态版完全一致（8 常用色 + RGBA 滑杆 + 预览 + 十六进制 + 确定/取消），
-//     只是挂在 OverlayDialog（窗口内模态层）上，**不建 OS 窗口**。
-// 用法：`SDL3.pickColorOverlay(app.win, {color: 现值, title: "…"}, func(Color c) { … })`
-//   · 回调只在「确定」时触发；取消 / ESC / 点遮罩 / ✕ 都不回调 ✓
-//
-// ⚠ 面板做成**单例**（`g_pickDlg`）：每次点色块都新建一个浮层会一直挂在窗口 `_widgets` 里
-//   （close 只是 hide，不注销）⇒ 取几十次色就攒几十个隐藏面板。这里只建一次，
-//   每次打开用 `set_body` 换掉内容（set_body 会 dispose 旧 body ✓），回调存 `g_pickCb`。
+// ==================== 入口 2：窗口内弹出式浮层 ====================
+// 为什么不新开窗口：桌面上多一条任务栏/Alt+Tab，父窗口隐藏时还弹不出来。
+// 面板内容与独立窗口版**完全一致**（同一个 _build_body），只是挂在 OverlayDialog 上：
+//   无标题栏/✕、scrim:0 不打暗底、位置取 opts.at_x/at_y（负值 = 居中）。
+// ⚠ 面板做成**单例**（g_pickDlg）：close 只是 hide 不注销，每次新建会一直挂在窗口
+//   `_widgets` 里 ⇒ 取几十次色就攒几十个隐藏面板。这里只建一次，每次 set_body 换内容
+//   （set_body 会 dispose 旧 body ✓），回调存 g_pickCb。
 OverlayDialog? g_pickDlg = null
 var g_pickCb = func(Color c) { }
 
@@ -289,15 +455,11 @@ export func pickColorOverlay(Window host, Dict opts, func(Color):void onPick) {
     g_pickCb = onPick
 
     Array[int] c = [theme.colorR(init), theme.colorG(init), theme.colorB(init), theme.colorA(init)]
-    Array[Slider] sl = []
-    Array[Label] vl = []
 
-    int dw = 392
-    int dh = 330
     if g_pickDlg == null {
         // **弹出式浮层**：不要标题栏/关闭按钮、不打暗底（scrim:0），位置由调用方给锚点
         g_pickDlg = ovd.createOverlayDialog({
-            w: _float(dw), h: _float(dh), title: ttl,
+            w: _float(BODY_W), h: _float(BODY_H), title: ttl,
             show_title: false, show_close: false, scrim: 0, pad: 8, radius: 10,
             bg_color: th.bg, border_color: th.border, text_color: th.txt,
             close_hover_color: th.btnDanger
@@ -305,52 +467,23 @@ export func pickColorOverlay(Window host, Dict opts, func(Color):void onPick) {
         host.addOverlayDialog(g_pickDlg)
     }
 
-    var root = lay.createVBox({x: 0, y: 0, w: _float(dw), h: _float(dh),
-                               pad_x: 18, pad_y: 12, spacing: 8})
-
-    // 预览块 + 十六进制（和模态版同一套）
-    Panel prev = pnl.createPanel({x: 0, y: 0, w: 108, h: 52, radius: 10,
-                                  bg_color: init, border: true, border_color: th.border})
-    Label hexl = dlg.dialogLabel(hexOf(init), 13)
-    HBox prow = lay.createHBox({x: 0, y: 0, w: 1, h: 54, pad_x: 0, pad_y: 0, spacing: 12})
-    prow.add(prev, {grow: 0, shrink: 0, basis: 108, align: 1})
-    prow.add(hexl, {grow: 0, shrink: 0, align: 1})
-    root.add(prow, {grow: 0, shrink: 0, align: 3})
-
-    // 8 个常用色板
-    HBox pal = lay.createHBox({x: 0, y: 0, w: 1, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
-    int pi = 0
-    while pi < 8 {
-        Button pb = swatchBtn(pi, c, sl, vl, prev, hexl)
-        pal.add(pb, {grow: 0, shrink: 0, basis: 32})
-        pi = pi + 1
-    }
-    root.add(pal, {grow: 0, shrink: 0, align: 3})
-
-    root.add(chanRow("R", 0, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
-    root.add(chanRow("G", 1, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
-    root.add(chanRow("B", 2, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
-    root.add(chanRow("A", 3, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
-
-    root.add(dlg.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
-
-    Button cancel = btn.createButton({w: 90, h: 30, text: "取消", type: "dark", font_size: 13})
-    Button ok = btn.createButton({w: 90, h: 30, text: "确定", type: "primary", font_size: 13})
-    ok.on_click(func() {
-        Color out = theme.packColor(c[0], c[1], c[2], c[3])
-        var cb = g_pickCb
-        g_pickCb = func(Color cc) { }
-        if g_pickDlg is OverlayDialog => dd { dd.close() }
-        if cb != null { cb(out) }
-    })
-    root.add(dlg.dialogButtonRow([cancel, ok], 10), {grow: 0, shrink: 0, align: 3})
+    var body = _build_body(c,
+        func() {
+            if g_pickDlg is OverlayDialog => d { d.close() }
+        },
+        func() {
+            Color out = theme.packColor(c[0], c[1], c[2], c[3])
+            var cb = g_pickCb
+            g_pickCb = func(Color cc) { }
+            if g_pickDlg is OverlayDialog => d { d.close() }
+            if cb != null { cb(out) }
+        })
 
     if g_pickDlg is OverlayDialog => d {
-        cancel.on_click(func() { d.close() })
-        // 锚点（opts.at_x / at_y；不给 = 居中）。浮层是单例 ⇒ 每次打开都要重设位置 ✓
+        // 锚点（负值 = 居中）；浮层是单例 ⇒ 每次打开都要重设 ✓
         d.set_anchor(_float(opts.get("at_x", -1.0)), _float(opts.get("at_y", -1.0)))
         d.set_title(ttl)
-        d.set_body(root)
+        d.set_body(body)
         d.show()
     }
 }
