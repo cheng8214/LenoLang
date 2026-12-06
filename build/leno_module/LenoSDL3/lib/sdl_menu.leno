@@ -461,6 +461,13 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable {
         if menuIdx < 0 or menuIdx >= menus.len() { return }
         menus[menuIdx] = []
     }
+    // ★ 2026-12-06：清空某项的子菜单（动态重建"最近工程/最近打开"这类列表）
+    func clearSubmenu(int menuIdx, int parentIdx) {
+        if menuIdx < 0 or menuIdx >= menus.len() { return }
+        var arr = menus[menuIdx]
+        if parentIdx < 0 or parentIdx >= arr.len() { return }
+        arr[parentIdx].submenu = []
+    }
     // 清空某上下文菜单的全部项（供调用方在"弹出前"按当前状态动态重建菜单，例如文件/文件夹右键菜单不同）
     func clearContextItems(int ctxIdx) {
         if ctxIdx < 0 or ctxIdx >= menus.len() or not ctxFlag[ctxIdx] { return }
