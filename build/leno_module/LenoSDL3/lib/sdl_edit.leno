@@ -322,6 +322,9 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func():void onEnter
     // ★ 2026-12-06：失焦回调（属性面板"改完不按回车、点别处也应该生效"）
     pri func():void onBlur
+    // ★ 2026-12-06：按键钩子（返回 true = 已消费，不再走默认处理）。
+    //   终端要拦 Ctrl+C（默认是"复制"），只能在这里先截一道。
+    pri func(int, int):bool onKey
     pri func():void onClick    // 左键点击后回调（默认 null；终端用它把光标拽回末尾）
 
     // 内嵌右击上下文菜单（复制/剪切/粘贴/全选/撤销/重做），复用 MenuBar 弹层渲染与捕获
@@ -1827,6 +1830,7 @@ _drawBorder = opts.get("border", true)
     func on_change(func():void cb) { onChange = cb }
     func on_enter(func():void cb)  { onEnter = cb }
     func on_blur(func():void cb)   { onBlur = cb }
+    func on_key(func(int, int):bool cb) { onKey = cb }
 
     // ==================== 焦点链（与 Button / CheckBox 同一套 API ✓）====================
     //   作用：让窗口的 Tab / Shift+Tab 能停在输入框上（并把别的输入框 blur 掉）
@@ -3130,6 +3134,7 @@ _drawBorder = opts.get("border", true)
     pri func process_sl(Event ev) {
         if ev.isKeyDown() {
             int sc = ev.scancode()
+            if onKey != null and onKey(sc, ev.keyMod()) { return }
             if comp_key(sc) { return }
             bool changed = false
 
@@ -3267,6 +3272,8 @@ _drawBorder = opts.get("border", true)
     pri func process_ml(Event ev) {
         if ev.isKeyDown() {
             int sc = ev.scancode()
+            // 应用级按键钩子优先（终端要拦 Ctrl+C）
+            if onKey != null and onKey(sc, ev.keyMod()) { return }
             // 补全弹层打开时，↑↓/Enter/Tab/Esc 归它（别去移光标、别换行）
             if comp_key(sc) { return }
             bool moved = false; bool changed = false
