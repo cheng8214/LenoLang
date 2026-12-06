@@ -136,6 +136,16 @@ func step_api() {
     ed.set_text("a ((b)\nc)")
     check(ed.get_bracket_depth(1) == 1, "嵌套未闭合跨行（" + _str(ed.get_bracket_depth(1)) + "）")
 
+    // 撤销分组（★ 2026-12-06，设计器一次改 x/y 两个属性要算一条历史）
+    ed.set_text("abc")
+    ed.begin_undo_group()
+    ed.replace_range(0, 0, 0, 0, "X")
+    ed.replace_range(0, 3, 0, 3, "Y")
+    ed.end_undo_group()
+    check_eq(ed.get_text(), "XabYc", "分组编辑：两处替换都生效")
+    ed.do_undo()
+    check_eq(ed.get_text(), "abc", "分组编辑：一次 Ctrl+Z 全部回退")
+
     // 折叠后的滚动位置（★ 用户实测：折一下就跑到文件末尾）
     ed.set_text(make_blocks(60))
     ed.scroll_to_line(200)

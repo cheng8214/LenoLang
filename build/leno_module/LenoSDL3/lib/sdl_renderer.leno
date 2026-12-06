@@ -813,6 +813,75 @@ const BX_TEX    = 4   // 批处理文字纹理
         return _lib.SDL_SetRenderScale(handle, sx, sy)
     }
 
+    // ★ 2026-12-06：读回当前缩放（可视化设计器要"放大画一份、画完还原"，
+    //   没有 getter 就只能猜 1.0，遇到 DPI/dens 缩放会把后面的界面画歪）
+    func getScale(): Array[float] { return [bxSx, bxSy] }
+
+    // ==================== 子帧渲染（★ 2026-12-06）====================
+    // 用途：把一张"离屏纹理"当成临时画布画（可视化设计器的窗口预览、缩略图、海报墙预渲染）。
+    //   · 控件在纹理里按 1:1 坐标画 ⇒ 不受缩放影响，外观和真程序完全一致
+    //   · 画完 endSubFrame() 把 目标/视口/裁剪/缩放 全部还原，再贴回主画布
+    // ⚠ 为什么必须成对：SDL_SetRenderTarget 会把 viewport/clip 重置成整张纹理，
+    //   切回后不还原就是"整片错位"（框架 2026-11 的文字图集 v1 正是栽在这上面）。
+    // ⚠ 切换前后都要 flush：批次是在"当前状态"下提交的，晚一步就会画到错误的表面上。
+    Ptr[u8]   _sfPrevTarget = null
+    SDL_Rect  _sfPrevVp = null
+    SDL_Rect  _sfPrevClip = null
+    float     _sfPrevSx = 1.0
+    float     _sfPrevSy = 1.0
+    bool      _sfActive = false
+    SDL_Rect  _sfVpR = null
+    SDL_Rect  _sfClipR = null
+
+    // w/h = 子帧画布尺寸：显式给"整块视口 + 整块裁剪"（不能留 null ——
+    // 控件 render 内部会 pushClipRect，和"未设置"的裁剪求交会算出空区 ⇒ 后半截控件全丢）
+    func beginSubFrame(Ptr[u8] tex, int w, int h): bool {
+        if tex == null or _sfActive { return false }
+        if _sfVpR == null { _sfVpR = SDL_Rect.malloc() }
+        if _sfClipR == null { _sfClipR = SDL_Rect.malloc() }
+        _sfVpR.x = 0; _sfVpR.y = 0; _sfVpR.w = w; _sfVpR.h = h
+        _sfClipR.x = 0; _sfClipR.y = 0; _sfClipR.w = w; _sfClipR.h = h
+        flush()
+        if _sfPrevVp == null { _sfPrevVp = SDL_Rect.malloc() }
+        if _sfPrevClip == null { _sfPrevClip = SDL_Rect.malloc() }
+        _lib.SDL_GetRenderViewport(handle, _sfPrevVp.to_ptr())
+        _lib.SDL_GetRenderClipRect(handle, _sfPrevClip.to_ptr())
+        _sfPrevTarget = _lib.SDL_GetRenderTarget(handle)
+        _sfPrevSx = bxSx
+        _sfPrevSy = bxSy
+        _sfActive = true
+        bool ok = _lib.SDL_SetRenderTarget(handle, tex)
+        // 绑上纹理后 SDL 会把视口/裁剪重置成整张纹理；缩放是我们自己维护的，也归 1
+        _lib.SDL_SetRenderViewport(handle, _sfVpR.to_ptr())
+        // ⚠ 必须走 setClipRect（它会同步 bxClip/bxClipPtr）：控件 render 里会 pushClipRect
+        //   和"当前裁剪"求交，缓存还指着上一处（画布）就会把内容裁没 ✗
+        setClipRect(_sfClipR.to_ptr())
+        _lib.SDL_SetRenderScale(handle, 1.0, 1.0)
+        bxSx = 1.0
+        bxSy = 1.0
+        return ok
+    }
+
+    func endSubFrame(): bool {
+        if not _sfActive { return false }
+        flush()
+        bool ok = _lib.SDL_SetRenderTarget(handle, _sfPrevTarget)
+        _lib.SDL_SetRenderViewport(handle, _sfPrevVp.to_ptr())
+        // 原裁剪为空矩形（0,0,0,0）= 没有裁剪 ⇒ 传 null 才是"关掉裁剪"
+        if _sfPrevClip.w > 0 and _sfPrevClip.h > 0 {
+            setClipRect(_sfPrevClip.to_ptr())
+        } else {
+            setClipRect(null)
+        }
+        _lib.SDL_SetRenderScale(handle, _sfPrevSx, _sfPrevSy)
+        bxSx = _sfPrevSx
+        bxSy = _sfPrevSy
+        _sfActive = false
+        return ok
+    }
+
+    func isInSubFrame(): bool { return _sfActive }
+
     // 设置混合模式：NONE=0, BLEND=1, ADD=2, MOD=4, MUL=8
     func setBlendMode(int mode): bool {
         if mode == bxBlend { return true }

@@ -255,6 +255,10 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri ct.Deque[UndoFrame]? _undoQ = null
     pri ct.Deque[UndoFrame]? _redoQ = null
     pri bool mergeUndo = false              // 连续输入可合并为一次撤销
+    // ★ 2026-12-06（给可视化设计器）：一次交互要改多个属性（拖一下 = 改 x 和 y），
+    //   不分组就是两条撤销记录 ⇒ 用户按一次 Ctrl+Z 只回退一半，看着像"撤销坏了"。
+    //   用法：begin_undo_group() → 若干次 replace_range/insert_text → end_undo_group()
+    pri bool undoGrouped = false
     pri int  mergePos = 0               // 合并基准：上次输入结束处的光标字符位置
     int  _lastClickTime = -100000    // 上次点击 tick（双击检测）；初值足够小，避免首点误判双击
     pri float lastClickX = 0.0, lastClickY = 0.0
@@ -562,6 +566,7 @@ _drawBorder = opts.get("border", true)
         _lastClickTime = -100000; lastClickX = 0; lastClickY = 0
         _uq().clear(); _rq().clear()
         mergeUndo = false; mergePos = 0
+        undoGrouped = false
         selStart   = -1; selEnd = 0; selActive = false
 
         ensure_font()
@@ -764,6 +769,20 @@ _drawBorder = opts.get("border", true)
         select_range(l1, c1, l2, c2)
         return insert_text(t)
     }
+
+    // ==================== 撤销分组（★ 2026-12-06）====================
+    // 一次"逻辑编辑"要改多处文本时用（例：设计器拖一下控件 = 写回 x 和 y 两个属性）。
+    // 不分组时每处都是一条撤销记录 ⇒ Ctrl+Z 只回退一半，看起来像撤销坏了。
+    //   用法：begin_undo_group() → 若干次 replace_range/insert_text → end_undo_group()
+    //   ⚠ 忘了 end 也没关系（undo/redo/set_text 都会清标志），只是这期间的历史会一直合并。
+    func begin_undo_group() {
+        if undoGrouped { return }
+        rebuild_lines()      // ⚠ 必须先同步：save_undo 存的是 lines 快照，缓存陈旧就会存成上一版
+        save_undo()          // 以"开始那一刻"作为整组的还原点（要在置标志**之前**，否则自己也被跳过）
+        undoGrouped = true
+    }
+    func end_undo_group() { undoGrouped = false }
+    func is_undo_grouped(): bool { return undoGrouped }
 
     // 全文替换（★ 2026-12-06，给"全部替换"用）
     // 为什么不让调用方循环 find_next + insert_text：那是 O(匹配数 × 全文)（每次 find_next
@@ -1597,6 +1616,8 @@ _drawBorder = opts.get("border", true)
 
     // 保存当前状态到撤销栈
     pri func save_undo() {
+        // ★ 分组编辑中：后续 save_undo 全部跳过（组内只留 begin_undo_group 那一个还原点）
+        if undoGrouped { return }
         // 单行模式：text 是源，_lines 仅惰性同步，撤销依赖 _lines，故先同步；
         // 光标统一折成“行0 + 字符位置”，与 _undo/_redo 的 _col_to_pos 还原一致
         if not multiline {
@@ -1614,6 +1635,7 @@ _drawBorder = opts.get("border", true)
     pri func undo() {
         var u = _uq()
         if u.is_empty() { return }
+        undoGrouped = false          // 撤销打断分组：别让残留的 true 吃掉下一次编辑的历史
         // 单行模式：先把当前 text 同步进 _lines（数据源是 text，缓存可能陈旧），
         // 保证 redo 栈存的是真实当前状态；并折出正确光标。
         if not multiline {

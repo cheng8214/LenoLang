@@ -281,6 +281,13 @@ clib sdl3 {
 
 
     bool SDL_SetRenderTarget(Ptr[u8] renderer, Ptr[u8] texture)
+    // ★ 2026-12-06 补声明：子帧渲染（离屏纹理）要**保存/还原现场**。
+    //   SDL_SetRenderTarget 会把 viewport/clip 重置成整张纹理 ⇒ 切回来不还原就整片错位
+    //   （框架里 2026-11 的文字图集 v1 就栽在这上面，注释里还留着教训）。
+    Ptr[u8] SDL_GetRenderTarget(Ptr[u8] renderer)
+    bool SDL_GetRenderViewport(Ptr[u8] renderer, Ptr[u8] rect)
+    bool SDL_GetRenderClipRect(Ptr[u8] renderer, Ptr[u8] rect)
+    bool SDL_GetRenderScale(Ptr[u8] renderer, Ptr[f32] sx, Ptr[f32] sy)
     bool SDL_SetTextureAlphaMod(Ptr[u8] texture, u8 alpha)
     // ★ 2026-10-13 补声明：控件级 `opacity` 需要"直绘纹理"路径**先取旧调制再还原** ✓
     //   （纹理可能被别人设过永久调制 ⇒ 不能一律还原 255 ✗）
