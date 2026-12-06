@@ -1566,6 +1566,26 @@ static Value native_pipe_write(int argCount, Value* args) {
 #endif
 }
 
+// 这块字节是否构成**合法 UTF-8**（末尾不完整的字符算合法 —— 它会被槽位的 tail 暂存）
+static int bytes_look_utf8(const unsigned char* b, int n) {
+    int i = 0;
+    while (i < n) {
+        unsigned char c = b[i];
+        int need = 0;
+        if (c < 0x80) { i++; continue; }
+        else if ((c & 0xE0) == 0xC0) need = 1;
+        else if ((c & 0xF0) == 0xE0) need = 2;
+        else if ((c & 0xF8) == 0xF0) need = 3;
+        else return 0;                       // 0x80..0xBF 打头 / 0xF8+：非法
+        for (int k = 1; k <= need; k++) {
+            if (i + k >= n) return 1;        // 末尾半个字符：留给 tail
+            if ((b[i + k] & 0xC0) != 0x80) return 0;
+        }
+        i += need + 1;
+    }
+    return 1;
+}
+
 // _pipe_read(handle[, max_bytes]) —— 非阻塞读子进程 stdout；暂无数据返回 ""
 static Value native_pipe_read(int argCount, Value* args) {
     int idx = pipe_slot_of(argCount, args);
@@ -1614,6 +1634,39 @@ static Value native_pipe_read(int argCount, Value* args) {
     if (rd >= 0) {
         ssize_t got = read(rd, buf + n, (size_t)maxRead);
         if (got > 0) n += (int)got;
+    }
+#endif
+
+#ifdef _WIN32
+    // ★ 2026-12-06：**编码兜底** —— 子进程不一定吐 UTF-8。
+    //   中文 Windows 上 `cmd` 的内建消息、`ipconfig` 这类是 GBK(CP_ACP)；这些字节进了
+    //   Leno 的字符串就是"非法 UTF-8"：不只是看着乱码，后面 slice/len 全部错位，
+    //   整段文本跟着崩（LenoIDE 实测：终端里出现"重复 + 乱码"）。
+    //   判别方式很干脆：这块不是合法 UTF-8 ⇒ 按系统 ANSI 代码页转成 UTF-8 再交出去。
+    //   UTF-8 输出（绝大多数 Leno 程序）完全不受影响。
+    if (n > 0 && !bytes_look_utf8((const unsigned char*)buf, n)) {
+        int wlen = MultiByteToWideChar(CP_ACP, 0, buf, n, NULL, 0);
+        if (wlen > 0) {
+            wchar_t* w = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+            if (w) {
+                MultiByteToWideChar(CP_ACP, 0, buf, n, w, wlen);
+                int ulen = WideCharToMultiByte(CP_UTF8, 0, w, wlen, NULL, 0, NULL, NULL);
+                if (ulen > 0) {
+                    char* ub = (char*)malloc((size_t)ulen + 8);
+                    if (ub) {
+                        WideCharToMultiByte(CP_UTF8, 0, w, wlen, ub, ulen, NULL, NULL);
+                        free(buf);
+                        buf = ub;
+                        n = ulen;
+                    }
+                }
+                free(w);
+            }
+        }
+        // 混编码时 tail 里的残片已无意义（最多 3 字节），清掉免得拼出怪字符
+        spawn_lock();
+        if (s_spawn_slots[idx].used) s_spawn_slots[idx].tail_len = 0;
+        spawn_unlock();
     }
 #endif
 
