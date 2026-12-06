@@ -64,6 +64,8 @@ use drag.DragHint
 import "sdl_titlebar.leno" as tbar
 use tbar.(TitleBar, TitleBarAction)   // 标题栏 + 它的**动作按钮**类型（2026-10-07 新增 ✓）
 import "sdl_canvas.leno" as cnv
+import "sdl_ui.leno" as sui   // 从 .ui(JSON) 建窗口（2026-12-06）
+use sui.UiWindow
 use cnv.Canvas
 import "sdl_popmenu.leno" as pmenu; use pmenu.PopMenu    // 自绘弹出菜单（图标传图片路径，同 MenuBar ✓）
 // ★ 2026-10-31：键表按实现扫出来的（`font_size` 是唯一从 opts 读的），另补通用几何/外观键 ——
@@ -543,6 +545,8 @@ export func setTextInputArea(Ptr[u8] w, Ptr[u8] rect, int cursor): bool {
 export func getMouseState(): int         { return core.getMouseState() }
 // ★ 2026-12-06：拖放要"当前指针位置 + 左键是否还按着"（设计器把工具箱拖到预览上）
 export func currentMousePos(): [float, float] { return core.currentMousePos() }
+// ★ 2026-12-06：一个窗口一个 .ui —— 从 JSON 建窗口，行为在 .leno 里按 id 绑定
+export func load_ui(string path): UiWindow { return sui.load(path) }
 export func mouseLeftDown(): bool        { return core.mouseLeftDown() }
 export func getGlobalMouseState(): int   { return core.getGlobalMouseState() }
 

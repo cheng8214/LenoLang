@@ -1,0 +1,329 @@
+// sdl_ui.leno —— 从 .ui(JSON) 建窗口（★ 2026-12-06）
+//
+// 口径：**一个窗口一个 .ui 文件**；.ui 只描述"结构 + 属性"，行为留在 .leno 里按 id 绑定。
+// 为什么这么做：设计器直接编辑 JSON ⇒ 不需要"扫描源码 / 定点改写文本"那一整套，
+//   结构、属性、层级都是数据，改哪里就是改哪里（不再有 locate_prop 这类脆弱环节）。
+//
+// 用法：
+//   var w = SDL3.load_ui("ui/main.ui")
+//   w.on_click("btnClaim", func() { ... })
+//   w.find("status").set_text("...")
+//   w.win.run(..., func(Renderer r) { r.clearColor(w.bg) })
+//
+// .ui 格式（JSON）：
+//   {
+//     "title": "我的窗口", "w": 620, "h": 720, "bg": "#1B1C22", "resizable": true,
+//     "children": [
+//       { "id": "cardA", "type": "Panel", "x": 24, "y": 56, "w": 572, "h": 112,
+//         "bg_color": "#1C1E26", "radius": 10,
+//         "children": [ { "id": "title", "type": "Label", "x": 44, "y": 74, "text": "账号" } ] },
+//       { "id": "btnClaim", "type": "Button", "x": 24, "y": 184, "w": 130, "h": 38,
+//         "text": "立即签到", "type": "primary" }
+//     ]
+//   }
+//   · 布局容器（HBox/VBox）的子项可以用 "basis"/"grow"/"shrink"/"align"/"expand" 控制尺寸
+//   · 颜色写成 "#RRGGBB" 或 "#RRGGBBAA"
+import dirs
+import files
+import jsons
+import strings
+
+import "sdl_core.leno" as core
+use core.(Color, WindowFlag)
+import "sdl_window.leno" as wnd
+use wnd.(Window)
+import "sdl_widget.leno" as wgt
+use wgt.Widget
+import "sdl_button.leno" as btn
+use btn.Button
+import "sdl_label.leno" as lbl
+use lbl.Label
+import "sdl_edit.leno" as edt
+use edt.Edit
+import "sdl_checkbox.leno" as chk
+use chk.CheckBox
+import "sdl_radio.leno" as rb
+use rb.RadioButton
+import "sdl_slider.leno" as sld
+use sld.Slider
+import "sdl_progress.leno" as prg
+use prg.ProgressBar
+import "sdl_combobox.leno" as cbb
+use cbb.ComboBox
+import "sdl_imageview.leno" as iv
+use iv.ImageView
+import "sdl_canvas.leno" as cnv
+use cnv.Canvas
+import "sdl_panel.leno" as pnl
+use pnl.Panel
+import "sdl_layout.leno" as lay
+use lay.(HBox, VBox)
+import "sdl_scrollview.leno" as scv
+use scv.ScrollView
+
+// ==================== 工具 ====================
+
+func _hex_digit(string c): int {
+    int b = c.byte(0)
+    if b >= 48 and b <= 57 { return b - 48 }
+    if b >= 97 and b <= 102 { return b - 87 }
+    if b >= 65 and b <= 70 { return b - 55 }
+    return -1
+}
+
+func _hex_byte(string h, int i): int {
+    if i + 1 >= h.len() { return -1 }
+    int hi = _hex_digit(h[i])
+    int lo = _hex_digit(h[i + 1])
+    if hi < 0 or lo < 0 { return -1 }
+    return hi * 16 + lo
+}
+
+// "#RRGGBB" / "#RRGGBBAA" → Color（内部 ARGB）
+func parse_color(any v, Color fb): Color {
+    if not (v is string) { return fb }
+    string h = strings.trim(v as string)
+    if h.starts_with("#") { h = h.slice(1, h.len() - 1) }
+    if h.len() != 6 and h.len() != 8 { return fb }
+    int r = _hex_byte(h, 0)
+    int g = _hex_byte(h, 2)
+    int b = _hex_byte(h, 4)
+    int a = 255
+    if h.len() == 8 { a = _hex_byte(h, 6) }
+    if a < 0 or r < 0 or g < 0 or b < 0 { return fb }
+    return (a << 24) | (r << 16) | (g << 8) | b
+}
+
+func _num(any v, float def): float {
+    if v is int => i { return _float(i) }
+    if v is float => f { return f }
+    return def
+}
+
+// 建控件用的 opts（白名单键；颜色串转 Color）
+func _widget_opts(Dict d): Dict[string, any] {
+    Dict[string, any] o = {}
+    // ⚠ w/h 不进 create 的 opts：Label/Button 会警告"布局尺寸请写在 add(...) 里"，
+    //   这里改成创建后 set_size（尺寸对绝对定位的控件同样有效）
+    for ["x", "y", "font_size", "radius", "spacing", "pad_x", "pad_y",
+         "min", "max", "value"] to k {
+        if d.has(k) { o.set(k, _num(d.get(k, null), 0.0)) }
+    }
+    for ["selected", "cols", "tab_size", "align"] to k {
+        if d.has(k) { o.set(k, _int(_num(d.get(k, null), 0.0))) }
+    }
+    for ["text", "title", "placeholder", "tip", "image_path"] to k {
+        if d.has(k) { o.set(k, _str(d.get(k, ""))) }
+    }
+    // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"，
+    //   这里再映射回 createButton 的 type（否则 JSON 里出现两个 type，后者会把控件类型吃掉）
+    if d.has("style") { o.set("type", _str(d.get("style", ""))) }
+    for ["checked", "wrap", "clip", "readonly", "multiline", "password",
+         "soft_tabs", "border"] to k {
+        if d.has(k) and d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
+    }
+    // items 数组（ComboBox / ListBox）
+    if d.has("items") {
+        var it = d.get("items", null)
+        if it is Array {
+            Array[string] arr = []
+            for it as Array to e {
+                if e is string { arr.add(e as string) } else { arr.add(_str(e)) }
+            }
+            o.set("items", arr)
+        }
+    }
+    for ["bg_color", "text_color", "border_color", "hover_color", "active_color"] to k {
+        if d.has(k) {
+            Color c = parse_color(d.get(k, null), 0)
+            if c != 0 { o.set(k, c) }
+        }
+    }
+    return o
+}
+
+// 布局参数（给 add() 用，不能塞进 createXxx 的 opts）
+func _add_opts(Dict d): Dict[string, any] {
+    Dict[string, any] o = {}
+    for ["basis", "grow", "shrink"] to k {
+        if d.has(k) { o.set(k, _num(d.get(k, null), 0.0)) }
+    }
+    if d.has("align") { o.set("align", _int(_num(d.get("align", null), 0.0))) }
+    if d.has("expand") and d.get("expand", false) is bool {
+        o.set("expand", d.get("expand", false) as bool)
+    }
+    return o
+}
+
+// ==================== 控件工厂（type → createXxx） ====================
+func _create(string typ, Dict o): Widget? {
+    if typ == "Button" { return btn.createButton(o) }
+    if typ == "Label" { return lbl.createLabel(o) }
+    if typ == "Edit" { return edt.createEdit(o) }
+    if typ == "CheckBox" { return chk.createCheckBox(o) }
+    if typ == "RadioButton" { return rb.createRadioButton(o) }
+    if typ == "Slider" { return sld.createSlider(o) }
+    if typ == "ProgressBar" { return prg.createProgressBar(o) }
+    if typ == "ComboBox" { return cbb.createComboBox(o) }
+    if typ == "ImageView" { return iv.createImageView(o) }
+    if typ == "Canvas" { return cnv.createCanvas(o) }
+    if typ == "ScrollView" { return scv.createScrollView(o) }
+    if typ == "HBox" { return lay.createHBox(o) }
+    if typ == "VBox" { return lay.createVBox(o) }
+    // Panel 及未知类型都用 Panel 兜底（至少能看到一个框、不崩）
+    return pnl.createPanel(o)
+}
+
+// ==================== UiWindow ====================
+export struct UiWindow {
+    Window win
+    Dict[string, any] byId = {}
+    Color bg = #FFFFFFFF
+    string path = ""
+
+    func find(string id): any { return byId.get(id, null) }
+
+    // 类型化取控件（找不到 → null；调用方判空）
+    func button(string id): Button? {
+        var v = byId.get(id, null)
+        if v is Button => b { return b }
+        return null
+    }
+    func label(string id): Label? {
+        var v = byId.get(id, null)
+        if v is Label => l { return l }
+        return null
+    }
+    func edit(string id): Edit? {
+        var v = byId.get(id, null)
+        if v is Edit => e { return e }
+        return null
+    }
+    func combo(string id): ComboBox? {
+        var v = byId.get(id, null)
+        if v is ComboBox => c { return c }
+        return null
+    }
+    func checkbox(string id): CheckBox? {
+        var v = byId.get(id, null)
+        if v is CheckBox => c { return c }
+        return null
+    }
+    func slider(string id): Slider? {
+        var v = byId.get(id, null)
+        if v is Slider => s { return s }
+        return null
+    }
+    func progress(string id): ProgressBar? {
+        var v = byId.get(id, null)
+        if v is ProgressBar => p { return p }
+        return null
+    }
+    func image(string id): ImageView? {
+        var v = byId.get(id, null)
+        if v is ImageView => m { return m }
+        return null
+    }
+    func canvas(string id): Canvas? {
+        var v = byId.get(id, null)
+        if v is Canvas => c { return c }
+        return null
+    }
+    func panel(string id): Panel? {
+        var v = byId.get(id, null)
+        if v is Panel => p { return p }
+        return null
+    }
+
+    // 事件糖：按 id 绑（找不到 id / 类型不匹配就静默跳过，不让界面崩）
+    //   ⚠ 各控件回调签名不同（ComboBox int / Slider float / CheckBox bool），所以分开
+    func on_click(string id, func():void cb) {
+        var v = byId.get(id, null)
+        if v is Button => b { b.on_click(cb) }
+    }
+    func on_combo(string id, func(int):void cb) {
+        var v = byId.get(id, null)
+        if v is ComboBox => c { c.on_change(cb) }
+    }
+    func on_slider(string id, func(float):void cb) {
+        var v = byId.get(id, null)
+        if v is Slider => s2 { s2.on_change(cb) }
+    }
+    func on_check(string id, func(bool):void cb) {
+        var v = byId.get(id, null)
+        if v is CheckBox => c { c.on_change(cb) }
+    }
+    func on_text(string id, func():void cb) {
+        var v = byId.get(id, null)
+        if v is Edit => e { e.on_change(cb) }
+    }
+}
+
+// 挂到父容器（Widget 接口没有 add，必须按具体类型分派）
+func _attach(any parent, Widget w, Dict ad, Window win) {
+    if parent == null { win.add(w); return }
+    if parent is HBox => h { h.add(w, ad); return }
+    if parent is VBox => v { v.add(w, ad); return }
+    if parent is Panel => p { p.add(w); return }
+    if parent is ScrollView => s { s.set_content(w); return }
+    win.add(w)
+}
+
+// 递归把 children 建成控件：parent 为 null ⇒ 挂到窗口上
+func _build_children(Array children, any parent, UiWindow ui) {
+    for children to it {
+        if not (it is Dict) { continue }
+        Dict d = it as Dict
+        string typ = _str(d.get("type", ""))
+        var o = _widget_opts(d)
+        Widget? w = _create(typ, o)
+        if w == null { continue }
+        if d.has("w") or d.has("h") {
+            float dw = _num(d.get("w", null), w.get_w())
+            float dh = _num(d.get("h", null), w.get_h())
+            w.set_size(dw, dh)
+        }
+        _attach(parent, w, _add_opts(d), ui.win)
+        string id = _str(d.get("id", ""))
+        if id != "" { ui.byId.set(id, w) }
+        var kids = d.get("children", null)
+        if kids is Array {
+            _build_children(kids as Array, w, ui)
+        }
+    }
+}
+
+// 载入 .ui（JSON）→ 建好整棵控件树，返回 UiWindow
+export func load(string path): UiWindow {
+    var ui = new UiWindow()
+    // 相对路径按**入口脚本所在目录**解析（从 IDE 运行、或别的 cwd 启动都能找到 ui/main.ui）
+    string real = path
+    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
+    if not abs {
+        string base = dirs.dirname(_script())
+        if base != "" and base != "." { real = dirs.join(base, path) }
+    }
+    ui.path = real
+    if not files.exists(real) { return ui }
+    var d = null
+    try { d = jsons.decode(files.read(real)) } catch e { return ui }
+    if not (d is Dict) { return ui }
+    Dict doc = d as Dict
+
+    string title = _str(doc.get("title", "窗口"))
+    float w = _num(doc.get("w", null), 800.0)
+    float h = _num(doc.get("h", null), 600.0)
+    bool resizable = true
+    if doc.get("resizable", true) is bool { resizable = doc.get("resizable", true) as bool }
+    int flags = 0
+    if resizable { flags = WindowFlag.RESIZABLE }
+    ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+    ui.win = wnd.createWindow({title: title, w: w, h: h, flags: flags})
+    if not ui.win.ok { return ui }
+
+    var kids = doc.get("children", null)
+    if kids is Array {
+        _build_children(kids as Array, null, ui)
+    }
+    return ui
+}
