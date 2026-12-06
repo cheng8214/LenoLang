@@ -434,6 +434,12 @@ static Value native_input(int argCount, Value* args) {
 
     if (argCount > 0) {
         print_value_internal(args[0]);
+        // ★ 2026-12-06：提示**必须立刻可见**。stdout 接管道/重定向时是全缓冲
+        //   （只有接终端才是行缓冲），不 flush 的话提示要等程序结束才出来 ——
+        //   LenoIDE 里实测：程序明明在等输入，终端却一片空白，用户还以为卡住了；
+        //   用户先敲的字反而出现在提示前面（`12` 然后 `请输入一个数字12`）。
+        //   print 那条路径本来就有 fflush，input 这条漏了。
+        fflush(stdout);
     }
 
     return val_obj((Object*)read_input_core());
