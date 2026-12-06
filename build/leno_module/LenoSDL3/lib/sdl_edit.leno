@@ -3436,9 +3436,11 @@ _drawBorder = opts.get("border", true)
         return -1
     }
 
-    // 括号配色（★ 2026-12-06）：按嵌套深度循环取三色，和 VS Code 的 bracketPairColorization 一致
+    // 括号配色（★ 2026-12-06）：**最外层（深度 0）保持正文颜色**，嵌套 1 级起循环取三色
+    //   （1=金 2=紫 3=蓝）。为什么不给深度 0 上色：用户实测 `rcmurl(int pn, int m): string {`
+    //   这种整行括号都被染色，看着"括号一会儿黑一会儿有颜色"，很怪 —— 最外层留黑最安静。
     pri func bracket_color_at(int d): Color {
-        int k = d % 3
+        int k = (d - 1) % 3
         if k < 0 { k = 0 }
         if k == 0 { return #B8860BFF }
         if k == 1 { return #7C3AEDFF }
@@ -3759,9 +3761,13 @@ _drawBorder = opts.get("border", true)
                         bool bClose = ch2 == ")" or ch2 == "]" or ch2 == "}"
                         if (bOpen or bClose) and bc < mk2.len() and mk2[bc] {
                             if bClose and d2 > 0 { d2 = d2 - 1 }
-                            var[float, float](bw, _bh) = _font.measureString(lines[li].slice(0, bc - 1))
-                            r.drawText(_font, ch2, r.snapX(x + pad + gw + bw - scrollX),
-                                       r.snapY(ly), bracket_color_at(d2))
+                            // ★ 深度 0 的括号**保持正文颜色**：最外层不需要区分，涂上色反而
+                            //   显得"括号一会儿黑一会儿有颜色"（用户实测：同一行 ( ) { 颜色不一致）
+                            if d2 >= 1 {
+                                var[float, float](bw, _bh) = _font.measureString(lines[li].slice(0, bc - 1))
+                                r.drawText(_font, ch2, r.snapX(x + pad + gw + bw - scrollX),
+                                           r.snapY(ly), bracket_color_at(d2))
+                            }
                             if bOpen { d2 = d2 + 1 }
                         }
                         bc = bc + 1
