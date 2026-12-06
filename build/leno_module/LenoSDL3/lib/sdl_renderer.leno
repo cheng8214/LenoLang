@@ -832,6 +832,12 @@ const BX_TEX    = 4   // 批处理文字纹理
     bool      _sfActive = false
     SDL_Rect  _sfVpR = null
     SDL_Rect  _sfClipR = null
+    // ★ 关键：原来/现在有没有**显式设过**视口/裁剪。SDL_GetRenderViewport 在没有视口时
+    //   也会返回"整块输出尺寸"，照着还原等于把渲染器**钉死在旧尺寸**上 ⇒ 窗口一最大化，
+    //   画面只画在左上角那一块、其余全白（用户实测就是这么发现的）。
+    bool      _bxVpSet = false
+    bool      _sfPrevVpSet = false
+    bool      _sfPrevClipSet = false
 
     // w/h = 子帧画布尺寸：显式给"整块视口 + 整块裁剪"（不能留 null ——
     // 控件 render 内部会 pushClipRect，和"未设置"的裁剪求交会算出空区 ⇒ 后半截控件全丢）
@@ -844,8 +850,10 @@ const BX_TEX    = 4   // 批处理文字纹理
         flush()
         if _sfPrevVp == null { _sfPrevVp = SDL_Rect.malloc() }
         if _sfPrevClip == null { _sfPrevClip = SDL_Rect.malloc() }
-        _lib.SDL_GetRenderViewport(handle, _sfPrevVp.to_ptr())
-        _lib.SDL_GetRenderClipRect(handle, _sfPrevClip.to_ptr())
+        _sfPrevVpSet = _bxVpSet
+        _sfPrevClipSet = bxClip
+        if _bxVpSet { _lib.SDL_GetRenderViewport(handle, _sfPrevVp.to_ptr()) }
+        if bxClip { _lib.SDL_GetRenderClipRect(handle, _sfPrevClip.to_ptr()) }
         _sfPrevTarget = _lib.SDL_GetRenderTarget(handle)
         _sfPrevSx = bxSx
         _sfPrevSy = bxSy
@@ -866,9 +874,15 @@ const BX_TEX    = 4   // 批处理文字纹理
         if not _sfActive { return false }
         flush()
         bool ok = _lib.SDL_SetRenderTarget(handle, _sfPrevTarget)
-        _lib.SDL_SetRenderViewport(handle, _sfPrevVp.to_ptr())
-        // 原裁剪为空矩形（0,0,0,0）= 没有裁剪 ⇒ 传 null 才是"关掉裁剪"
-        if _sfPrevClip.w > 0 and _sfPrevClip.h > 0 {
+        // 原来没有视口就还原成"没有"（不能把读回来的整块尺寸当视口写死，见字段注释）
+        if _sfPrevVpSet {
+            _lib.SDL_SetRenderViewport(handle, _sfPrevVp.to_ptr())
+            _bxVpSet = true
+        } else {
+            _lib.SDL_SetRenderViewport(handle, null)
+            _bxVpSet = false
+        }
+        if _sfPrevClipSet {
             setClipRect(_sfPrevClip.to_ptr())
         } else {
             setClipRect(null)
@@ -1017,7 +1031,7 @@ const BX_TEX    = 4   // 批处理文字纹理
     }
 
     // 设置视口区域
-    func setViewport(Ptr[u8] rect): bool { flushBatches(); return _lib.SDL_SetRenderViewport(handle, rect) }
+    func setViewport(Ptr[u8] rect): bool { flushBatches(); _bxVpSet = rect != null; return _lib.SDL_SetRenderViewport(handle, rect) }
 
     // 重置视口为全屏
     func resetViewport(): bool { flushBatches(); return _lib.SDL_SetRenderViewport(handle, null) }
