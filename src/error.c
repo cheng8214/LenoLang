@@ -518,6 +518,11 @@ static int warning_same_kind(const Warning* a, const Warning* b) {
 void warning_print_all(void) {
     if (warnings.count == 0) return;
 
+    // ★ 2026-12-07：**警告也要落盘**（无控制台的发布版 / `LENO_LOG` 显式要日志时）。
+    //   仍然是**延迟创建**：只在真有警告时才建文件 ⇒ 干净的成功运行不会留下 logs 目录 ✓
+    //   （错误 / 崩溃本来就会建；缺的只是"只有警告、没有错误"那一类场景 ✓）
+    leno_log_ensure_open();
+
     int total = 0;
     for (int i = 0; i < warnings.count; i++) {
         total += warnings.list[i].repeat_count;
@@ -723,7 +728,7 @@ static int  g_leno_logging_active = 0;            // 输出是否已被日志接
 // ★ 2026-10-16（用户实测两轮）：**日志文件与 logs 目录都不该"先建出来"** ✗
 //   第一版是"启动就建、成功再删"—— 用户一眼就看出来了（"文件夹还是出现了，关闭后才自动删除，
 //   感觉很奇葩" ✗✗）。正解是**延迟创建**：路径先算好放这儿，**等真要写那一刻**才建 ✓
-//   ⇒ 成功运行全程**连目录都不出现** ✓；出错/崩溃时那一刻才建（那才是要留证据的时候 ✓）
+//   ⇒ 成功运行全程**连目录都不出现** ✓；出错 / 有警告 / 崩溃时那一刻才建（那才是要留证据的时候 ✓）
 static int  g_leno_log_pending = 0;               // 路径已定、但**还没建**（1 = 待建 ✓）
 static char g_leno_log_dir[MAX_PATH_LEN] = "";    // 日志所在目录（崩溃兜底里要它来 mkdir ✓）
 #ifdef _WIN32
@@ -958,7 +963,12 @@ void leno_error_init(void) {
     // ★ 只有 **GUI 子系统**的二进制才做这次接管 ✓（判据见 leno_is_gui_subsystem 的说明）：
     //   控制台子系统（leno.exe / leno_vm.exe ✓）的 stdout/stderr 永远有去处（终端/父进程 ✓），
     //   接管的唯一效果是在 `build\logs\` 攒垃圾日志 ✗ ⇒ 直接返回 ✓
-    if (!leno_is_gui_subsystem()) return;
+    //   ⚠ 例外：`LENO_LOG=<路径>` 是**显式要求**（自检 / 排查）⇒ 控制台二进制也允许接管 ✓
+    //     （与 Linux 侧口径一致：那边只看 has_reader，没有"GUI 子系统"这一层 ✓）
+    if (!leno_is_gui_subsystem()) {
+        const char* envLog = getenv("LENO_LOG");
+        if (!(envLog && envLog[0])) return;
+    }
 #endif
 
     // ② 真·双击（无控制台）：**先把路径算好，但什么都不建** ✓
@@ -1074,7 +1084,7 @@ void leno_log_ensure_open(void) {
     if (fresh) {
         fprintf(stderr,
                 "\n===== Leno 运行时日志（本文件是无控制台发布版的**唯一**输出通道 ✓）=====\n"
-                "本文件**只在本程序出错时才生成**（正常运行不会建它 ✓）；出错时会带上位置与调用栈 ✓\n"
+                "本文件**只在本程序出错/有警告时才生成**（正常运行不会建它 ✓）；出错时会带上位置与调用栈 ✓\n"
                 "提示：把本文件整个发给作者即可定位 ✓（路径：%s）\n\n", g_leno_log_path);
     } else {
         // 追加场景：只留一行分隔，别再堆一遍说明头 ✗（同一程序反复启动会把日志堆满 ✓）

@@ -1443,7 +1443,9 @@ static Value thread_reap_impl(ObjThread* thread, int throw_on_error, char* err, 
                      thread->error_msg ? thread->error_msg : "（未记录消息）");
         }
         if (throw_on_error) {
-            char msg[256];
+            // ★ 2026-12-07：256 → 1024。原来 256 字节会把长错误文案（尤其中文，
+            //   一个汉字 3 字节）**截断在半个字符上**（实测：跨线程写入的定向报错被砍成 "模块�"）✗
+            char msg[1024];
             snprintf(msg, sizeof(msg), "线程内抛出异常：%s",
                      thread->error_msg ? thread->error_msg : "（未记录消息）");
             native_throw_error(msg);
