@@ -618,6 +618,44 @@ static Value native_files_delete(int argCount, Value* args) {
     return val_bool(result == 0);
 }
 
+// files.copy(src, dst) -> bool（2026-12-06）
+//   框架此前只有 delete/rename，没有"复制文件" ⇒ 资源管理器的「复制 / 剪切 + 粘贴」没法做，
+//   应用侧要么 shell 调用、要么手写二进制拷贝 —— 补在这里。
+//   ⚠ 语义：**目标已存在就覆盖**（调用方如 IDE 粘贴前自行决定是否提示）；目录不支持（只拷文件）。
+static Value native_files_copy(int argCount, Value* args) {
+    (void)argCount;   // 个数由编译期把关，运行期不重复检查
+    if (!is_string_value(args[0]) || !is_string_value(args[1])) {
+        native_throw_error("copy 的 src / dst 必须是字符串");
+        return val_null();
+    }
+    ObjString* src = (ObjString*)val_as_obj(args[0]);
+    ObjString* dst = (ObjString*)val_as_obj(args[1]);
+#ifdef _WIN32
+    wchar_t* ws = utf8_to_utf16(src->chars);
+    wchar_t* wd = utf8_to_utf16(dst->chars);
+    BOOL ok = FALSE;
+    if (ws && wd) ok = CopyFileW(ws, wd, FALSE);   // FALSE = 允许覆盖
+    free(ws); free(wd);
+    return val_bool(ok == TRUE);
+#else
+    FILE* in = fopen(src->chars, "rb");
+    if (!in) { return val_bool(0); }
+    FILE* out = fopen(dst->chars, "wb");
+    if (!out) { fclose(in); return val_bool(0); }
+    char buf[65536];
+    size_t got = 0;
+    int ok = 1;
+    while ((got = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, got, out) != got) { ok = 0; break; }
+    }
+    if (ferror(in)) { ok = 0; }
+    fclose(in);
+    fclose(out);
+    if (!ok) { remove(dst->chars); }
+    return val_bool(ok);
+#endif
+}
+
 // files.read(path) - 快捷读取全部
 static Value native_files_read(int argCount, Value* args) {
     (void)argCount;   // 个数由编译期把关（2026-10-01 实测：「参数数量不匹配」）⇒ 运行期不重复检查
@@ -765,6 +803,8 @@ void files_init_module(void) {
     native_register_module_method("files", "open", native_files_open, &NATIVE_T_FILE, NATIVE_FIXED(open_params));
     native_register_module_method("files", "exists", native_files_exists, &NATIVE_T_BOOL, NATIVE_FIXED(string_params));
     native_register_module_method("files", "delete", native_files_delete, &NATIVE_T_BOOL, NATIVE_FIXED(string_params));
+    // 复制文件（2026-12-06）：src/dst 都必填；目标已存在则覆盖；目录不支持
+    native_register_module_method("files", "copy", native_files_copy, &NATIVE_T_BOOL, NATIVE_FIXED(string2_params));
     native_register_module_method("files", "read", native_files_read, &NATIVE_T_STRING, NATIVE_FIXED(string_params));
     // ★ 2026-11-09：只取大小，不读内容。原来量文件大小只能 files.read().byte_len()（整包读进内存），
     //   分块上传逐块校验落盘大小时纯属浪费。不存在/无权限 ⇒ 抛错（区别于"空文件 0 字节"）。
