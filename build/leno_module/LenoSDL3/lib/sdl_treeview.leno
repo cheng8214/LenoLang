@@ -895,12 +895,13 @@ export struct TreeView impl Widget, Themeable, Tickable {
 
         if ctxMenuEnabled and ctxMenu != null and ev.isMouseButtonDown() and ev.mouseButton() == 3 {
             int id = _id_at(mx, my)
-            if id >= 0 {
-                _select(id, false)
-                if onContext != null { onContext(id, mx, my) }
-                open_ctx_menu(mx, my)
-                return
-            }
+            if id >= 0 { _select(id, false) }
+            // ★ 2026-12-06：**空白处也回调**（id = -1）并弹菜单 —— 资源管理器要在树下方
+            //   空白区右键「新建文件 / 新建文件夹 / 刷新」。不注册 onContext、菜单为空的老应用
+            //   行为零变化（open_ctx_menu 对空菜单直接 return）。
+            if onContext != null { onContext(id, mx, my) }
+            open_ctx_menu(mx, my)
+            return
         }
 
         if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
