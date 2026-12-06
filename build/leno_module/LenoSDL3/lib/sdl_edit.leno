@@ -128,6 +128,10 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri float lineHeight = 20.0          // 行高缓存
 
     pri string placeholder = ""          // 占位文字
+    // ★ 2026-12-06：聚焦时**也**显示占位文字（默认关闭，老界面零变化）。
+    //   为什么要它：终端输入框把提示符（`PS <目录>>`）放在 placeholder 里，而默认规则是
+    //   "有焦点就不画占位" ⇒ 用户点进输入框后提示符直接消失，看不到当前目录。
+    pri bool phAlways = false
     // 占位文字颜色（0 = 自动：向背景混合 55%，见 draw 里的说明）
     //   2026-10-30 加：原来写死 `darken(txtColor, 80)`，浅色主题下会变成接近纯黑
     pri Color phColor = 0
@@ -280,6 +284,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
 
     pri func():void onChange
     pri func():void onEnter
+    pri func():void onClick    // 左键点击后回调（默认 null；终端用它把光标拽回末尾）
 
     // 内嵌右击上下文菜单（复制/剪切/粘贴/全选/撤销/重做），复用 MenuBar 弹层渲染与捕获
     pri MenuBar? ctxMenu
@@ -478,6 +483,7 @@ _drawBorder = opts.get("border", true)
         if opts.get("gutter_text_color") is Color => t { gutterText = t }
 
         placeholder = opts.get("placeholder", "")
+        phAlways = opts.get("placeholder_always", false)
         if opts.get("placeholder_color") is Color => pc { phColor = pc }
         _tip = opts.get("tip", "")
 
@@ -1233,6 +1239,8 @@ _drawBorder = opts.get("border", true)
         return theme.mixbg(txtColor, bgColor, 55)
     }
 
+    // 左键点击回调（默认 null = 不回调；终端用来把光标拽回末尾）
+    func on_click(func():void cb) { onClick = cb }
     func set_placeholder(string p) { placeholder = p }
     func set_tip(string t) { _tip = t }
     func set_enabled(bool e) { enabled = e }
@@ -2142,6 +2150,9 @@ _drawBorder = opts.get("border", true)
                 } else {
                     selActive = false; selStart = -1
                 }
+                // ★ 2026-12-06：左键点击之后回调（默认 null ⇒ 老控件逐像素不变 ✓）。
+                //   内嵌终端用它把光标拽回末尾：历史区只读，"点哪儿都只能改最后一行"。
+                if onClick != null { onClick() }
             }
         }
 
@@ -3537,7 +3548,7 @@ _drawBorder = opts.get("border", true)
         }
 
         // 文字（叠在选区之上）
-        if text == "" and not focused and placeholder != "" {
+        if text == "" and (not focused or phAlways) and placeholder != "" {
             var[float, float](_pw, _ph) = _font.measureString(placeholder)
             float py = y + (h - _ph) / 2.0
             r.drawText(_font, placeholder, r.snapX(x + pad), r.snapY(py), _phTextColor())
@@ -3829,7 +3840,7 @@ _drawBorder = opts.get("border", true)
         }
 
         // 占位文字 / 内容
-        if lines.len() == 0 and not focused and placeholder != "" {
+        if lines.len() == 0 and (not focused or phAlways) and placeholder != "" {
             // 占位符按 \n 拆行：缓存起来，别每帧 split 一次（数组 + 每行一个字符串）
             if _phLines == null or _phLast != placeholder {
                 _phLines = placeholder.split("\n")
