@@ -240,7 +240,8 @@ export func tipRender(Renderer r, float vw, float vh, int wid) {
     Color tc = theme.withAlpha(tm.tipTxt, _int(_float(theme.colorA(tm.tipTxt)) * fade))
     float ty = by + padY
     for lines.len() to i {
-        var spans = if i < _tipSpans.len() then _tipSpans[i] else []
+        Array[TipSpan] spans = []
+        if i < _tipSpans.len() { spans = _tipSpans[i] }
         if spans.len() == 0 {
             r.drawText(_font, lines[i], r.snapX(bx + padX), r.snapY(ty), tc)
         } else {
