@@ -1,5 +1,6 @@
 #include "include/lenolang.h"
 #include "include/native.h"
+#include "include/leno_frozen.h"   // ★ 2026-12-07：跨堆写入的晋升（frozen 深拷贝 + 引用计数）
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,8 +149,10 @@ Value module_get_var(int index) {
 // 去重：每个线程只提示一次（同一个人写的同一类错，刷屏没有意义）⇒ 写完第一个就能改。
 static THREAD_LOCAL int g_cross_heap_warned = 0;
 
-// 跨堆写入检测的**唯一实现**（两个调用点：module_set_var 与 VM 的 OP_SET_MODULE_VAR ——
-// 编译后的 `m.g = ...` 走后者，只改前者会漏掉最常见的路径）。
+// 跨堆写入检测的**唯一实现**（三个写入点：module_set_var、VM 的 OP_SET_MODULE_VAR
+// —— 编译后的 `g = ...`，以及 OP_INDEX_SET 的 OBJ_MODULE 分支 —— 跨模块 `m.g = ...`）。
+//   ⚠ 2026-12-07 起它只是**兜底**：可深拷贝的类型已改走 module_prepare_var_write 的晋升路径；
+//     这里只处理"暂不能晋升"的类型（Ptr / cstruct / 闭包…）。
 void module_warn_cross_heap_write(ObjModule* mod, int slot, Value value) {
     if (g_cross_heap_warned) return;
     if (!mod || !val_is_obj(value)) return;
@@ -179,6 +182,76 @@ void module_warn_cross_heap_write(ObjModule* mod, int slot, Value value) {
     fflush(stderr);
 }
 
+// ★ 2026-12-07（P0 根治）：跨堆写模块级 var 的**晋升写屏障**
+//
+// 背景：模块级 `var` 是全线程共享的同一份槽，子线程写进去的对象归属它的堆 ⇒
+//   线程退出/GC 后槽里是悬空指针（2026-11-15 起只打警告；GUI 看不到警告 ⇒ 随机 0xC0000005）。
+// 做法：这类写入**先把值深拷贝到堆外 frozen 共享区**（复用 `_freeze` 的深拷贝），再写槽：
+//   · frozen 图不在任何线程堆里、靠引用计数存活 ⇒ 线程退出不会带走它；
+//   · 模块槽本身不记账 ⇒ 这里替模块**永久 hold 一份引用**（进程结束统一回收）。
+//     ⚠ 不立即 unref 旧值是有意的：并发读线程可能刚把旧指针取进寄存器，
+//       立即 unref 会把"读到一半"的线程变成 UAF（本函数的目标正是不再产生 UAF）。
+// 能晋升的：string / Array / Dict / struct（frozen 支持面）。
+// 其余对象（闭包 / 函数 / cstruct / Ptr / 句柄…）⇒ **报错**（可被 try/catch 捕获）：
+//   这类值不能跨线程共享，旧行为"警告后照旧写入"只会把悬空指针留在共享槽里。
+//   （依赖懒加载 cstruct 句柄的模块——LenoCrypto / LenoZlib / LenoWeb ——已改成 thread_local ✓）
+// 返回 1 = 可以写入（*out 为实际写入值）；0 = 失败（已登记异常，调用方**不要**写槽）。
+int module_prepare_var_write(ObjModule* mod, int slot, Value value, Value* out) {
+    if (out) *out = value;
+    if (!mod || !val_is_obj(value)) return 1;
+    Object* vo = (Object*)val_as_obj(value);
+    // Channel / Atomic：本来就是 malloc + 引用计数、跨线程共享的合法值（与警告口径一致）
+    if (vo->type == OBJ_CHANNEL || vo->type == OBJ_ATOMIC) return 1;
+    uint8_t mod_owner = ((Object*)mod)->owner_thread;
+    if (vo->owner_thread == mod_owner) return 1;       // 同堆：GC 管得住，原样写
+
+    if ((vo->flags & OBJ_FLAG_FROZEN) != 0) {
+        // 已冻结：本身跨线程安全，但共享槽不持有引用 ⇒ 替模块永久 hold 一份。
+        //   （同值重复写同一槽时不重复 +1：那是最常见的"刷新缓存"写法）
+        if (slot >= 0 && slot < mod->global_count &&
+            val_is_obj(mod->globals[slot]) && val_as_obj(mod->globals[slot]) == vo) {
+            return 1;
+        }
+        frozen_ref(vo);
+        return 1;
+    }
+
+    switch (vo->type) {
+        case OBJ_STRING:
+        case OBJ_ARRAY:
+        case OBJ_DICT:
+        case OBJ_STRUCT: {
+            // 深拷贝到堆外共享区（g_frozen_build 是 THREAD_LOCAL ⇒ 子线程里也安全）
+            Value promoted = frozen_freeze(value);
+            if (!val_is_obj(promoted)) return 0;       // 环 / 子线程 struct 定义等：已报错
+            // 模块槽永久持有（子线程的 frozen 注册表会在它退出时放掉自己那一份）
+            frozen_ref((Object*)val_as_obj(promoted));
+            if (out) *out = promoted;
+            return 1;
+        }
+        default: {
+            // 不能安全跨线程共享的类型（闭包 / 函数 / cstruct / Ptr / 句柄…）：
+            // 先保留 2026-11-15 的现场警告（模块 / 槽位 / 两个线程序号），再抛**可捕获**的错误。
+            // 不再"警告完照旧写入"——那等于把悬空指针留在共享槽里。
+            // ⚠ 这条警告是在**子线程**里打印的（stderr 可能没人接）；所以把同样的现场
+            //   拼进**错误文案**里 —— 错误会沿 join 回到主线程、并走统一的日志/报错出口 ✓
+            module_warn_cross_heap_write(mod, slot, value);
+            char msg[1024];
+            snprintf(msg, sizeof(msg),
+                "子线程把不能跨线程共享的值写进了模块级 var（模块 '%s' 槽 %d，"
+                "线程序号 %u / 模块属于 %u）——"
+                "这类值（闭包 / 函数 / cstruct / Ptr / 句柄…）属于写它的线程堆，"
+                "线程退出后模块槽会变成悬空指针（访问违例）。"
+                "请改用 `thread_local var`（每线程一份）或 `threads.local_set/get`；"
+                "确实要跨线程共享的不可变数据请先 `_freeze(...)`",
+                mod->name ? mod->name : "?", slot,
+                (unsigned)vo->owner_thread, (unsigned)mod_owner);
+            native_throw_error(msg);
+            return 0;
+        }
+    }
+}
+
 // 设置当前模块帧中的变量
 void module_set_var(int index, Value value) {
     VM* target_vm = get_current_vm();
@@ -194,9 +267,11 @@ void module_set_var(int index, Value value) {
 
     if (!module_ensure_var_capacity(index)) return;
 
-    module_warn_cross_heap_write(mod, index, value);
+    // ★ 2026-12-07：跨堆写入先晋升（深拷贝到堆外共享区）；失败时 frozen_freeze 已登记异常
+    Value to_store = value;
+    if (!module_prepare_var_write(mod, index, value, &to_store)) return;
 
-    target_vm->current_module_frame->globals[index] = value;
+    target_vm->current_module_frame->globals[index] = to_store;
 }
 
 // ============================================================================

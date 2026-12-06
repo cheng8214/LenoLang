@@ -734,12 +734,18 @@
                         if (memcmp(mp->name, key->chars, (size_t)key->len) != 0) continue;
                         int slot = mp->global_index;
                         if (slot >= 0 && slot < mod->global_capacity) {
-                            // ★ 2026-11-15：跨模块 `m.x = v` 也走这里 ⇒ 同一个跨堆写入检测
-                            //   （判定与去重见 module.c 的 module_warn_cross_heap_write）
-                            module_warn_cross_heap_write(mod, slot, R(a));
-                            mod->globals[slot] = R(a);
-                            gc_write_barrier((Object*)mod, R(a));
-                            if (mod->exports) dict_set(mod->exports, idx, R(a));
+                            // ★ 2026-12-07：跨模块 `m.x = v` 也走**晋升写屏障**（第三个落点）
+                            //   不能只改 OP_SET_MODULE_VAR / module_set_var：这条路径是
+                            //   `m.g = [1,2,3]` 最常见的编译形态（OP_INDEX_SET + OBJ_MODULE）。
+                            Value to_store = R(a);
+                            if (unlikely(!module_prepare_var_write(mod, slot, R(a), &to_store))) {
+                                if (!throw_pending_exception(line)) return -1;
+                                frame = &vm.frames[vm.frame_cnt - 1];
+                                DISPATCH();
+                            }
+                            mod->globals[slot] = to_store;
+                            gc_write_barrier((Object*)mod, to_store);
+                            if (mod->exports) dict_set(mod->exports, idx, to_store);
                             DISPATCH();
                         }
                     }

@@ -1,18 +1,21 @@
-// test_thread_cross_heap_warn.leno —— 回归：**子线程把本线程堆的对象写进模块级 var** 必须警告
+// test_thread_cross_heap_warn.leno —— 回归：**子线程把本线程堆的对象写进模块级 var**
 //
-// 背景（2026-11-15，Aria 服务端两次实测）：
+// 背景（2026-11-15，Aria 服务端两次实测；2026-12-07 改成"晋升"）：
 //   · 每个子线程 = 独立 VM / 独立 GC / 独立堆；
 //   · 但**模块级 `var`（ObjModule.globals）是全线程共享的同一份槽**（module_frame_new 直接
 //     把 module->globals 交给帧）⇒ 子线程写进去的对象归属它自己的堆，那个线程退出/GC 之后
 //     共享槽指向已回收内存，别的线程读到的是**残值**（实测 CRC 表返回 185 / -1 / 0）。
-//   · 所以 LenoCompress 的 CRC 表 / LenoQR 的 GF 表都改成了 threads.local_*（每线程一份）。
+//   · 旧行为只打警告（GUI 里 stderr 看不见 ⇒ 表现为"无原因的偶发闪退"）；
+//     2026-12-07 起：**可深拷贝的类型先晋升到堆外 frozen 共享区**再写槽，读到的内容必须正确。
 //
-// 本用例钉住"看得见"：对象头里记了分配它的线程序号（Object.owner_thread），写模块级 var 时
-// 与模块自己的 owner 不同 ⇒ 打一条警告。四条判据：
-//   ① 子线程写**对象** ⇒ 必须警告（并给出模块名 / 槽位 / 两个线程序号）
-//   ② 主线程写对象 ⇒ **不该**警告（同堆，安全）
-//   ③ 子线程写**标量**（int） ⇒ 不该警告（值复制，无跨堆引用）
-//   ④ 子线程**读**模块级 var ⇒ 不该警告（只读跨堆是安全的）
+// 本用例钉住"看得见"的契约：
+//   ① 子线程写**对象**（Array）⇒ 晋升：join 后主线程读到内容正确 + 对象是 frozen + 不警告
+//   ② 主线程写对象 ⇒ **不**晋升（同堆）也不警告
+//   ③ 子线程写**标量**（int） ⇒ 不晋升、不警告
+//   ④ 子线程**读**模块级 var ⇒ 只读跨堆是安全的，不警告
+//   ⑤/⑥ 跨线程越界文案 / 同线程越界文案保持原样
+//   ⑦ 子线程写**字符串**（= 音乐下载器 qq_core.cachedq36 的形状）⇒ 晋升后内容正确
+//   ⑧ 不能晋升的类型（Ptr/cstruct/闭包…）⇒ **抛可捕获错误**（不再留下悬空指针）
 import dirs
 import files
 import strings
@@ -27,11 +30,14 @@ main() {
 
     // 被所有用例共享的模块（主线程在 import 时加载 ⇒ 模块对象属于主线程堆）
     files.write(dirs.join(work, "m.leno"),
-        "export var g = []\n"
+        "import ffi\n"
+        + "export var g = []\n"
         + "export var n = 0\n"
+        + "export var s = \"\"\n"
+        + "export Ptr[u8] p = null\n"
         + "export func get_n(): int { return n }\n")
 
-    // ① 子线程写对象 ⇒ 必须警告
+    // ① 子线程写对象 ⇒ **晋升**为堆外 frozen 快照：内容必须正确、不警告
     var p1 = dirs.join(work, "child_write_obj.leno")
     files.write(p1,
         "import \"m.leno\" as m\n"
@@ -40,15 +46,13 @@ main() {
         + "main() {\n"
         + "    var t = threads.start(evil)\n"
         + "    t.join()\n"
+        + "    print(\"len=\" + _str(m.g.len()) + \" frozen=\" + _str(_is_frozen(m.g)) + \"\\n\")\n"
         + "    print(\"DONE\\n\")\n"
         + "}\n")
-    var o1 = ce.expect_ok(p1, "①子线程写模块级 var（对象）", "DONE")
-    assert_true(strings.has(o1, WARN_MARK),
-        "①跨堆写入必须警告；实际输出=" + o1)
-    assert_true(strings.has(o1, "模块 'm'"),
-        "①警告里要点名模块；实际输出=" + o1)
-    assert_true(strings.has(o1, "threads.local_"),
-        "①警告里要给出 threads.local_ 的出路；实际输出=" + o1)
+    var o1 = ce.expect_ok(p1, "①子线程写模块级 var（对象）", "len=3")
+    assert_true(strings.has(o1, "frozen=true"),
+        "①晋升后的对象应是 frozen 共享快照；实际输出=" + o1)
+    ce.expect_no_warning(o1, "①晋升后不该再警告跨堆写入", WARN_MARK)
 
     // ② 主线程写对象 ⇒ 同堆，不该警告
     var p2 = dirs.join(work, "main_write_obj.leno")
@@ -120,6 +124,76 @@ main() {
         "⑥同线程越界文案应与原来一致；实际输出=" + o6)
     assert_true(not strings.has(o6, "属于线程"),
         "⑥同线程越界不该带跨线程提示；实际输出=" + o6)
+
+    // ⑦ 子线程写字符串 ⇒ 晋升（= 音乐下载器 qq_core.cachedq36 的形状）：
+    //    join 之后主线程必须读到完整内容；旧行为是悬空指针（偶发 0xC0000005）。
+    var p7 = dirs.join(work, "child_write_str.leno")
+    files.write(p7,
+        "import \"m.leno\" as m\n"
+        + "import threads\n"
+        + "func gen(): string {\n"
+        + "    var s = \"\"\n"
+        + "    var i = 0\n"
+        + "    while i < 2000 { s = s + \"abcdefghij\"; i = i + 1 }\n"
+        + "    return s\n"
+        + "}\n"
+        + "func evil() { m.s = gen() }\n"
+        + "main() {\n"
+        + "    var t = threads.start(evil)\n"
+        + "    t.join()\n"
+        + "    print(\"slen=\" + _str(m.s.len()) + \" frozen=\" + _str(_is_frozen(m.s)) + \"\\n\")\n"
+        + "    print(\"DONE\\n\")\n"
+        + "}\n")
+    var o7 = ce.expect_ok(p7, "⑦子线程写模块级字符串", "slen=20000")
+    assert_true(strings.has(o7, "frozen=true"),
+        "⑦晋升后的字符串应是 frozen 共享快照；实际输出=" + o7)
+    ce.expect_no_warning(o7, "⑦晋升后不该再警告跨堆写入", WARN_MARK)
+
+    // ⑧ 不能晋升的类型（Ptr/句柄）⇒ **抛可捕获错误**（不再"警告后照旧写入"留悬空指针）
+    var p8 = dirs.join(work, "child_write_ptr.leno")
+    files.write(p8,
+        "import \"m.leno\" as m\n"
+        + "import ffi\n"
+        + "import threads\n"
+        + "func evil() { m.p = ffi.malloc(8) }\n"
+        + "main() {\n"
+        + "    var t = threads.start(evil)\n"
+        + "    try { t.join() } catch e { print(\"caught:\" + e.msg + \"\\n\") }\n"
+        + "    print(\"DONE\\n\")\n"
+        + "}\n")
+    var o8 = ce.expect_ok(p8, "⑧子线程写不可晋升类型（Ptr）", "DONE")
+    assert_true(strings.has(o8, "caught:"),
+        "⑧不可晋升类型必须抛可捕获错误；实际输出=" + o8)
+    assert_true(strings.has(o8, "不能跨线程共享"),
+        "⑧错误文案要说明原因；实际输出=" + o8)
+
+    // ⑨ 原事故的最小复现（2026-12-07）：子线程算出字符串写模块级 var → join →
+    //    主线程**反复读**（原先 0xC0000005；现在必须是同一份共享快照）。
+    var p9 = dirs.join(work, "child_str_repeat.leno")
+    files.write(p9,
+        "import \"m.leno\" as m\n"
+        + "import threads\n"
+        + "func gen(): string {\n"
+        + "    var s = \"\"\n"
+        + "    var i = 0\n"
+        + "    while i < 2000 { s = s + \"abcdefghij\"; i = i + 1 }\n"
+        + "    return s\n"
+        + "}\n"
+        + "func evil() { m.s = gen() }\n"
+        + "main() {\n"
+        + "    var t = threads.start(evil)\n"
+        + "    t.join()\n"
+        + "    var bad = 0\n"
+        + "    var i = 0\n"
+        + "    while i < 200000 {\n"
+        + "        var s = m.s\n"
+        + "        if s.len() != 20000 { bad = bad + 1 }\n"
+        + "        if (\"QIMEI36=\" + s).len() != 20008 { bad = bad + 1 }\n"
+        + "        i = i + 1\n"
+        + "    }\n"
+        + "    print(\"bad=\" + _str(bad) + \"\\n\")\n"
+        + "}\n")
+    ce.expect_ok(p9, "⑨join 后反复读跨线程写入的字符串", "bad=0")
 
     print("test_thread_cross_heap_warn passed")
 }

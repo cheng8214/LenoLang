@@ -220,12 +220,19 @@
             module->globals = new_globals;
             module->global_capacity = new_capacity;
         }
-        // ★ 2026-11-15：跨堆写入检测（编译后的 `m.g = ...` 走这里 ⇒ 必须接；
-        //   判定与去重见 module.c 的 module_warn_cross_heap_write）
-        module_warn_cross_heap_write(module, bx, R(a));
-        module->globals[bx] = R(a);
+        // ★ 2026-12-07：跨堆写入先**晋升**（深拷贝到堆外 frozen 共享区）再写槽 ——
+        //   编译后的 `m.g = ...` 走这里 ⇒ 必须接（见 module.c 的 module_prepare_var_write）。
+        //   这样线程退出/GC 之后槽里的值仍然有效，而不是只打一条 GUI 里看不见的警告。
+        Value to_store = R(a);
+        if (unlikely(!module_prepare_var_write(module, bx, R(a), &to_store))) {
+            // frozen 预检/深拷贝失败（含环 / 子线程 struct 定义…）⇒ 按原生异常统一派发
+            if (!throw_pending_exception(line)) return -1;
+            frame = &vm.frames[vm.frame_cnt - 1];
+            DISPATCH();
+        }
+        module->globals[bx] = to_store;
         if (bx >= module->global_count) module->global_count = bx + 1;
-        gc_write_barrier((Object*)module, R(a));
+        gc_write_barrier((Object*)module, to_store);
         // ★ 2026-10-24（round5 N1 的 P0）：这个槽位是**导出的模块变量** ⇒ 顺手同步进 exports。
         //   背景：跨模块读 `m.x` 走 exports 字典，模块内部读写走 globals ⇒ 两份存储，
         //   exports 那份是**初始化时的快照** ⇒ `c.bump()` 之后外部仍读到旧值 ✗

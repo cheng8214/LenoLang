@@ -1621,9 +1621,18 @@ Value module_get_var(int index);
 // 设置当前模块帧中的变量
 void module_set_var(int index, Value value);
 
-// ★ 2026-11-15：模块级 var 的**跨堆写入**提示（唯一实现，见 module.c）。
-//   OP_SET_MODULE_VAR 与 module_set_var 两个写入点都要调 —— 只改后者会漏掉编译后的赋值。
+// ★ 2026-11-15：模块级 var 的**跨堆写入现场诊断**（模块名 / 槽位 / 两个线程序号，
+//   每条线程只提示一次）。2026-12-07 起它不再"独自处理"：
+//   可晋升类型走 module_prepare_var_write 的深拷贝；不能晋升的类型先打印本诊断、再抛错。
 void module_warn_cross_heap_write(ObjModule* mod, int slot, Value value);
+
+// ★ 2026-12-07：模块级 var 跨堆写入的**晋升写屏障**（根治"线程退出后槽里悬空"）。
+//   三个写入点都要接：OP_SET_MODULE_VAR（模块内 `g = v`）、
+//   OP_INDEX_SET 的 OBJ_MODULE 分支（跨模块 `m.g = v`）、module_set_var（C API）。
+//   子线程写"本线程堆上的对象"时，先把值深拷贝到堆外 frozen 共享区（引用计数永久持有），
+//   再把副本写进共享槽 ⇒ 线程 join/GC 之后槽里的值仍然有效；不能安全晋升的类型直接报错。
+//   返回 1 = 可以写入（*out 为实际写入值）；0 = 失败（当前 VM 已登记异常，调用方**不要**写槽）。
+int module_prepare_var_write(ObjModule* mod, int slot, Value value, Value* out);
 
 // 确保模块变量数组容量
 int module_ensure_var_capacity(int slot);
