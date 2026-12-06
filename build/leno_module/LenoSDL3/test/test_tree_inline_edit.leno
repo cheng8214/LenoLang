@@ -8,6 +8,7 @@
 //   ② Enter ⇒ 提交回调（节点 id + 文本），退出编辑态，节点文字写回
 //   ③ Esc ⇒ 取消回调，退出编辑态，节点文字不变
 //   ④ 点编辑框外 ⇒ 提交（与 Table 同口径）
+//   ⑤ 窗口焦点在树上时，Enter 仍归内嵌 Edit（窗口焦点链不能截胡内嵌编辑）
 //
 // 用法：
 //     ./build/leno.exe build/leno_module/LenoSDL3/test/test_tree_inline_edit.leno
@@ -72,6 +73,21 @@ main() {
     win.addTimerOnce(1200, func() {
         check(not tv.is_editing(), "点外面后退出编辑态")
         check(gCommitCount == 2, "点外面 ⇒ 提交回调（实际次数 " + _str(gCommitCount) + "）")
+    })
+
+    // ⑤ 焦点在树上（点过树 ⇒ 窗口焦点链同步）时，Enter/Space 仍要落给内嵌 Edit
+    //    （窗口原先会截胡 Enter/Space 去"激活焦点控件"⇒ 回车提交不了、空格打不出来）
+    win.addTimerOnce(1250, func() {
+        SDL3.testMouseAt(wid, 100.0, 40.0, true)     // 点树第一行 ⇒ 焦点同步到树
+        SDL3.testMouseAt(wid, 100.0, 40.0, false)
+    })
+    win.addTimerOnce(1400, func() {
+        tv.begin_rename(1)
+        SDL3.testKeyDown(wid, Scancode.RETURN)
+    })
+    win.addTimerOnce(1600, func() {
+        check(not tv.is_editing(), "焦点在树上：Enter 仍能提交")
+        check(gCommitCount == 3, "焦点在树上：提交回调触发（实际 " + _str(gCommitCount) + " 次）")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

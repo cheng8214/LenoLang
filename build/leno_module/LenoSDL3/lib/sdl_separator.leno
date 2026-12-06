@@ -4,12 +4,12 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Separator impl Widget, Themeable {
+export struct Separator impl Widget, HitTest, Themeable {
     const HORIZONTAL = 0      // 水平方向
     const VERTICAL   = 1      // 垂直方向
     const DEFAULT_THICKNESS = 1   // 默认线条粗细
@@ -70,6 +70,11 @@ export struct Separator impl Widget, Themeable {
     }
 
     // ★ 2026-10-29 反哺：补 hover 追踪 + is_hover（原来 process 是空的，连"鼠标在不在上面"都不知道）
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
+
     func process(Event ev) {
         if not _loaded or not visible { return }
         if ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() {

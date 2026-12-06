@@ -5,7 +5,8 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SDL_Rect
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.HBox; use lay.VBox; use lay.AnchorBox
 import "sdl_table.leno" as tbl; use tbl.Table
@@ -14,7 +15,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Panel impl Widget, Themeable, Tickable {
+export struct Panel impl Widget, HitTest, Themeable, Tickable {
     // ★ 2026-11-27：转发每帧推进给子控件（含 _layoutChild）
     func tick(float dt): bool {
         bool m = false
@@ -125,9 +126,19 @@ export struct Panel impl Widget, Themeable, Tickable {
         }
         // 先同步布局子控件位置（事件处理前，确保 hit-test 正确）
         syncLayoutChild()
-        var lc = _layoutChild
-        lc?.process(ev)
-        for children to c { c.process(ev) }
+        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（不再广播 ⇒ 兄弟控件不会"穿透"）
+        //   移动/抬起/键盘照旧广播（悬停淡出、拖动依赖它）；弹层开着时 fan 内部退回广播
+        if ev.isMouseButtonDown() or ev.isMouseWheel() {
+            Array[Widget] kids = []
+            var lc2 = _layoutChild
+            if lc2 is Widget { kids.add(lc2) }
+            for children to c { kids.add(c) }
+            route.fan(kids, ev)
+        } else {
+            var lc = _layoutChild
+            lc?.process(ev)
+            for children to c { c.process(ev) }
+        }
     }
 
     // 同步 _layoutChild 到 Panel 内部区域

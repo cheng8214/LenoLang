@@ -5,7 +5,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_tooltip.leno" as tip
 import maths
 import strings   // 2026-10-02：数值解析改用 `to_codepoints`（一趟取码点，替代逐字符 slice ✓）
@@ -14,7 +14,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct SpinBox impl Widget, Themeable {
+export struct SpinBox impl Widget, HitTest, Themeable {
     float x = 0.0, y = 0.0, w = 140.0, h = 34.0
     pri float arrowW = 20.0            // 右侧箭头区宽度
     float minV = 0.0, maxV = 100.0, value = 0.0, step = 1.0

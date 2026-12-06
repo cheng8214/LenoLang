@@ -6,7 +6,7 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.Scancode
 use core.sdl3
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
@@ -97,7 +97,7 @@ export struct EditDecoration {
 var WORD_PUNCT_CP = ".,!?:;()[]\"'：。，！？（）【】；".to_codepoints()
 
 
-export struct Edit impl Widget, Themeable {
+export struct Edit impl Widget, HitTest, KeyNav, Themeable {
     // 显式初值：空串（不是 null）—— 消 [字段未初始化] 警告，且与「未输入的编辑框」
     // 语义一致（读取 text 得到 "" 而不是 null）
     string text = ""
@@ -1128,6 +1128,8 @@ _drawBorder = opts.get("border", true)
         core.markFrameRedraw()
     }
     func is_completion_open(): bool { return compItems.len() > 0 }
+    // ★ 2026-12-06：补全弹层开着时 ⇒ 窗口焦点链别截胡 Enter/Tab（↑↓/Enter/Tab 归补全）
+    func key_nav_enabled(): bool { return not is_completion_open() }
     func completion_count(): int { return compItems.len() }
     func on_completion_pick(func(CompletionItem):void cb) { compPick = cb }
 

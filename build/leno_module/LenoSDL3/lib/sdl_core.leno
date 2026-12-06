@@ -1107,6 +1107,16 @@ export func inPopupCapture(float mx, float my): bool {
     return false
 }
 
+// ★ 2026-12-06：当前派发窗口是否有**已展开的弹层**（= 上一帧 render 登记过捕获区）。
+//   子控件路由（sdl_route）用它决定：弹层开着 ⇒ 保持广播，让弹层主人能收到"点外面"关掉菜单/下拉。
+export func hasPopupCapture(): bool {
+    float key = _float(_capWid)
+    for _popupCaps to c {
+        if c[0] == key { return true }
+    }
+    return false
+}
+
 // 弹出消息框
 export func showMessageBox(string title, string msg, int flags = 0) {
     sdl3 l = lib()

@@ -107,7 +107,7 @@ use scv.ScrollView
 use vgd.VirtualGrid
 use tv.(TreeView, TreeViewNode)
 use lay.(HBox, VBox, AnchorBox)
-use wgt.Widget
+use wgt.(Widget, HitTest)
 use cht.(BarChart, LineChart, PieChart)
 use tray.(Tray, TrayMenu)
 use thm.Theme

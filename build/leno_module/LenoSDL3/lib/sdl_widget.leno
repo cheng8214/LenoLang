@@ -27,3 +27,18 @@ export face Widget {
     // 释放资源（字体、纹理等）
     func dispose()
 }
+
+// ★ 2026-12-06：**可选**的命中测试能力 —— 容器据此把"鼠标按下 / 滚轮"只投给命中的那个子控件，
+//   不再像以前那样**广播**给所有子控件（漏写 contains 守卫的控件会"穿透"到别的控件上，
+//   例如 TreeView 的右键菜单曾在编辑器/终端上弹出来）。
+//   ⚠ 做成**可选 face** 而不是塞进 Widget：第三方自定义控件不实现它时退回**广播**
+//     ⇒ 老控件/老应用零改动、行为不变（渐进迁移）。
+export face HitTest {
+    func contains(float mx, float my): bool
+}
+
+// ★ 2026-12-06：**可选**的键盘导航闸门 —— 复合控件（Table / TreeView）在"内嵌 Edit 编辑中"返回 false，
+//   窗口焦点链就不截胡 Tab / Enter / Space（否则行内改名按回车提交不了、空格也打不出来）。
+export face KeyNav {
+    func key_nav_enabled(): bool
+}

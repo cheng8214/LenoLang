@@ -34,13 +34,13 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_label.leno" as lbl; use lbl.Label
 import "sdl_theme.leno" as theme; use theme.Color   // Color 类型在 sdl_theme 里 ✓（不引它字段类型无法解析 ✓）
 import "sdl_core.leno" as core
 
 
-export struct Calendar impl Widget {
+export struct Calendar impl Widget, HitTest {
     // 常用三态的名字（值就是 colors 表的索引 ✓，可自定义更多态 ✓）
     const ST_PLAIN  = 0
     const ST_FILLED = 1
@@ -387,6 +387,11 @@ export struct Calendar impl Widget {
     }
 
     // ==================== 事件 ====================
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
+
     func process(Event ev) {
         if not _loaded or not visible { return }
         var[float, float](mx, my) = ev.mousePos()

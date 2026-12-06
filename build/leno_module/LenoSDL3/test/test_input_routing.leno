@@ -1,0 +1,99 @@
+// test_input_routing.leno —— 子控件命中路由 + 点击同步焦点（★ 2026-12-06）
+//
+// 背景：窗口把鼠标事件**广播**给所有控件，容器也把事件无条件转发给所有子控件 ⇒ 每个控件都要
+//   自己写 `contains` 守卫，漏一处就"穿透"（TreeView 右键菜单曾弹到编辑器/终端上）。
+// 现在容器把**鼠标按下 / 滚轮**只投给命中的那个子控件（弹层展开时退回广播保兼容）；
+//   鼠标按下还会把窗口焦点链同步到点中的可聚焦控件（不再是 Tab 独占）。
+//
+// 本测试钉住：
+//   ① 兄弟控件不再收到对方区域上的鼠标按下 / 滚轮（用"故意不写守卫"的探针控件验证）
+//   ② 点谁聚焦谁：点另一个 Edit ⇒ 原 Edit 必须 blur（否则广播键盘会两边一起收字符）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_input_routing.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, HBox, VBox, Edit, Widget, HitTest)
+
+int gFail = 0
+
+func check(bool c, string w) {
+    if c { print("[PASS] " + w + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + w + "\n") }
+}
+
+// 探针控件：process **故意不判** contains（模拟漏写守卫的控件）——
+//   若路由层还在广播，它会收到兄弟控件区域上的点击，测试就会失败。
+export struct ProbeBox impl Widget, HitTest {
+    float x = 0.0, y = 0.0, w = 100.0, h = 60.0
+    int downs = 0
+    int wheels = 0
+    func get_w(): float { return w }
+    func get_h(): float { return h }
+    func set_pos(float px, float py) { x = px; y = py }
+    func set_size(float sw, float sh) { w = sw; h = sh }
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + w and my >= y and my <= y + h
+    }
+    func process(Event ev) {
+        if ev.isMouseButtonDown() { downs = downs + 1 }
+        if ev.isMouseWheel() { wheels = wheels + 1 }
+    }
+    func render(Renderer r) {}
+    func dispose() {}
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "input routing", w: 700, h: 400})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+
+    var root = SDL3.createVBox({x: 0, y: 0, w: 700, h: 400, pad_x: 0, pad_y: 0, spacing: 0})
+    var row1 = SDL3.createHBox({w: 700, h: 100, pad_x: 0, pad_y: 0, spacing: 0})
+    var p1 = new ProbeBox(x = 0.0, y = 0.0, w = 200.0, h = 100.0)
+    var p2 = new ProbeBox(x = 200.0, y = 0.0, w = 200.0, h = 100.0)
+    row1.add(p1, {basis: 200, shrink: 0})
+    row1.add(p2, {basis: 200, shrink: 0})
+    root.add(row1, {basis: 100, shrink: 0})
+
+    var row2 = SDL3.createHBox({w: 700, h: 40, pad_x: 0, pad_y: 0, spacing: 0})
+    Edit ed1 = SDL3.createEdit({text: "A"})
+    Edit ed2 = SDL3.createEdit({text: "B"})
+    row2.add(ed1, {basis: 200, shrink: 0})
+    row2.add(ed2, {basis: 200, shrink: 0})
+    root.add(row2, {basis: 40, shrink: 0})
+
+    win.setRoot(root)     // 根布局 ⇒ 窗口会调 root.process（容器在这里做命中路由）
+    int wid = win.getID()
+
+    // ① 兄弟控件不互相穿透
+    win.addTimerOnce(150, func() { SDL3.testRightClickAt(wid, 250.0, 50.0) })   // 在 p2 上右击
+    win.addTimerOnce(400, func() {
+        check(p2.downs == 1, "p2 收到自己区域上的右击（" + _str(p2.downs) + "）")
+        check(p1.downs == 0, "p1 不再收到 p2 区域上的右击（实际 " + _str(p1.downs) + "）")
+    })
+    win.addTimerOnce(450, func() { SDL3.testWheelAt(wid, 100.0, 50.0, -1.0) }) // 在 p1 上滚轮
+    win.addTimerOnce(700, func() {
+        check(p1.wheels == 1, "p1 收到自己区域上的滚轮（" + _str(p1.wheels) + "）")
+        check(p2.wheels == 0, "p2 不再收到 p1 区域上的滚轮（实际 " + _str(p2.wheels) + "）")
+    })
+
+    // ② 点谁聚焦谁
+    win.addTimerOnce(750, func() {
+        ed1.focus()
+        check(ed1.is_focused(), "ed1 初始聚焦")
+    })
+    win.addTimerOnce(800, func() { SDL3.testMouseAt(wid, 100.0, 120.0, true) })   // 点 ed1
+    win.addTimerOnce(1000, func() {
+        check(ed1.is_focused(), "点 ed1 ⇒ ed1 聚焦")
+        check(not ed2.is_focused(), "点 ed1 ⇒ ed2 不聚焦")
+    })
+    win.addTimerOnce(1050, func() { SDL3.testMouseAt(wid, 300.0, 120.0, true) })  // 点 ed2
+    win.addTimerOnce(1300, func() {
+        check(ed2.is_focused(), "点 ed2 ⇒ ed2 聚焦")
+        check(not ed1.is_focused(), "点 ed2 ⇒ 原 ed1 被 blur（不再双聚焦）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

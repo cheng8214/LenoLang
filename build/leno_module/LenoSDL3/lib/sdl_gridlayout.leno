@@ -25,7 +25,8 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import maths          // 内边界负值归零（2026-11-01：maths.max 取代手写 if）
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
 import "sdl_table.leno" as tbl; use tbl.Table
@@ -34,7 +35,7 @@ import "sdl_panel.leno" as pnl; use pnl.Panel
 import "sdl_theme.leno" as theme; use theme.Theme
 
 
-export struct GridLayout impl Widget, Tickable {
+export struct GridLayout impl Widget, HitTest, Tickable {
     // ★ 2026-12-04：转发 tick（同 Splitter）—— 否则格子里的 Table/TreeView 滚轮不动
     func tick(float dt): bool {
         bool m = false
@@ -281,7 +282,12 @@ export struct GridLayout impl Widget, Tickable {
             hover = hmx >= x and hmx <= x + w and hmy >= y and hmy <= y + h
         }
         relayout()
-        for _c to c { c.process(ev) }
+        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
+        if ev.isMouseButtonDown() or ev.isMouseWheel() {
+            route.fan(_c, ev)
+        } else {
+            for _c to c { c.process(ev) }
+        }
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }

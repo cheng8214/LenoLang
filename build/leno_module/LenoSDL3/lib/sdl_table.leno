@@ -21,7 +21,7 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor; use core.SDL_Rect
 use core.sdl3        // 2026-10-13：图标缓存回收要调 SDL_DestroyTexture ⇒ 得先能命名 clib ✓
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav)
 import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核（与 ScrollView 共用 ✓）
 import "sdl_animator.leno" as ani; use ani.Tween         // 悬停行渐变 ✓
 import "sdl_edit.leno" as edt; use edt.Edit
@@ -39,7 +39,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Table impl Widget, Themeable, Tickable {
+export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 360.0, h = 240.0
     Array[string] _headers = []
     Array[float] _colW = []
@@ -1619,6 +1619,8 @@ export struct Table impl Widget, Themeable, Tickable {
         _edit.blur()    // 停止闪烁定时器，避免每 500ms 空跑 requestRedraw 导致 Table 闪烁
     }
     func is_editing(): bool { return editing }
+    // ★ 2026-12-06：内嵌 Edit 编辑中 ⇒ 窗口焦点链别截胡 Tab/Enter/Space（见 sdl_widget.KeyNav）
+    func key_nav_enabled(): bool { return not editing }
     // 启用/禁用双击进入单元格编辑（默认关闭）
     func set_editable(bool en) { _editable = en }
     func set_cell_select(bool en) { cellSelect = en }

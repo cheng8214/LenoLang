@@ -23,7 +23,8 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import maths          // clamp / min（分割比例夹取，2026-11-01）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
 import "sdl_panel.leno" as pnl; use pnl.Panel
@@ -34,7 +35,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Splitter impl Widget, Themeable, Tickable {
+export struct Splitter impl Widget, HitTest, Themeable, Tickable {
     // ==================== 关联常量 ====================
     const HORIZONTAL = 0   // 左右分割（分割条竖向，左右拖拽）
     const VERTICAL   = 1   // 上下分割（分割条横向，上下拖拽）
@@ -347,11 +348,19 @@ export struct Splitter impl Widget, Themeable, Tickable {
         }
 
         // 转发事件给子控件（非拖拽时；隐藏的一侧不参与 ✓）
-        if not hideFirst {
-            var f = _first;  if f is Widget { f.process(ev) }
-        }
-        if not hideSecond {
-            var s = _second; if s is Widget { s.process(ev) }
+        // ★ 2026-12-06：指针按下/滚轮只投给**命中的那一栏**（弹层开着时 fan 内部退回广播）
+        if ev.isMouseButtonDown() or ev.isMouseWheel() {
+            Array[Widget] kids = []
+            if not hideFirst { var f2 = _first; if f2 is Widget { kids.add(f2) } }
+            if not hideSecond { var s2 = _second; if s2 is Widget { kids.add(s2) } }
+            route.fan(kids, ev)
+        } else {
+            if not hideFirst {
+                var f = _first;  if f is Widget { f.process(ev) }
+            }
+            if not hideSecond {
+                var s = _second; if s is Widget { s.process(ev) }
+            }
         }
     }
 

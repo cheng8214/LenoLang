@@ -6,7 +6,8 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SDL_Rect
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.HBox; use lay.VBox; use lay.AnchorBox
 import "sdl_table.leno" as tbl; use tbl.Table
@@ -15,7 +16,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct GroupBox impl Widget, Themeable, Tickable {
+export struct GroupBox impl Widget, HitTest, Themeable, Tickable {
     // ★ 2026-12-04：转发 tick（同 Splitter）—— 组里的列表/表格滚轮才动
     func tick(float dt): bool {
         bool m = false
@@ -132,6 +133,11 @@ export struct GroupBox impl Widget, Themeable, Tickable {
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
 
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
+
     func process(Event ev) {
         if not _loaded or not enabled or not visible { return }
         // ★ 2026-10-29 反哺：容器类补 hover 状态（同 Panel/AnchorBox/GridLayout）✓
@@ -140,9 +146,18 @@ export struct GroupBox impl Widget, Themeable, Tickable {
             hover = hmx >= x and hmx <= x + w and hmy >= y and hmy <= y + h
         }
         syncLayoutChild()
-        var lc = _layoutChild
-        lc?.process(ev)
-        for children to c { c.process(ev) }
+        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
+        if ev.isMouseButtonDown() or ev.isMouseWheel() {
+            Array[Widget] kids = []
+            var lc2 = _layoutChild
+            if lc2 is Widget { kids.add(lc2) }
+            for children to c { kids.add(c) }
+            route.fan(kids, ev)
+        } else {
+            var lc = _layoutChild
+            lc?.process(ev)
+            for children to c { c.process(ev) }
+        }
     }
 
     // ==================== 渲染 ====================

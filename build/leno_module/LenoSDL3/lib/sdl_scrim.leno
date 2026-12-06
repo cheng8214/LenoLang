@@ -11,14 +11,14 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
 import "sdl_theme.leno" as theme
 use theme.Color
 import "sdl_core.leno" as core
 import "sdl_animator.leno" as ani; use ani.Tween   // 打开时渐显（与 Tab/Card/Tooltip 共用 ✓）
 
 
-export struct Scrim impl Widget, Tickable {
+export struct Scrim impl Widget, HitTest, Tickable {
     float x = 0.0, y = 0.0
     float _w = 0.0, _h = 0.0
     Color _color = #00000000     // 遮罩颜色（默认黑色）

@@ -4,7 +4,7 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno"   as evt; use evt.Event
-import "sdl_widget.leno"  as wgt; use wgt.Widget
+import "sdl_widget.leno"  as wgt; use wgt.(Widget, HitTest)
 import "sdl_font.leno"    as fnt; use fnt.Font
 import "sdl_core.leno"     as core; use core.SystemCursor; use core.SDL_Rect
 import "sdl_theme.leno"    as theme; use theme.(Theme, Color)
@@ -85,7 +85,7 @@ func _drawTip(Renderer r, Font? font, float mx, float my, string text) {
 
 // ===================== 柱状图 =====================
 
-export struct BarChart impl Widget {
+export struct BarChart impl Widget, HitTest {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] cats = []
@@ -160,6 +160,11 @@ export struct BarChart impl Widget {
     func set_enabled(bool v) { enabled = v }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
+
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
 
     func process(Event ev) {
         if not _loaded or not visible { return }
@@ -371,7 +376,7 @@ export struct BarChart impl Widget {
 }
 
 // ===================== 折线图 =====================
-export struct LineChart impl Widget {
+export struct LineChart impl Widget, HitTest {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] xlabels = []
@@ -454,6 +459,11 @@ export struct LineChart impl Widget {
     func set_enabled(bool v) { enabled = v }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
+
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
 
     func process(Event ev) {
         if not _loaded or not visible { return }
@@ -668,7 +678,7 @@ export struct LineChart impl Widget {
 }
 
 // ===================== 饼图 =====================
-export struct PieChart impl Widget {
+export struct PieChart impl Widget, HitTest {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] labels = []
@@ -719,6 +729,11 @@ export struct PieChart impl Widget {
     // ⚠ PieChart 目前**没有** hover 追踪（process 是空实现、struct 里也没 hover 字段）
     //   ⇒ 暂时不提供 is_hover()（给了也是恒 false，等于撒谎）。
     //   要补的话得连带实现 process 里的矩形/扇区命中，留给需要时再做。
+    // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h()
+    }
+
     func process(Event ev) {}
     func render(Renderer r) {
         if not _loaded or not visible { return }

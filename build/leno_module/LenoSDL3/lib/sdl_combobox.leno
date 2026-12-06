@@ -5,7 +5,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, SDL_Rect, sdl3)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
@@ -21,7 +21,7 @@ func cbTexEvict(string path, Ptr[u8] t) {
 }
 
 
-export struct ComboBox impl Widget, Themeable, Tickable {
+export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 200.0, h = 30.0
     Array[string] items = []
     pri int sel = -1              // 选中索引（-1 无）
@@ -358,6 +358,8 @@ export struct ComboBox impl Widget, Themeable, Tickable {
         core.markFrameRedraw()
     }
     func activate() { toggle_list(); core.markFrameRedraw() }   // Enter/Space ≡ "点一下下拉框" ✓
+    // ★ 2026-12-06：下拉展开时 Enter/Space 归弹层（选中项），窗口焦点链别截胡去 toggle
+    func key_nav_enabled(): bool { return not open }
     pri func nudge_sel(int sc) {
         if items.len() == 0 { return }
         int n = get_selected()

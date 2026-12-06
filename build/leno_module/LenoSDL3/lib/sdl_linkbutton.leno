@@ -5,7 +5,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 // ★ 2026-11-08：给 `url` 加默认行为需要打开浏览器。LenoSys 只依赖 sys_win/sys_linux/
@@ -14,7 +14,7 @@ import "Sys"
 use theme.Color
 
 
-export struct LinkButton impl Widget, Themeable {
+export struct LinkButton impl Widget, HitTest, Themeable {
     string text = "Link"
     pri string url = ""             // 关联 URL（可空，纯文字链接）
     // ★ 2026-11-08 框架缺陷修复：`url` 字段原来**只存不用** —— process 里只回调 onClick，

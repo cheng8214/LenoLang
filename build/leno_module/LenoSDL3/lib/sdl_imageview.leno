@@ -5,7 +5,7 @@ import maths          // 像素取整统一走 maths.roundi（2026-11-01）
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, sdl3)
-import "sdl_widget.leno" as wgt; use wgt.Widget
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_image.leno" as img
 import "sdl_texcache.leno" as tcx   // 纹理共享缓存：重建页面不再重新解码、不再闪 ✓
 import "sdl_tooltip.leno" as tip
@@ -13,7 +13,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct ImageView impl Widget, Themeable {
+export struct ImageView impl Widget, HitTest, Themeable {
     // ==================== 关联常量 ====================
     const MODE_ASPECT_FIT  = 0   // 保持比例，完整显示（可能留边）
     const MODE_STRETCH     = 1   // 拉伸填满

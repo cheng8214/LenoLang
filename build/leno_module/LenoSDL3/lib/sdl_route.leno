@@ -1,0 +1,52 @@
+// sdl_route.leno — 子控件事件路由（★ 2026-12-06）
+//
+// 背景：窗口把同一事件**广播**给所有控件，容器过去也把事件无条件转发给所有子控件。
+//   于是每个控件都必须自己写 `contains` 守卫 —— 漏一处就"穿透"（实例：TreeView 的右键菜单
+//   曾在编辑器/终端等任何控件上弹出来，见 test_tree_ctx_boundary）。
+//
+// 规则（渐进式，不动老控件）：
+//   · **鼠标按下 / 滚轮** ⇒ 只投给**命中的那个子控件**（多个命中取最后一个 = 最上层）；
+//   · **弹层展开时**（上一帧登记过 popup capture）⇒ 退回广播 —— 弹层主人要收到"点外面"
+//     才能关掉菜单/下拉（ComboBox / MenuBar / Edit 右键菜单等全靠这条）；
+//   · 其它事件（移动 / 抬起 / 键盘 / 窗口）⇒ 照旧广播（悬停淡出、拖动、键盘都依赖广播）；
+//   · 子控件没实现 `HitTest`（第三方自定义控件）⇒ 照旧广播，与命中控件一起收到（兼容老应用）。
+import "sdl_event.leno" as evt; use evt.Event
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_core.leno" as core
+
+// 把指针按下 / 滚轮只投给命中的子控件；其余事件广播
+export func fan(Array[Widget] kids, Event ev) {
+    if not (ev.isMouseButtonDown() or ev.isMouseWheel()) {
+        for kids to c { c.process(ev) }
+        return
+    }
+    if core.hasPopupCapture() {
+        for kids to c { c.process(ev) }
+        return
+    }
+    float mx = 0.0, my = 0.0
+    if ev.isMouseWheel() {
+        mx = ev.wheelMouseX(); my = ev.wheelMouseY()
+    } else {
+        var[float, float](pmx, pmy) = ev.mousePos()
+        mx = pmx; my = pmy
+    }
+    int hit = -1
+    for kids.len() to i {
+        var c = kids[i]
+        if c is HitTest => h {
+            if h.contains(mx, my) { hit = i }     // 后加的盖在上面 ⇒ 取最后一个命中
+        } eif c is Widget {
+            c.process(ev)                         // 不认识命中接口：照旧广播（兼容）
+        }
+    }
+    if hit >= 0 { kids[hit].process(ev) }
+}
+
+// 两个子控件（Splitter 这种固定两栏）的便捷版
+export func fan2(Widget? a, Widget? b, Event ev) {
+    Array[Widget] kids = []
+    if a is Widget { kids.add(a) }
+    if b is Widget { kids.add(b) }
+    fan(kids, ev)
+}

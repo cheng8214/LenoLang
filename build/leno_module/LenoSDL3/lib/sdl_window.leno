@@ -75,7 +75,7 @@ use tvlib.TreeView
 import "sdl_tooltip.leno" as tip
 import "sdl_toast.leno" as tst       // 轻提示（2026-10-30）：与 tip 同构的全局浮层，挂在本文件的固定层上 ✓
 import "sdl_widget.leno" as wgt
-use wgt.Widget
+use wgt.(Widget, HitTest, KeyNav)
 import "sdl_chart.leno" as cht
 use cht.(BarChart, LineChart, PieChart)
 import "sdl_theme.leno" as theme
@@ -1784,9 +1784,27 @@ export struct Window {
         }
     }
 
-    // 把焦点状态**一次性**刷到列表上（只让 `focusIdx` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
-    pri func _applyFocus(Array[Widget] fs) {
+    // ★ 2026-12-06：按坐标同步焦点链 —— 鼠标按下时把焦点给"命中的最深层可聚焦控件"（点谁聚焦谁）。
+    //   以前 focusIdx 只由 Tab 更新 ⇒ 点进另一个 Edit 后，原来的 Edit 仍是 focused（键盘是广播的
+    //   ⇒ 两边一起收字符）。这里复用现成的 `_focusables()`（含容器下钻 + 弹层分层）一次性刷成
+    //   "只有一个聚焦"。只认实现了 HitTest 的控件；点在非可聚焦区域时保持现有焦点（同桌面惯例）。
+    pri func _syncFocusAt(float mx, float my) {
+        Array[Widget] fs = _focusables()
+        int hit = -1
         for fs.len() to i {
+            var w = fs[i]
+            if w is HitTest => h {
+                if h.contains(mx, my) { hit = i }   // 后出现的（更深 / 更上层）优先
+            }
+        }
+        if hit < 0 or hit == focusIdx { return }
+        focusIdx = hit
+        _applyFocus(fs)
+        core.requestRedraw()
+    }
+
+    // 把焦点状态**一次性**刷到列表上（只让 `focusIdx` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
+    pri func _applyFocus(Array[Widget] fs) {        for fs.len() to i {
             var w = fs[i]
             switch w {
                 case is Edit { if i == focusIdx { w.focus() } else { w.blur() } }
@@ -1847,25 +1865,30 @@ export struct Window {
     pri func _focusKey(Event ev): bool {
         if not ev.isKeyDown() { return false }
         int sc = ev.scancode()
+        if sc != core.Scancode.TAB and sc != core.Scancode.RETURN
+           and sc != core.Scancode.SPACE and sc != core.Scancode.KP_ENTER { return false }
+        if focusIdx < 0 { return false }
+        // ★ 2026-11-04：**焦点不是链给的就不消费**。应用里最常见的路径是"鼠标点进输入框
+        //   直接打字、再按 Tab 换下一个框"—— 焦点序号没同步时照样吃掉 TAB ⇒ 输入框换不动 ✗。
+        //   放行后事件继续派发 ⇒ 应用可在自己的 onEvent 里按输入框顺序换焦点 ✓
+        Array[Widget] fs = _focusables()
+        if focusIdx >= fs.len() { return false }
+        var fw = fs[focusIdx]
+        // ★ 2026-12-06：复合控件**内嵌编辑中**（Table/TreeView 的行内 Edit）⇒ 不截胡
+        //   Tab/Enter/Space，让事件落到控件自己的 editing 分支（回车提交 / 空格输入）
+        if fw is KeyNav => gk { if not gk.key_nav_enabled() { return false } }
         if sc == core.Scancode.TAB {
-            // ★ 2026-11-04：**焦点不是链给的就不消费**。应用里最常见的路径是"鼠标点进输入框
-            //   直接打字、再按 Tab 换下一个框"—— 此时 focusIdx 还是 -1（点选不同步聚焦序号），
-            //   原先窗口层照样把 TAB 吃掉 ⇒ 输入框换不动、应用也收不到（登录窗实测 ✗）。
-            //   放行后事件继续派发 ⇒ 应用可在自己的 onEvent 里按输入框顺序换焦点 ✓
-            if focusIdx < 0 { return false }
             if (ev.keyMod() & 3) != 0 { _moveFocus(-1) } else { _moveFocus(1) }   // 0x0003 = Shift ✓
             return true
         }
-        // ★ 2026-11-10：KP_ENTER（小键盘回车）与 RETURN 同义，否则焦点链激活会漏掉它 ✗
-        if sc == core.Scancode.RETURN or sc == core.Scancode.SPACE or sc == core.Scancode.KP_ENTER {
-            // ★ 2026-11-04：**焦点没落在链里时不消费** —— 应用里很常见的路径是"鼠标点进输入框，
-            //   直接敲回车提交"，此时 focusIdx 还是 -1（点选没有同步聚焦序号）⇒ 原先
-            //   窗口层把 RETURN 吃掉、又没人可激活 ⇒ 回车**毫无反应**（登录窗实测 ✗）。
-            //   放行后事件继续派发到控件，Edit 自己的 onEnter 就生效了 ✓
-            Array[Widget] fs = _focusables()
-            if focusIdx < 0 or focusIdx >= fs.len() { return false }
-            _activateFocused()
-            return true
+        // ★ 2026-11-10：KP_ENTER（小键盘回车）与 RETURN 同义
+        // ★ 2026-12-06：**只有自己会响应"激活"的类型才消费** —— Table 等自己处理 Enter/方向键，
+        //   以前被无条件吃掉（`_activateFocused` 对 Table 什么都不做）⇒ 回车"毫无反应"✗
+        switch fw {
+            case is Edit, Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView {
+                _activateFocused()
+                return true
+            }
         }
         return false
     }
@@ -3188,6 +3211,15 @@ pri func _tickDt(int wid): float {
                                 var ocb = _outCb
                                 if ocb != null { ocb() }
                             }
+                        }
+                        // ★ 2026-12-06：鼠标按下 ⇒ 焦点链跟到点中的可聚焦控件（点谁聚焦谁）。
+                        //   ⚠ 被吞掉的"点浮层外面"那一下不切焦点（那一下的语义是关闭，不是聚焦）；
+                        //   ⚠ 弹层（菜单/下拉）开着时也不切：点在菜单项上时，底下压着的可能是编辑器，
+                        //     不该把焦点送给"菜单下面那个控件"（菜单主人继续持有焦点）。
+                        if (ev.isMouseButtonDown() and (ev.mouseButton() == 1 or ev.mouseButton() == 3))
+                           and not swallowed and not core.hasPopupCapture() {
+                            var[float, float](fmx, fmy) = ev.mousePos()
+                            _syncFocusAt(fmx, fmy)
                         }
                         if not modalHit and not swallowed {
                             // ★★ 2026-11-29（Aria 实测反哺，重要）：**先快照、再派发** ★★

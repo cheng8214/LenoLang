@@ -18,7 +18,7 @@
 //
 // 注意：内容控件不要单独 win.add，否则会被窗口与 ScrollView 双重处理。
 //       content_w/h 不传时，自动取内容控件的自然尺寸（即内容多大就滚多远）。
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import maths          // clamp / max / abs（2026-11-01 起不再手写，私有 fabs 已删 ✓）
 import "sdl_event.leno" as evt; use evt.Event
@@ -37,7 +37,7 @@ use theme.Color
 // ★ 2026-10-13：补 `Themeable` —— 本控件以前**只有 `impl Widget`** ✗，
 //   于是 `Window.applyThemeAll` 那条类型表里没有它，**切主题时滚动区完全不响应** ✗
 //   （底色/边框/滚动条全停在建时的旧主题色 ✓）；内容控件靠 `lay.applyThemeChild` 继续下钻 ✓
-export struct ScrollView impl Widget, Themeable, Tickable {
+export struct ScrollView impl Widget, HitTest, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 300.0, h = 200.0
     float _contentW = -1.0, _contentH = -1.0   // 可滚动内容虚拟尺寸
     Widget? _content                       // 内部内容控件（通常 VBox/Panel）

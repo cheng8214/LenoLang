@@ -23,7 +23,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor; use core.SDL_Rect; use core.sdl3
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav)
 import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核（与 ScrollView/Table 共用 ✓）
 import "sdl_animator.leno" as ani; use ani.Tween         // 悬停行渐变 ✓
 import "sdl_tooltip.leno" as tip
@@ -66,7 +66,7 @@ string imageExpanded = ""  // 展开状态图标（空 = 用 image）
     int _parent = -1
 }
 
-export struct TreeView impl Widget, Themeable, Tickable {
+export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 200.0, h = 200.0
     pri int nextId = 1
     // ===== 规范状态：嵌套树（唯一数据源）=====
@@ -795,6 +795,8 @@ export struct TreeView impl Widget, Themeable, Tickable {
         return true
     }
     func is_editing(): bool { return editing }
+    // ★ 2026-12-06：行内 Edit 编辑中 ⇒ 窗口焦点链别截胡 Tab/Enter/Space（见 sdl_widget.KeyNav）
+    func key_nav_enabled(): bool { return not editing }
     // 提交：回调 (节点 id, 新文本)。⚠ 先退出编辑态再回调 ——
     //   应用常在回调里 set_items 重建树（新建文件后刷新），编辑态必须已经收干净。
     func on_edit_commit(func(int, string):void cb) { onEditCommit = cb }
