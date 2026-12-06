@@ -1675,6 +1675,10 @@ _drawBorder = opts.get("border", true)
         }
         drDirty = true; lwDirty = true; invalidate_sb()
         adjust_scroll()
+        // ★ 2026-12-06：撤销也是一次文本变化，必须发 onChange。
+        //   实测：LenoIDE 里打字后 Ctrl+Z 回到原文，编辑器没收到通知 ⇒ 仍显示"未保存 •"、
+        //   关闭还弹确认。应用没法靠轮询发现这件事，框架这里补发才对。
+        if onChange != null { onChange() }
     }
 
     // Ctrl+Y
@@ -1712,6 +1716,8 @@ _drawBorder = opts.get("border", true)
         }
         drDirty = true; lwDirty = true; invalidate_sb()
         adjust_scroll()
+        // ★ 2026-12-06：同 undo —— 重做也改了文本，必须让 on_change 订阅者重新对账
+        if onChange != null { onChange() }
     }
 
     // ==================== 查询 ====================

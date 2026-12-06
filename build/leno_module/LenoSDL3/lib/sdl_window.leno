@@ -1064,6 +1064,9 @@ export struct Window {
     bool _dialogHidden = false        // 对话框窗口：创建时隐藏，首帧渲染完后 show（消除闪现）
     pri bool transparent = false          // 透明窗口（跳过背景填充）
     RenderCallback? _overlay = null      // 叠加层渲染回调（setOverlay 设置，在所有控件/弹层之上绘制）
+    // ★ 2026-12-06：运行前一次性对账钩子（sdl_ui.load_ui 用它检查 .ui 的 on 声明）。
+    //   为什么放在 Window 而不是 UiWindow：应用调用的是 w.win.run(...)，只有 Window 知道"什么时候所有 bind 都写完了"。
+    pri func():void _beforeRun = null
     Array[Shortcut] _shortcuts = []    // 本窗口注册的快捷键
     pri func():bool shortcutGuard = null  // 快捷键守卫：返回 true 时阻止快捷键
 
@@ -1078,6 +1081,15 @@ export struct Window {
             print("[warn] Window.setOverlay 被重复调用：前一个渲染回调已丢弃（窗口只有一个 overlay 槽）\n")
         }
         _overlay = cb
+    }
+
+    // 注册"主循环启动前"的一次性回调（单槽：后挂的顶掉前一个，并留痕）
+    // sdl_ui.load_ui 用它做 .ui 绑定终检：此时应用代码里的多次 w.bind({...}) 都已经执行完。
+    func setBeforeRun(func():void cb) {
+        if _beforeRun != null and cb != null {
+            print("[warn] Window.setBeforeRun 被重复调用：前一个回调已丢弃\n")
+        }
+        _beforeRun = cb
     }
 
     // ★ 「关闭到托盘」：拦截本次窗口关闭请求 ⇒ 主循环**不**销毁窗口（不再自动退出）。
@@ -2763,6 +2775,9 @@ pri func _tickDt(int wid): float {
         registerOnly(onEvent, onRender)
         if _runLoopActive { return false }
         _runLoopActive = true
+
+        // ★ 2026-12-06：所有 w.bind({...}) 都执行完了，这里做最后一次 .ui 绑定对账
+        if _beforeRun != null { _beforeRun() }
 
         // ★ 首帧前检测：SDL_SyncWindow 已在 registerOnly 中阻塞等待 OS 完成最大化，
         //   正常情况下此处尺寸应与 registerOnly 时一致。此检测作为安全网，防止极端时序下

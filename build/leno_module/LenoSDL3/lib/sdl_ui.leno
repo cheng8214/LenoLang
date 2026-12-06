@@ -256,6 +256,13 @@ export struct UiWindow {
     // load 时只收集不执行 —— 回调要等代码的 w.bind({...}) 注册进来才能兑现。
     Array[Array[string]] pending = []
     Dict[string, bool] boundNames = {}   // bind() 成功兑现过的 handler 名
+    // ★ 2026-12-06 实测：设计器为每个控件插一段 w.bind({...})，一个窗口常有多次 bind。
+    //   原来每次 bind 都拿"当前这一小撮 handler"去校验 pending 里所有名字 ⇒ 先绑 A 时误报 B 缺失，
+    //   再绑 B 时又误报 A 缺失（用户实测：两个回调都在跑，却各报一次未绑定）。
+    //   现在把多次 bind 注册的名字累积起来；没注册到的留到 win.run 前统一对账。
+    Dict[string, any] handlers = {}      // 多次 w.bind 汇总（同名后写覆盖，便于改签名重试）
+    Dict[string, bool] applied = {}      // 已兑现的 pending 项（id|事件|handler），避免重复注册同一回调
+    Dict[string, bool] reported = {}     // 已报过错的名字，避免每次 bind 重复刷屏
 
     func find(string id): any { return byId.get(id, null) }
 
@@ -339,40 +346,58 @@ export struct UiWindow {
     //   （combo/slider/check/list/tab）在这里包一层丢弃实参的适配器。
     //   ★ 不再静默跳过：名字拼错 / 签名不符 / 事件不被该控件支持，都会打印明确错误并返回，
     //     这是 Qt4 字符串 SIGNAL/SLOT 最坑的地方（拼错没反应），这里必须能查。
-    func bind(Dict[string, any] handlers): Array[string] {
+    //   ★ 2026-12-06 修正：设计器给每个控件插一段 w.bind({...})，一个窗口会有多次 bind。
+    //     绑定表必须**跨调用累积**；只拿当前这段去校验全部 pending 会把"稍后才绑"的名字误报缺失。
+    func bind(Dict[string, any] newHandlers): Array[string] {
         Array[string] missing = []
+        for newHandlers.keys() to k {
+            self.handlers.set(k, newHandlers.get(k, null))
+        }
         for self.pending to b {
             string id = b[0]
             string ev = b[1]
             string hname = b[2]
-            var raw = handlers.get(hname, null)
-            var f = raw as func():void
+            string key = id + "|" + ev + "|" + hname
+            if self.applied.has(key) { continue }
+            // 代码还没注册这个名字 ⇒ 不急着报，等 win.run 前终检（多次 bind 的常见情形）
+            if not self.handlers.has(hname) { continue }
+            var f = self.handlers.get(hname, null) as func():void
             if f == null {
-                _add_once(missing, hname)
+                if not self.reported.get(hname, false) {
+                    _add_once(missing, hname)
+                    self.reported.set(hname, true)
+                }
                 continue
             }
-            bool applied = false
+            bool done = false
             var v = self.byId.get(id, null)
             if ev == "click" {
-                if v is Button => w { w.on_click(f); applied = true }
-                eif v is LinkButton => w { w.on_click(f); applied = true }
-                eif v is ImageView => w { w.on_click(f); applied = true }
-                eif v is RingProgress => w { w.on_click(f); applied = true }
-                eif v is Edit => w { w.on_click(f); applied = true }
+                if v is Button => w { w.on_click(f); done = true }
+                eif v is LinkButton => w { w.on_click(f); done = true }
+                eif v is ImageView => w { w.on_click(f); done = true }
+                eif v is RingProgress => w { w.on_click(f); done = true }
+                eif v is Edit => w { w.on_click(f); done = true }
             } eif ev == "text" {
-                if v is Edit => w { w.on_change(f); applied = true }
+                if v is Edit => w { w.on_change(f); done = true }
             } eif ev == "change" {
-                if v is ComboBox => w { w.on_change(func(int n) { f() }); applied = true }
-                eif v is TabControl => w { w.on_change(func(int n) { f() }); applied = true }
-                eif v is Slider => w { w.on_change(func(float n) { f() }); applied = true }
-                eif v is SpinBox => w { w.on_change(func(float n) { f() }); applied = true }
-                eif v is CheckBox => w { w.on_change(func(bool n) { f() }); applied = true }
-                eif v is RadioButton => w { w.on_change(func(bool n) { f() }); applied = true }
-                eif v is Toggle => w { w.on_change(func(bool n) { f() }); applied = true }
-                eif v is ListBox => w { w.on_change(func(Array[int] n) { f() }); applied = true }
+                if v is ComboBox => w { w.on_change(func(int n) { f() }); done = true }
+                eif v is TabControl => w { w.on_change(func(int n) { f() }); done = true }
+                eif v is Slider => w { w.on_change(func(float n) { f() }); done = true }
+                eif v is SpinBox => w { w.on_change(func(float n) { f() }); done = true }
+                eif v is CheckBox => w { w.on_change(func(bool n) { f() }); done = true }
+                eif v is RadioButton => w { w.on_change(func(bool n) { f() }); done = true }
+                eif v is Toggle => w { w.on_change(func(bool n) { f() }); done = true }
+                eif v is ListBox => w { w.on_change(func(Array[int] n) { f() }); done = true }
             }
-            if applied { self.boundNames.set(hname, true) }
-            else { _add_once(missing, hname) }
+            if done {
+                self.applied.set(key, true)
+                self.boundNames.set(hname, true)
+            } else {
+                if not self.reported.get(hname, false) {
+                    _add_once(missing, hname)
+                    self.reported.set(hname, true)
+                }
+            }
         }
         if missing.len() > 0 {
             print("[LenoSDL3] 错误：.ui 里声明的 handler 没有成功绑定：")
@@ -382,11 +407,32 @@ export struct UiWindow {
         return missing
     }
 
+    // win.run 前终检：到这里还没兑现、且代码从没注册过的名字才是真缺失。
+    // 注册过但签名/事件不匹配的名字，bind() 当时已经报错，这里不重复刷屏。
+    func report_unbound() {
+        Array[string] out = []
+        for self.pending to b {
+            string key = b[0] + "|" + b[1] + "|" + b[2]
+            if self.applied.has(key) { continue }
+            string hname = b[2]
+            if self.handlers.has(hname) { continue }
+            if self.reported.get(hname, false) { continue }
+            _add_once(out, hname)
+            self.reported.set(hname, true)
+        }
+        if out.len() > 0 {
+            print("[LenoSDL3] 错误：.ui 里声明的 handler 没有成功绑定：")
+            for out to m { print("  " + m + "\n") }
+            print("  原因：代码里 w.bind({...}) 没注册这个名字，或签名不是零参 func()，或事件名不被该控件支持。\n")
+        }
+    }
+
     // .ui 里声明了但还没被 bind 兑现的名字（IDE 可拿来显示问题）
     func unbound(): Array[string] {
         Array[string] out = []
         for self.pending to b {
-            if not self.boundNames.has(b[2]) { _add_once(out, b[2]) }
+            string key = b[0] + "|" + b[1] + "|" + b[2]
+            if not self.applied.has(key) { _add_once(out, b[2]) }
         }
         return out
     }
@@ -463,6 +509,8 @@ export func load(string path): UiWindow {
     ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
     ui.win = wnd.createWindow({title: title, w: w, h: h, flags: flags})
     if not ui.win.ok { return ui }
+    // 运行前对账：闭包按引用捕获 ui（已实测），run 时 pending 已填好、多次 w.bind 也都执行完了
+    ui.win.setBeforeRun(func() { ui.report_unbound() })
 
     var kids = doc.get("children", null)
     if kids is Array {
