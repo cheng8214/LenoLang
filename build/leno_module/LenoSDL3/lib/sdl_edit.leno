@@ -320,6 +320,8 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
 
     pri func():void onChange
     pri func():void onEnter
+    // ★ 2026-12-06：失焦回调（属性面板"改完不按回车、点别处也应该生效"）
+    pri func():void onBlur
     pri func():void onClick    // 左键点击后回调（默认 null；终端用它把光标拽回末尾）
 
     // 内嵌右击上下文菜单（复制/剪切/粘贴/全选/撤销/重做），复用 MenuBar 弹层渲染与捕获
@@ -1593,6 +1595,8 @@ _drawBorder = opts.get("border", true)
         //   单输入框界面（app_text）不会触发，所以这个问题一直没暴露。
         bool was = focused
         focused = false; blinkTimer?.stop()
+        // 失焦回调：只在本控件**确实从聚焦变成失焦**时触发（blur 会被鼠标点击广播调用）
+        if was and onBlur != null { onBlur() }
         // 失焦 ⇒ 候选弹层也收掉（切走焦点还挂着候选框很奇怪）
         if compItems.len() > 0 { compItems = []; core.markFrameRedraw() }
         if was and _os() == "android" and hwnd != null { core.stopTextInput(hwnd) }
@@ -1822,6 +1826,7 @@ _drawBorder = opts.get("border", true)
     // ==================== 回调 ====================
     func on_change(func():void cb) { onChange = cb }
     func on_enter(func():void cb)  { onEnter = cb }
+    func on_blur(func():void cb)   { onBlur = cb }
 
     // ==================== 焦点链（与 Button / CheckBox 同一套 API ✓）====================
     //   作用：让窗口的 Tab / Shift+Tab 能停在输入框上（并把别的输入框 blur 掉）
