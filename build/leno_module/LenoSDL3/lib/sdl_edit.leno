@@ -1370,7 +1370,16 @@ _drawBorder = opts.get("border", true)
     //   不能在窗口注册时无条件开（见 sdl_window.registerOnly 的注释），改成聚焦时开、失焦时关。
     //   桌面照旧：window.registerOnly 已经开过文本输入，这里再开一次是无副作用的空操作。
     func focus() {
-        focused = true; blinkTimer?.start()
+        focused = true
+        // ★ 2026-12-06：**聚焦时立刻把光标复位成可见**并把闪烁相位归零。
+        //   原来只 `blinkTimer.start()`：若失焦那一刻恰好在"隐藏"相位，重新聚焦后
+        //   要等最多 500ms 光标才出现 —— 用户体感就是"焦点没过来、光标不在"（鼠标点一下
+        //   才会立刻出现，因为点击路径里显式写了 showCursor = true）。LenoIDE 点运行时
+        //   把焦点交给终端，实测就是这个症状。
+        showCursor = true
+        blinkTime = core.getTicks()
+        blinkTimer?.start()
+        core.markFrameRedraw()
         if _os() == "android" and hwnd != null { core.startTextInput(hwnd) }
     }
     func blur() {
