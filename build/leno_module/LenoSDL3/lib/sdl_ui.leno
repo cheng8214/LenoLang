@@ -60,6 +60,18 @@ import "sdl_layout.leno" as lay
 use lay.(HBox, VBox)
 import "sdl_scrollview.leno" as scv
 use scv.ScrollView
+// ★ 2026-12-06：设计器工具箱里的控件要能真的被 .ui 建出来（原来只认 13 种，
+//   开关/链接/列表/数值框/分隔线/环形进度/分组框/卡片/选项卡全被 Panel 兜底 ⇒
+//   "设计器里拖进去，跑起来变成一块面板"）。这里把剩下的实现也接上。
+import "sdl_toggle.leno" as tgl
+import "sdl_linkbutton.leno" as lnk
+import "sdl_listbox.leno" as lb
+import "sdl_spinbox.leno" as spb
+import "sdl_separator.leno" as sep
+import "sdl_ring.leno" as ring
+import "sdl_groupbox.leno" as gbx
+import "sdl_card.leno" as crd
+import "sdl_tab.leno" as tab
 
 // ==================== 工具 ====================
 
@@ -101,39 +113,53 @@ func _num(any v, float def): float {
 }
 
 // 建控件用的 opts（白名单键；颜色串转 Color）
+// ★ 2026-12-06：键表按各 `createXxx` 的 `@optkeys`（见 SDL3.leno）**放宽到标量全集** ——
+//   LenoIDE 设计器可以在属性页给控件新增/修改这些键；这里不认的键，写进 .ui 也不会生效，
+//   那就成了"设计器改了、跑起来没变化"（等于骗人）。数组键（items/tabs）单独处理。
 func _widget_opts(Dict d): Dict[string, any] {
     Dict[string, any] o = {}
     // ⚠ w/h 不进 create 的 opts：Label/Button 会警告"布局尺寸请写在 add(...) 里"，
     //   这里改成创建后 set_size（尺寸对绝对定位的控件同样有效）
     for ["x", "y", "font_size", "radius", "spacing", "pad_x", "pad_y",
-         "min", "max", "value"] to k {
+         "min", "max", "value", "step", "item_h", "bar_w", "tab_h", "thickness",
+         "margin", "size", "alpha", "gap", "pad", "title_pad", "image_h",
+         "title_size", "subtitle_size", "border_alpha", "max_w",
+         "font_style", "image_mode", "image_size"] to k {
         if d.has(k) { o.set(k, _num(d.get(k, null), 0.0)) }
     }
-    for ["selected", "cols", "tab_size", "align"] to k {
+    for ["selected", "cols", "tab_size", "align", "active", "decimals"] to k {
         if d.has(k) { o.set(k, _int(_num(d.get(k, null), 0.0))) }
     }
-    for ["text", "title", "placeholder", "tip", "image_path"] to k {
+    for ["text", "title", "placeholder", "tip", "image_path", "subtitle", "url", "group"] to k {
         if d.has(k) { o.set(k, _str(d.get(k, ""))) }
     }
     // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"，
     //   这里再映射回 createButton 的 type（否则 JSON 里出现两个 type，后者会把控件类型吃掉）
     if d.has("style") { o.set("type", _str(d.get("style", ""))) }
     for ["checked", "wrap", "clip", "readonly", "multiline", "password",
-         "soft_tabs", "border"] to k {
+         "soft_tabs", "border", "visible", "enabled", "shadow", "underline",
+         "underline_hover", "visited", "closable", "tab_fill", "show_text",
+         "show_value", "vertical", "int_mode", "fit_w", "fit_h", "bar_auto_hide",
+         "on", "anim", "upscale", "truncate", "scroll_always", "editable"] to k {
         if d.has(k) and d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
     }
-    // items 数组（ComboBox / ListBox）
-    if d.has("items") {
-        var it = d.get("items", null)
+    // 数组键：ComboBox / ListBox 的 items、TabControl 的 tabs
+    for ["items", "tabs"] to ak {
+        if not d.has(ak) { continue }
+        var it = d.get(ak, null)
         if it is Array {
             Array[string] arr = []
             for it as Array to e {
                 if e is string { arr.add(e as string) } else { arr.add(_str(e)) }
             }
-            o.set("items", arr)
+            o.set(ak, arr)
         }
     }
-    for ["bg_color", "text_color", "border_color", "hover_color", "active_color"] to k {
+    for ["bg_color", "text_color", "border_color", "hover_color", "active_color",
+         "tab_color", "active_text_color", "sel_color", "track_color",
+         "fill_color", "thumb_color", "title_color", "on_color", "off_color",
+         "checked_color", "unchecked_color", "pressed_color", "placeholder_color",
+         "color"] to k {
         if d.has(k) {
             Color c = parse_color(d.get(k, null), 0)
             if c != 0 { o.set(k, c) }
@@ -141,6 +167,9 @@ func _widget_opts(Dict d): Dict[string, any] {
     }
     return o
 }
+
+// 对外：`.ui` 节点 dict → createXxx 的 opts（LenoIDE 设计器预览复用同一份键表 ⇒ 不再漂移）
+export func opts_of(Dict d): Dict[string, any] { return _widget_opts(d) }
 
 // 布局参数（给 add() 用，不能塞进 createXxx 的 opts）
 func _add_opts(Dict d): Dict[string, any] {
@@ -170,6 +199,16 @@ func _create(string typ, Dict o): Widget? {
     if typ == "ScrollView" { return scv.createScrollView(o) }
     if typ == "HBox" { return lay.createHBox(o) }
     if typ == "VBox" { return lay.createVBox(o) }
+    // ★ 2026-12-06：工具箱里其余的控件也接上（见文件头 import 段注释）
+    if typ == "Toggle" { return tgl.createToggle(o) }
+    if typ == "LinkButton" { return lnk.createLinkButton(o) }
+    if typ == "ListBox" { return lb.createListBox(o) }
+    if typ == "SpinBox" { return spb.createSpinBox(o) }
+    if typ == "Separator" { return sep.createSeparator(o) }
+    if typ == "RingProgress" { return ring.createRingProgress(o) }
+    if typ == "GroupBox" { return gbx.createGroupBox(o) }
+    if typ == "Card" { return crd.createCard(o) }
+    if typ == "TabControl" { return tab.createTabControl(o) }
     // Panel 及未知类型都用 Panel 兜底（至少能看到一个框、不崩）
     return pnl.createPanel(o)
 }

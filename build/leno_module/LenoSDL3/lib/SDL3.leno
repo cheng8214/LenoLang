@@ -548,6 +548,9 @@ export func getMouseState(): int         { return core.getMouseState() }
 export func currentMousePos(): [float, float] { return core.currentMousePos() }
 // ★ 2026-12-06：一个窗口一个 .ui —— 从 JSON 建窗口，行为在 .leno 里按 id 绑定
 export func load_ui(string path): UiWindow { return sui.load(path) }
+// ★ 2026-12-06：`.ui` 节点 → createXxx 的 opts（LenoIDE 设计器的真控件预览直接复用，
+//   保证"设计器能改的键"和"运行时认的键"是**同一份表**，不会再各写一份然后漂移）
+export func ui_opts(Dict d): Dict { return sui.opts_of(d) }
 // 带颜色的气泡（LSP hover 用）：spans[i] 与 text 的第 i 行一一对应
 export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
     tip.tipReportSpans(owner, text, spans, ax, ay)
