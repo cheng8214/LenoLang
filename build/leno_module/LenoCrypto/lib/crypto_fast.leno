@@ -60,10 +60,16 @@ clib crypto_native {
     i32 cn_speck_block(i32 enc, str8 rk, str8 in8, Ptr[u8] out)
 }
 
-crypto_native g_lib = null
-var g_tried = false
-var g_ok = -1
-var g_why = ""
+// ★ 2026-12-07：改为 **thread_local**（每线程一份）。
+//   原先普通模块级全局是"全线程共享的同一份槽"，而本模块是**懒加载**：首次 crypto 调用
+//   往往发生在搜索/下载的子线程里 ⇒ 把"本线程堆上的 cstruct 句柄"写进共享槽，线程退出后
+//   槽里就是悬空指针（VM 现在会拒绝这类跨堆写入）。
+//   thread_local var/typed（2026-11-15 起的语言特性）让每个线程各自 `ffi.load` 一份：
+//   ffi 句柄按引用计数存活，N 个线程各持一份，谁的线程退出只少自己那一份，互不影响 ✓
+thread_local crypto_native g_lib = null
+thread_local var g_tried = false
+thread_local var g_ok = -1
+thread_local var g_why = ""
 
 func _rel(): string {
     if _os() == "windows" { return "win/crypto_native.dll" }

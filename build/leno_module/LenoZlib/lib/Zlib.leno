@@ -18,10 +18,13 @@ clib zlib_native {
     u32 zl_crc32(u32 crc, str8 data, i32 n)
 }
 
-zlib_native g_lib = null
-var g_tried = false
-var g_ok = -1
-var g_why = ""
+// ★ 2026-12-07：改为 **thread_local**（每线程一份）—— 理由同 LenoCrypto/crypto_fast：
+//   gzip 解压常发生在 HTTP 工作线程里，懒加载的 cstruct 句柄不能写进全线程共享的模块槽
+//   （线程退出后槽里是悬空指针）。每线程各自 ffi.load，句柄按引用计数存活 ✓
+thread_local zlib_native g_lib = null
+thread_local var g_tried = false
+thread_local var g_ok = -1
+thread_local var g_why = ""
 
 func _rel(): string {
     if _os() == "windows" { return "win/zlib_native.dll" }

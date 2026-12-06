@@ -281,7 +281,11 @@ export enum SslVersion {
 // 兜底顺序：平台子目录 → 裸名（打包后库被复制到 exe 同目录）→ 系统 soname
 //   `libcurl.so.4`（发行版普遍自带，不需要 -dev 包）。
 // 原实现 POSIX 侧找的是 `libcurl-x64.so`，本仓库并没有这个文件 ⇒ 加载必失败 ✗
-curl g_lib = null
+// ★ 2026-12-07：改为 **thread_local**（每线程一份）。
+//   本文件是懒加载：首次 HTTP 往往发生在搜索/下载的子线程里 ⇒ 把 cstruct 句柄写进
+//   全线程共享的模块槽，线程退出后槽里就是悬空指针（VM 现在会拒绝这类跨堆写入）。
+//   每个线程各自 `ffi.load` 一份；libcurl 句柄按引用计数存活，互不干扰 ✓
+thread_local curl g_lib = null
 
 // `_arch()` 给的是 arm64 / x64，而 Android 的 ABI 目录叫 arm64-v8a / x86_64 ⇒ 必须显式转换。
 func abi_dir(): string {
@@ -315,8 +319,10 @@ func _sizeOr(string p, int def): int {
     try { return files.size(p) } catch e { return def }
 }
 
-string g_caPath = ""
-bool g_caTried = false
+// ★ 2026-12-07：CA bundle 的缓存同样改成 thread_local（与 g_lib 同理由：
+//   首次 caBundle() 可能在 HTTP 工作线程里执行，字符串不能写进共享模块槽）
+thread_local string g_caPath = ""
+thread_local bool g_caTried = false
 
 export func caBundle(): string {
     if g_caTried { return g_caPath }
