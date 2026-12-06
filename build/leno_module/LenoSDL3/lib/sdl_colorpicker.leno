@@ -28,6 +28,7 @@ import "sdl_button.leno" as btn; use btn.Button
 import "sdl_slider.leno" as sld; use sld.Slider
 import "sdl_panel.leno" as pnl; use pnl.Panel
 import "sdl_titlebar.leno" as tbar; use tbar.TitleBar
+import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog   // ★ 窗口内浮层版取色
 import "sdl_theme.leno" as theme; use theme.(Theme, Color)
 
 const string HEXDIG = "0123456789ABCDEF"
@@ -264,4 +265,92 @@ export func pickColor(Dict opts, func(Color):void onPick) {
             return true
         },
         func(Renderer r) { })
+}
+
+// ==================== 窗口内浮层版（★ 2026-12-06）====================
+// 为什么加：`pickColor` 走 `dlg.createDialogWindow` ⇒ 桌面上会**新开一个 OS 窗口**
+//   （多一条任务栏/Alt-Tab，父窗口隐藏时还弹不出来）。LenoIDE 设计器里"点色块改颜色"
+//   要的是**宿主窗口里的浮层**（用户原话："用浮层弹出颜色选取……你用新窗口选取器干嘛"）。
+//   ⇒ 面板内容与模态版完全一致（8 常用色 + RGBA 滑杆 + 预览 + 十六进制 + 确定/取消），
+//     只是挂在 OverlayDialog（窗口内模态层）上，**不建 OS 窗口**。
+// 用法：`SDL3.pickColorOverlay(app.win, {color: 现值, title: "…"}, func(Color c) { … })`
+//   · 回调只在「确定」时触发；取消 / ESC / 点遮罩 / ✕ 都不回调 ✓
+//
+// ⚠ 面板做成**单例**（`g_pickDlg`）：每次点色块都新建一个浮层会一直挂在窗口 `_widgets` 里
+//   （close 只是 hide，不注销）⇒ 取几十次色就攒几十个隐藏面板。这里只建一次，
+//   每次打开用 `set_body` 换掉内容（set_body 会 dispose 旧 body ✓），回调存 `g_pickCb`。
+OverlayDialog? g_pickDlg = null
+var g_pickCb = func(Color c) { }
+
+export func pickColorOverlay(Window host, Dict opts, func(Color):void onPick) {
+    Theme th = theme.getTheme()
+    Color init = opts.get("color", 0xFFFFFFFF)
+    string ttl = opts.get("title", "选择颜色")
+    g_pickCb = onPick
+
+    Array[int] c = [theme.colorR(init), theme.colorG(init), theme.colorB(init), theme.colorA(init)]
+    Array[Slider] sl = []
+    Array[Label] vl = []
+
+    int dw = 392
+    int dh = 330
+    if g_pickDlg == null {
+        // **弹出式浮层**：不要标题栏/关闭按钮、不打暗底（scrim:0），位置由调用方给锚点
+        g_pickDlg = ovd.createOverlayDialog({
+            w: _float(dw), h: _float(dh), title: ttl,
+            show_title: false, show_close: false, scrim: 0, pad: 8, radius: 10,
+            bg_color: th.bg, border_color: th.border, text_color: th.txt,
+            close_hover_color: th.btnDanger
+        })
+        host.addOverlayDialog(g_pickDlg)
+    }
+
+    var root = lay.createVBox({x: 0, y: 0, w: _float(dw), h: _float(dh),
+                               pad_x: 18, pad_y: 12, spacing: 8})
+
+    // 预览块 + 十六进制（和模态版同一套）
+    Panel prev = pnl.createPanel({x: 0, y: 0, w: 108, h: 52, radius: 10,
+                                  bg_color: init, border: true, border_color: th.border})
+    Label hexl = dlg.dialogLabel(hexOf(init), 13)
+    HBox prow = lay.createHBox({x: 0, y: 0, w: 1, h: 54, pad_x: 0, pad_y: 0, spacing: 12})
+    prow.add(prev, {grow: 0, shrink: 0, basis: 108, align: 1})
+    prow.add(hexl, {grow: 0, shrink: 0, align: 1})
+    root.add(prow, {grow: 0, shrink: 0, align: 3})
+
+    // 8 个常用色板
+    HBox pal = lay.createHBox({x: 0, y: 0, w: 1, h: 34, pad_x: 0, pad_y: 0, spacing: 8})
+    int pi = 0
+    while pi < 8 {
+        Button pb = swatchBtn(pi, c, sl, vl, prev, hexl)
+        pal.add(pb, {grow: 0, shrink: 0, basis: 32})
+        pi = pi + 1
+    }
+    root.add(pal, {grow: 0, shrink: 0, align: 3})
+
+    root.add(chanRow("R", 0, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
+    root.add(chanRow("G", 1, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
+    root.add(chanRow("B", 2, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
+    root.add(chanRow("A", 3, c, sl, prev, hexl, vl), {grow: 0, shrink: 0, align: 3})
+
+    root.add(dlg.dialogSpacer(), {grow: 1, shrink: 1, align: 3})
+
+    Button cancel = btn.createButton({w: 90, h: 30, text: "取消", type: "dark", font_size: 13})
+    Button ok = btn.createButton({w: 90, h: 30, text: "确定", type: "primary", font_size: 13})
+    ok.on_click(func() {
+        Color out = theme.packColor(c[0], c[1], c[2], c[3])
+        var cb = g_pickCb
+        g_pickCb = func(Color cc) { }
+        if g_pickDlg is OverlayDialog => dd { dd.close() }
+        if cb != null { cb(out) }
+    })
+    root.add(dlg.dialogButtonRow([cancel, ok], 10), {grow: 0, shrink: 0, align: 3})
+
+    if g_pickDlg is OverlayDialog => d {
+        cancel.on_click(func() { d.close() })
+        // 锚点（opts.at_x / at_y；不给 = 居中）。浮层是单例 ⇒ 每次打开都要重设位置 ✓
+        d.set_anchor(_float(opts.get("at_x", -1.0)), _float(opts.get("at_y", -1.0)))
+        d.set_title(ttl)
+        d.set_body(root)
+        d.show()
+    }
 }

@@ -486,6 +486,11 @@ export func msgBoxIn(Window parent, string title, Array[string] lines, string ok
 //   ⚠ 别把回调塞进 Dict：`opts.get(...) as func(Color):void` 实测恒为 null（见 sdl_colorpicker 的注释）
 //   面板：8 个常用色板 + R/G/B/A 滑杆 + 实时预览 + 十六进制值；取消 / ESC / ✕ 不回调 ✓
 export func pickColor(Dict opts, func(Color):void onPick) { cpk.pickColor(opts, onPick) }
+// ★ 2026-12-06：**窗口内浮层**版取色（不新开 OS 窗口）—— 同一套面板挂在 OverlayDialog 上。
+//   桌面应用里"点色块改颜色"应该用这个；pickColor 留给需要独立窗口的场合（或移动端）。
+export func pickColorOverlay(Window win, Dict opts, func(Color):void onPick) {
+    cpk.pickColorOverlay(win, opts, onPick)
+}
 
 
 // ==================== 重新导出类型别名 ====================

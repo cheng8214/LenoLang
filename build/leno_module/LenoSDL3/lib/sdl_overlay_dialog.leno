@@ -64,6 +64,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable {
     pri bool fullscreen = false       // true = 铺满客户区（设置页）/ false = 居中卡片
     pri float cardW = 440.0, cardH = 240.0
     pri float edgePad = 24.0          // 四周留白（fullscreen 默认 0；卡片默认 24）
+    // ★ 2026-12-06：**锚点**（不给 = 居中）。给了就把卡片贴在这个窗口坐标上（自动夹在客户区内）——
+    //   用于"点色块就地弹一个小面板"这类浮层（用户："你这浮层怎么居中去了，怎么不是 edit 那种浮层"）。
+    pri float anchorX = -1.0, anchorY = -1.0
 
     // ==================== 标题行 ====================
     pri string title = ""
@@ -145,6 +148,8 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable {
         if fullscreen { defPad = 0.0; defRadius = 0.0 }
         edgePad = _float(opts.get("pad", defPad))
         radius = _float(opts.get("radius", defRadius))
+        anchorX = _float(opts.get("anchor_x", -1.0))
+        anchorY = _float(opts.get("anchor_y", -1.0))
 
         // 标题行
         title = _str(opts.get("title", ""))
@@ -209,6 +214,12 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable {
     // 应用级按键钩子（见字段处说明）；ESC 仍由框架先处理，钩子只接其余按键 ✓
     func on_key(func(Event):bool cb) { onKey = cb }
     func set_scrim(int a) { scrimA = a; core.markFrameRedraw() }
+    // 运行时改锚点（负值 = 恢复居中）—— 浮层是单例复用时要能换位置 ✓
+    func set_anchor(float ax, float ay) {
+        anchorX = ax; anchorY = ay
+        layout()
+        core.markFrameRedraw()
+    }
     func set_fullscreen(bool f) {
         if fullscreen == f { return }
         fullscreen = f
@@ -287,8 +298,16 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable {
             ph = maths.min(cardH, hh - 2.0 * edgePad)
             if pw < 1.0 { pw = ww }
             if ph < 1.0 { ph = hh }
-            px = (ww - pw) * 0.5
-            py = (hh - ph) * 0.5
+            if anchorX >= 0.0 or anchorY >= 0.0 {
+                // 锚点模式：贴着 (anchorX, anchorY) 画，并夹在客户区内（右下角弹不出来时不会跑到屏外）
+                float wantX = if anchorX >= 0.0 then anchorX else (ww - pw) * 0.5
+                float wantY = if anchorY >= 0.0 then anchorY else (hh - ph) * 0.5
+                px = maths.clamp(wantX, edgePad, maths.max(edgePad, ww - pw - edgePad))
+                py = maths.clamp(wantY, edgePad, maths.max(edgePad, hh - ph - edgePad))
+            } else {
+                px = (ww - pw) * 0.5
+                py = (hh - ph) * 0.5
+            }
         }
         _sync_body(0.0)
         _sync_kids(0.0)
@@ -578,14 +597,14 @@ func _opt_keys(): Array[string] {
     return ["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
             "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
             "bg_color", "border_color", "text_color", "close_hover_color",
-            "dismiss_on_scrim", "visible"]
+            "dismiss_on_scrim", "visible", "anchor_x", "anchor_y"]
 }
 
 // 工厂
 @optkeys(["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
           "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
           "bg_color", "border_color", "text_color", "close_hover_color",
-          "dismiss_on_scrim", "visible"])
+          "dismiss_on_scrim", "visible", "anchor_x", "anchor_y"])
 export func createOverlayDialog(Dict opts): OverlayDialog {
     OverlayDialog d = new OverlayDialog()
     d.set(opts)
