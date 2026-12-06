@@ -1,0 +1,80 @@
+// test_tree_inline_edit.leno —— TreeView 行内编辑（重命名 / 新建命名）回归（2026-12-06）
+//
+// 需求：LenoIDE 的「重命名 / 新建文件 / 新建文件夹」不再弹浮层输入框，改为**树内 Edit**。
+// 实现照 Table 的内嵌 Edit：Edit 叠在被编辑的那一行上，Enter 提交 / Esc 取消 / 点外面提交。
+//
+// 本测试钉住：
+//   ① begin_rename(id) 进入编辑态
+//   ② Enter ⇒ 提交回调（节点 id + 文本），退出编辑态，节点文字写回
+//   ③ Esc ⇒ 取消回调，退出编辑态，节点文字不变
+//   ④ 点编辑框外 ⇒ 提交（与 Table 同口径）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_tree_inline_edit.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, TreeView, Scancode)
+
+int gFail = 0
+int gCommitCount = 0
+int gCancelCount = 0
+int gCommitId = -99
+int gCancelId = -99
+string gCommitText = ""
+
+func check(bool c, string w) {
+    if c { print("[PASS] " + w + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + w + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "tree inline edit", w: 640, h: 400})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+
+    TreeView tv = win.addTreeView({x: 20, y: 20, w: 300, h: 320,
+        items: [{text: "a.leno"}, {text: "b.leno"}]})
+    tv.on_edit_commit(func(int id, string t) {
+        gCommitCount = gCommitCount + 1
+        gCommitId = id; gCommitText = t
+    })
+    tv.on_edit_cancel(func(int id) {
+        gCancelCount = gCancelCount + 1
+        gCancelId = id
+    })
+    int wid = win.getID()
+
+    // ① 进入编辑
+    win.addTimerOnce(150, func() {
+        check(tv.begin_rename(1), "begin_rename(1) 成功")
+        check(tv.is_editing(), "进入编辑态")
+    })
+    // ② Enter 提交
+    win.addTimerOnce(300, func() { SDL3.testKeyDown(wid, Scancode.RETURN) })
+    win.addTimerOnce(500, func() {
+        check(not tv.is_editing(), "Enter 后退出编辑态")
+        check(gCommitCount == 1 and gCommitId == 1, "Enter ⇒ 提交回调收到节点 id")
+        check(gCommitText == "a.leno", "提交文本 = 原标题（实际：" + gCommitText + "）")
+        check(tv.get_node(1).text == "a.leno", "节点文字保留")
+    })
+    // ③ Esc 取消
+    win.addTimerOnce(600, func() {
+        tv.begin_rename(2)
+        SDL3.testKeyDown(wid, Scancode.ESCAPE)
+    })
+    win.addTimerOnce(800, func() {
+        check(not tv.is_editing(), "Esc 后退出编辑态")
+        check(gCancelCount == 1 and gCancelId == 2, "Esc ⇒ 取消回调收到节点 id")
+        check(tv.get_node(2).text == "b.leno", "取消不改节点文字")
+    })
+    // ④ 点编辑框外面 ⇒ 提交
+    win.addTimerOnce(900, func() { tv.begin_rename(1) })
+    win.addTimerOnce(1000, func() { SDL3.testMouseAt(wid, 500.0, 300.0, true) })
+    win.addTimerOnce(1200, func() {
+        check(not tv.is_editing(), "点外面后退出编辑态")
+        check(gCommitCount == 2, "点外面 ⇒ 提交回调（实际次数 " + _str(gCommitCount) + "）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

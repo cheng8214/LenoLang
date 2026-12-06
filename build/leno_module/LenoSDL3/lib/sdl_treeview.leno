@@ -30,6 +30,7 @@ import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_menu.leno" as menu; use menu.MenuBar
+import "sdl_edit.leno" as edt; use edt.Edit   // 行内编辑（重命名 / 新建命名）—— 照 Table 的 _edit 模式
 import "sdl_image.leno" as img
 import "Containers" as ct          // 图标纹理缓存用 ct.ClockLRU（O(1) 命中 + 容量封顶 + 淘汰即销毁）
 
@@ -154,6 +155,14 @@ export struct TreeView impl Widget, Themeable, Tickable {
     pri func(int, float, float):void onContext
     pri func(int, bool):void onToggle
     pri func(int, bool):void onCheck
+    // ★ 2026-12-06：**行内编辑**（重命名 / 新建项的命名）—— 照 Table 的 `_edit` 模式：
+    //   Edit 叠在被编辑的那一行上，Enter 提交 / Esc 取消 / 点编辑框外面提交；
+    //   ⚠ 不用浮层对话框：LenoIDE 的「重命名 / 新建文件」原来弹 inputbox，用户要求改成树内输入。
+    pri Edit? _edit
+    pri bool editing = false
+    pri int editId = -1                    // 正在编辑的节点 id
+    pri func(int, string):void onEditCommit
+    pri func(int):void onEditCancel
 
     pri func ensure_font() {
         if _font == null or not _font.ok {
@@ -477,6 +486,14 @@ export struct TreeView impl Widget, Themeable, Tickable {
             menu.registerContextMenu(ctxMenu)   // 登记（含面板嵌套场景），由窗口第二遍按窗口隔离绘制
         }
 
+        // ★ 行内编辑框（默认不画；begin_rename 时才叠到行上）—— 与 Table 的内嵌 Edit 同款
+        if _edit == null {
+            _edit = edt.createEdit({x: 0.0, y: 0.0, w: w, h: rowH, font_size: _fontSize,
+                                    border: false, draw_bg: true, radius: 2, pad_x: 6.0})
+        } else {
+            _edit.set_font_size(_fontSize)
+        }
+
         ensure_font()
         flatten()
         clamp_scroll()
@@ -485,6 +502,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
 
     // ==================== 设置方法 ====================
     func set_items(Array[Dict] ds) {
+        stop_edit()      // 结构重建 ⇒ 行内编辑静默结束（不回调，避免调用方重建时又收到"取消"）
         if ds is Array[Dict] { build_from_dicts(ds) }
         else { roots = [] }
         scroll = 0.0; phys.kill(); hover = -1; sel = -1; sel2 = []
@@ -498,6 +516,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
         flatten(); clamp_scroll()
     }
     func clear() {
+        stop_edit()
         roots = []
         scroll = 0.0; phys.kill(); hover = -1; sel = -1; sel2 = []; flatDirty = true; flatten()
     }
@@ -679,11 +698,30 @@ export struct TreeView impl Widget, Themeable, Tickable {
         }
         return {}
     }
+    // 改节点文字（行内编辑提交时内部用；应用侧"程序化改名"也可用）
+    func set_node_text(int id, string t) {
+        if set_text_r(roots, id, t) { flatDirty = true; core.markFrameRedraw() }
+    }
+    pri func set_text_r(Array[TreeViewNode] list, int id, string t): bool {
+        for list.len() to i {
+            if list[i].id == id { list[i].text = t; return true }
+            if set_text_r(list[i].children, id, t) { return true }
+        }
+        return false
+    }
     // 增删（支持懒加载）—— 原地递归修改树结构
     func add_child(int parentId, Dict d): int {
         int id = add_child_r(roots, parentId, d)
         if id >= 0 { flatDirty = true; flatten(); clamp_scroll() }
         return id
+    }
+    // ★ 2026-12-06：向**根层**追加一个节点（add_child 只认已存在的父节点 ⇒ 根层没有父可指）。
+    //   LenoIDE 的「新建文件/文件夹」在工程根下先插一个空文本占位行，再用行内 Edit 命名。
+    func add_root(Dict d): int {
+        TreeViewNode n = build_node(d, -1, 0)
+        roots.add(n)
+        flatDirty = true; flatten(); clamp_scroll()
+        return n.id
     }
     pri func add_child_r(Array[TreeViewNode] list, int parentId, Dict d): int {
         for list.len() to i {
@@ -711,6 +749,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
         return cp
     }
     func remove_node(int id) {
+        if editing and editId == id { stop_edit() }
         Array[TreeViewNode] out = []
         for roots.len() to i {
             TreeViewNode c = remove_r(roots[i], id)
@@ -736,6 +775,59 @@ export struct TreeView impl Widget, Themeable, Tickable {
     //   箭头展开/勾选框不触发（那是它们自己的语义）。
     pri func(int):void onClick
     func on_click(func(int):void cb) { onClick = cb }
+
+    // ==================== 行内编辑（重命名 / 新建项的命名）====================
+    // 打开行内编辑：Edit 叠在该节点/行的文字区上，初始文本 = 节点文字（全选，直接输入即替换）。
+    //   Enter 提交、Esc 取消、点编辑框外面提交 —— 与 Table 的单元格编辑同口径。
+    //   返回 false = 节点不存在 / 编辑框不可用。
+    func begin_rename(int id): bool {
+        if _edit == null { return false }
+        TreeViewNode n = find(id)
+        if n.id < 0 { return false }
+        _select(id, false)              // 高亮 + 滚入视野
+        editing = true
+        editId = id
+        _edit.set_font_size(_fontSize)
+        _edit.set_text(n.text)
+        _edit.select_all()
+        _edit.focus()
+        core.markFrameRedraw()
+        return true
+    }
+    func is_editing(): bool { return editing }
+    // 提交：回调 (节点 id, 新文本)。⚠ 先退出编辑态再回调 ——
+    //   应用常在回调里 set_items 重建树（新建文件后刷新），编辑态必须已经收干净。
+    func on_edit_commit(func(int, string):void cb) { onEditCommit = cb }
+    // 取消（Esc）：回调 (节点 id)，节点文字保持原样
+    func on_edit_cancel(func(int):void cb) { onEditCancel = cb }
+    pri func commit_edit() {
+        if not editing { return }
+        string t = ""
+        if _edit != null { t = _edit.get_text() }
+        int id = editId
+        editing = false; editId = -1
+        if _edit != null { _edit.blur() }   // 停光标闪烁定时器（否则每 500ms 空跑重绘）
+        if id >= 0 { set_text_r(roots, id, t); flatDirty = true }
+        focus()                             // 编辑结束：键盘交还树（方向键继续可用）
+        core.markFrameRedraw()
+        if onEditCommit != null { onEditCommit(id, t) }
+    }
+    pri func cancel_edit() {
+        if not editing { return }
+        int id = editId
+        editing = false; editId = -1
+        if _edit != null { _edit.blur() }
+        focus()
+        core.markFrameRedraw()
+        if onEditCancel != null { onEditCancel(id) }
+    }
+    // 静默结束编辑（节点/整树被重建、控件销毁时用：不触发任何回调）
+    pri func stop_edit() {
+        if not editing { return }
+        editing = false; editId = -1
+        if _edit != null { _edit.blur() }
+        core.markFrameRedraw()
+    }
 
     // ==================== 焦点与键盘（供窗口的"焦点链"调用 ✓ 2026-10-13 第七批）====================
     //   语义：↑/↓ 在**可见行**里移动（`flatten()` 出来的 `flatIds` ✓）、Home/End 首末、
@@ -784,13 +876,18 @@ export struct TreeView impl Widget, Themeable, Tickable {
     func on_check(func(int, bool):void cb) { onCheck = cb }
 
     // ==================== 右键菜单接入 ====================
-    func set_window(int ww, int hh) { winW = ww; winH = hh; ctxMenu?.setWindowSize(ww, hh) }
+    func set_window(int ww, int hh) {
+        winW = ww; winH = hh
+        ctxMenu?.setWindowSize(ww, hh)
+        _edit?.set_window_size(ww, hh)
+    }
     // ★ Widget 接口：窗口 resize 时自动同步尺寸到内部菜单
     func on_window_resize(int ww, int hh) { set_window(ww, hh) }
     // 记录所属窗口句柄，供内嵌右击菜单按窗口隔离绘制
     func set_window_handle(Ptr[u8] hwnd) {
         _hwnd = hwnd
         ctxMenu?.setWindowHandle(hwnd)
+        _edit?.set_window(hwnd)          // 内嵌 Edit 的 IME 候选框定位也要窗口句柄
     }
     func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_handle(): int { return ctxHandle }
@@ -810,11 +907,43 @@ export struct TreeView impl Widget, Themeable, Tickable {
         if ctxMenuEnabled and ctxMenu != null and ctxMenu.isOpen() {
             if ev.isMouseButtonDown() and ev.mouseButton() == 3 {
                 var[float, float](_ctx_mx, _ctx_my) = ev.mousePos()
-                if contains(_ctx_mx, _ctx_my) { open_ctx_menu(_ctx_mx, _ctx_my) }
+                if contains(_ctx_mx, _ctx_my) {
+                    // ★ 2026-12-06：换节点/空白重开前**按新目标重建菜单**（同 Table 的 open_ctx_menu）——
+                    //   此前只挪位置不回调 onContext ⇒ 在空白处右击仍显示上一个节点的菜单 ✗
+                    int ctxId = _id_at(_ctx_mx, _ctx_my)
+                    if ctxId >= 0 { _select(ctxId, false) }
+                    if onContext != null { onContext(ctxId, _ctx_mx, _ctx_my) }
+                    open_ctx_menu(_ctx_mx, _ctx_my)
+                }
                 else { ctxMenu.close() }
                 return
             }
             ctxMenu.process(ev)
+            return
+        }
+
+        // ★ 2026-12-06：**行内编辑中** —— 事件先给 Edit（口径照 Table 的 editing 分支）：
+        //   Edit 自己的右击菜单优先 → 弹层捕获区（别人开的弹层）→ Enter 提交 / Esc 取消 / 点外面提交。
+        var[float, float](mx, my) = ev.mousePos()
+        if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
+
+        if editing {
+            if _edit != null and _edit.isContextMenuOpen() { _edit.process(ev); return }
+            if core.inPopupCapture(mx, my) { return }
+            if _edit != null {
+                _edit.process(ev)
+                if ev.isKeyDown() and (ev.scancode() == core.Scancode.RETURN
+                                       or ev.scancode() == core.Scancode.KP_ENTER) {
+                    commit_edit()
+                }
+                eif ev.isDismissKey() {
+                    cancel_edit()
+                    ev.consumeDismiss()     // 这一层已用掉 Esc ⇒ 别让主循环接着关窗口
+                }
+                eif ev.isMouseButtonDown() {
+                    if not _edit.contains(mx, my) { commit_edit() }
+                }
+            }
             return
         }
 
@@ -823,8 +952,6 @@ export struct TreeView impl Widget, Themeable, Tickable {
         //   ⚠ Enter/Space 归**窗口**（它统一调 `activate()` ✓）⇒ 这里只处理方向/展开键 ✗
         if focused and ev.isKeyDown() { nudge_tree(ev.scancode()) }
 
-        var[float, float](mx, my) = ev.mousePos()
-        if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
         if core.inPopupCapture(mx, my) { return }
 
         if ev.isMouseButtonUp() and draggingScroll { draggingScroll = false; return }
@@ -894,6 +1021,11 @@ export struct TreeView impl Widget, Themeable, Tickable {
         }
 
         if ctxMenuEnabled and ctxMenu != null and ev.isMouseButtonDown() and ev.mouseButton() == 3 {
+            // ★ 2026-12-06 修复：**只认控件内**的右击（同 Table/ListBox）——
+            //   事件是窗口**广播**给所有控件的 ⇒ 少了这个守卫，在编辑器/终端等任何控件上右击
+            //   都会弹出树的右键菜单（用户实测："菜单从 tree 穿透到任何控件上了"）。
+            //   空白处（id = -1）仍照旧回调并弹菜单，只是"空白"限定在树自己的矩形里。
+            if not contains(mx, my) { return }
             int id = _id_at(mx, my)
             if id >= 0 { _select(id, false) }
             // ★ 2026-12-06：**空白处也回调**（id = -1）并弹菜单 —— 资源管理器要在树下方
@@ -1066,7 +1198,8 @@ export struct TreeView impl Widget, Themeable, Tickable {
                     checkOff = checkOff + imgSize + imgGap   // 文字右移，给图标让位
                 }
             }
-            if _font != null and _font.ok {
+            bool editRow = editing and id == editId
+            if _font != null and _font.ok and not editRow {
                 float tx = x + padX + depth * _indent + 16.0 + checkOff + 4.0
                 float th = textH
                 Color tcR = txtColor
@@ -1096,6 +1229,29 @@ export struct TreeView impl Widget, Themeable, Tickable {
                 } else {
                     r.drawText(_font, flatText[i], r.snapX(tx), ty, tcR)
                 }
+            }
+        }
+
+        // ★ 2026-12-06：行内编辑框叠在正在编辑的那一行上（照 Table：行文字跳过、最后统一画 Edit）
+        if editing and _edit != null {
+            int erow = flat_row_of(editId)
+            if erow >= 0 and erow < flatDepth.len() {
+                float erowY = r.snapY(y - dispY() + erow * rowH)
+                int edepth = flatDepth[erow]
+                float echeck = if showCheck then 18.0 else 0.0
+                float ex = x + padX + edepth * _indent + 16.0 + echeck + 4.0
+                string eimg = flatImage[erow]
+                if eimg != "" {
+                    float eisz = _imgSize
+                    if eisz <= 0.0 { eisz = rowH - 8.0 }
+                    ex = ex + eisz + imgGap
+                }
+                ex = ex + 4.0
+                float ew = x + w - padX - 12.0 - ex
+                if ew < 48.0 { ew = 48.0 }
+                _edit.set_pos(ex, erowY + 1.0)
+                _edit.set_size(ew, rowH - 2.0)
+                _edit.render(r)
             }
         }
 
@@ -1134,7 +1290,9 @@ export struct TreeView impl Widget, Themeable, Tickable {
     }
 
     func dispose() {
+        stop_edit()
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
+        _edit?.dispose(); _edit = null
         ctxMenu?.dispose(); ctxMenu = null
         // 纹理缓存仅丢弃引用（**不 clear**，也就**不触发 on_evict 销毁**）：其由所属渲染器在
         // 销毁时统一释放，此处再 SDL_DestroyTexture 会造成 double-free/崩溃
@@ -1156,6 +1314,7 @@ func applyTheme(Theme t) {
     markColor = t.txtOnAccent
     // 同步内嵌右键菜单的配色
     ctxMenu?.applyTheme(t)
+    _edit?.applyTheme(t)
 }
 }
 

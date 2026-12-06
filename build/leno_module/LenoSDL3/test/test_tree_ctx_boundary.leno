@@ -1,0 +1,69 @@
+// test_tree_ctx_boundary.leno —— TreeView 右键菜单的**边界**回归（2026-12-06）
+//
+// 事故：TreeView 加了"空白处也回调 onContext"之后，右键分支漏了 `contains` 守卫。
+//   事件是窗口**广播**给所有控件的 ⇒ 在编辑器/终端等**任何控件**上右击，都会弹出树的
+//   右键菜单（LenoIDE 用户实测："菜单从 tree 穿透到任何控件上了"，截图里资源管理器的
+//   「新建文件/新建文件夹/刷新」浮在编辑器中间）。
+//
+// 本测试钉住三条：
+//   ① 树外右击 ⇒ 树菜单**不**弹、on_context 不回调
+//   ② 树内节点右击 ⇒ 弹，on_context 收到节点 id
+//   ③ 树内空白右击 ⇒ 弹，on_context 收到 -1（且菜单开着换位置时也会按新目标重建）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_tree_ctx_boundary.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, TreeView, MenuBar)
+
+int gFail = 0
+int gCtxId = -99
+
+func check(bool c, string w) {
+    if c { print("[PASS] " + w + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + w + "\n") }
+}
+
+func checkOpen(TreeView tv, bool want) {
+    var cm = tv.get_context_menu()
+    bool opened = false
+    if cm is MenuBar => mb { opened = mb.isOpen() }
+    check(opened == want, (if want then "菜单已弹出" else "菜单没弹出") + "（期望 " + (if want then "弹" else "不弹") + "）")
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "tree ctx boundary", w: 700, h: 420})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+
+    TreeView tv = win.addTreeView({x: 20, y: 20, w: 220, h: 360, context_menu: true,
+        items: [{text: "a.leno"}, {text: "b.leno"}]})
+    var cm = tv.get_context_menu()
+    if cm is MenuBar => mb {
+        mb.addContextItem(tv.get_context_handle(), {"label": "新建文件", "id": "new"})
+        mb.addContextItem(tv.get_context_handle(), {"label": "刷新", "id": "refresh"})
+    }
+    tv.on_context(func(int id, float mx, float my) { gCtxId = id })
+    // 右侧的"其它控件"（相当于编辑器/终端）
+    win.addLabel({text: "editor", x: 300, y: 60})
+    int wid = win.getID()
+
+    win.addTimerOnce(150, func() { SDL3.testRightClickAt(wid, 460.0, 200.0) })   // 树外
+    win.addTimerOnce(400, func() {
+        checkOpen(tv, false)
+        check(gCtxId == -99, "树外右击不应回调 on_context")
+    })
+    win.addTimerOnce(500, func() { SDL3.testRightClickAt(wid, 90.0, 40.0) })     // 树内节点
+    win.addTimerOnce(750, func() {
+        checkOpen(tv, true)
+        check(gCtxId >= 0, "树内节点右击 ⇒ on_context 收到节点 id")
+    })
+    win.addTimerOnce(850, func() { SDL3.testRightClickAt(wid, 90.0, 330.0) })    // 树内空白（菜单开着，换位置重开）
+    win.addTimerOnce(1100, func() {
+        checkOpen(tv, true)
+        check(gCtxId == -1, "树内空白右击 ⇒ on_context 收到 -1")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}
