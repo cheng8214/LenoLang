@@ -75,7 +75,7 @@ use tvlib.TreeView
 import "sdl_tooltip.leno" as tip
 import "sdl_toast.leno" as tst       // 轻提示（2026-10-30）：与 tip 同构的全局浮层，挂在本文件的固定层上 ✓
 import "sdl_widget.leno" as wgt
-use wgt.(Widget, HitTest, KeyNav)
+use wgt.(Widget, HitTest, KeyNav, Focusable)
 import "sdl_chart.leno" as cht
 use cht.(BarChart, LineChart, PieChart)
 import "sdl_theme.leno" as theme
@@ -1706,6 +1706,12 @@ export struct Window {
             case is Edit { if w.is_focusable() { out.add(w) } }
             case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if w.is_focusable() { out.add(w) } }
         }
+        // ★ 2026-12-06：自定义复合控件通过 Focusable 上报"真正接收键盘的控件"（一般是内嵌 Edit）
+        //   —— 不认识的类型也能进焦点链；返回自己 = 没有可聚焦子控件（忽略，防成环）。
+        if w is Focusable => f {
+            var ft = f.focus_target()
+            if ft != w { _collectFocus(ft, out) }
+        }
         _collectChildren(w, out)
     }
 
@@ -1767,11 +1773,6 @@ export struct Window {
             case is ScrollView {
                 var c = w._content
                 if c is Widget { _collectFocus(c, out) }
-            }
-            // ★ 2026-12-06：SpinBox 的焦点在**内嵌 Edit** 上（键盘只投焦点控件后必须能收集到它）
-            case is SpinBox {
-                var se = w.edit_widget()
-                if se is Widget { _collectFocus(se, out) }
             }
             case is Card {
                 var cw = w.content_widget()

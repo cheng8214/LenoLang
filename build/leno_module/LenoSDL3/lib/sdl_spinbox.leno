@@ -5,7 +5,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Focusable)
 import "sdl_tooltip.leno" as tip
 import maths
 import strings   // 2026-10-02：数值解析改用 `to_codepoints`（一趟取码点，替代逐字符 slice ✓）
@@ -14,7 +14,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct SpinBox impl Widget, HitTest, Themeable {
+export struct SpinBox impl Widget, HitTest, Focusable, Themeable {
     float x = 0.0, y = 0.0, w = 140.0, h = 34.0
     pri float arrowW = 20.0            // 右侧箭头区宽度
     float minV = 0.0, maxV = 100.0, value = 0.0, step = 1.0
@@ -193,9 +193,14 @@ export struct SpinBox impl Widget, HitTest, Themeable {
     func contains(float mx, float my): bool {
         return mx >= x and mx <= x + w and my >= y and my <= y + h
     }
-    // ★ 2026-12-06：内嵌 Edit 供窗口焦点链收集 —— 键盘只投焦点控件后，
-    //   点进 SpinBox 必须把焦点记到**里面那个 Edit** 上，文字才会输进去。
-    func edit_widget(): Edit? { return edit }
+    // ★ 2026-12-06：焦点上报（Focusable）—— 真正接收键盘的是内嵌 Edit；
+    //   键盘只投焦点控件后，点进 SpinBox 必须把焦点记到它身上，文字才输得进去。
+    //   没有内嵌 Edit 时返回自己（窗口会忽略 ⇒ 不进焦点链）。
+    func focus_target(): Widget {
+        var e = edit
+        if e is Widget { return e }
+        return self
+    }
 
     // ==================== 交互 ====================
     func process(Event ev) {

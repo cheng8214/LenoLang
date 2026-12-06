@@ -11,10 +11,34 @@
 //   ③ 鼠标捕获：在 A 按下后拖到 B 上松开，移动/松开仍归 A
 //   ④ 键盘只投焦点控件：焦点在 ed1 时按 ←，ed2 的光标不能动
 //   ⑤ SpinBox 的焦点落在**内嵌 Edit** 上（键盘只投焦点控件后文字才输得进去）
+//   ⑥ 自定义复合控件实现 Focusable ⇒ 窗口也能把焦点交给它内嵌的 Edit
 import "SDL3" as SDL3
-use SDL3.(Event, Renderer, HBox, VBox, Edit, SpinBox, Widget, HitTest, Scancode)
+use SDL3.(Event, Renderer, HBox, VBox, Edit, SpinBox, Widget, HitTest, Focusable, Scancode)
 
 int gFail = 0
+
+// 自定义复合控件：内部塞一个 Edit，通过 Focusable 上报它（模拟第三方控件）
+export struct MyBox impl Widget, HitTest, Focusable {
+    float x = 0.0, y = 0.0, w = 100.0, h = 40.0
+    Edit inner
+    func get_w(): float { return w }
+    func get_h(): float { return h }
+    func set_pos(float px, float py) {
+        x = px; y = py
+        inner.set_pos(px + 2.0, py + 4.0)
+    }
+    func set_size(float sw, float sh) {
+        w = sw; h = sh
+        inner.set_size(sw - 4.0, sh - 8.0)
+    }
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + w and my >= y and my <= y + h
+    }
+    func focus_target(): Widget { return inner }
+    func process(Event ev) { inner.process(ev) }
+    func render(Renderer r) { inner.render(r) }
+    func dispose() { inner.dispose() }
+}
 
 func check(bool c, string w) {
     if c { print("[PASS] " + w + "\n") }
@@ -69,6 +93,11 @@ main() {
     row2.add(ed2, {basis: 200, shrink: 0})
     row2.add(spin, {basis: 140, shrink: 0})
     root.add(row2, {basis: 40, shrink: 0})
+
+    var row3 = SDL3.createHBox({w: 700, h: 60, pad_x: 0, pad_y: 0, spacing: 0})
+    var comp = new MyBox(inner = SDL3.createEdit({text: "cmp"}))
+    row3.add(comp, {basis: 200, shrink: 0})
+    root.add(row3, {basis: 60, shrink: 0})
 
     win.setRoot(root)     // 根布局 ⇒ 窗口会调 root.process（容器在这里做命中路由）
     int wid = win.getID()
@@ -129,11 +158,18 @@ main() {
     // ⑤ SpinBox 的焦点在内嵌 Edit 上
     win.addTimerOnce(2200, func() { SDL3.testMouseAt(wid, 450.0, 120.0, true) })
     win.addTimerOnce(2400, func() {
-        var se = spin.edit_widget()
-        if se is Edit => e2 {
+        var st = spin.focus_target()
+        if st is Edit => e2 {
             check(e2.is_focused(), "SpinBox：点进去后内嵌 Edit 聚焦")
         }
         check(not ed1.is_focused(), "SpinBox：原 ed1 已 blur")
+    })
+
+    // ⑥ 自定义复合控件（Focusable）⇒ 焦点落在它内嵌的 Edit 上
+    win.addTimerOnce(2450, func() { SDL3.testMouseAt(wid, 100.0, 170.0, true) })
+    win.addTimerOnce(2650, func() {
+        check(comp.inner.is_focused(), "Focusable：自定义复合控件把焦点交给内嵌 Edit")
+        check(not ed1.is_focused(), "Focusable：原 ed1 已 blur")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

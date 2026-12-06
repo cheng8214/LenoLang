@@ -42,3 +42,12 @@ export face HitTest {
 export face KeyNav {
     func key_nav_enabled(): bool
 }
+
+// ★ 2026-12-06：**可选**的焦点上报 —— 自定义复合控件告诉窗口"真正接收键盘的是我里面那个控件"
+//   （通常是内嵌 Edit）。窗口焦点链会递归收集它 ⇒ 点进自定义复合控件也能正确聚焦、键盘只投焦点控件
+//   之后文字仍输得进去。
+//   · 没有可聚焦子控件时**返回自己**（窗口会忽略"自己" ⇒ 不再往下找）
+//   · 返回的内建控件（Edit/Button/…）窗口会自动 focus/blur；自定义控件请返回内部那个内建 Edit
+export face Focusable {
+    func focus_target(): Widget
+}
