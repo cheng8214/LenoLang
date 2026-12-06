@@ -108,6 +108,22 @@ export func createModelessDialog(Dict style): Window {
         return win
     }
     win._dialogHidden = true
+    // ★ 2026-12-06（用户实测）：非模态框也要建立 **OS 拥有者关系**（与 runModal 同口径）。
+    //   症状：下载窗口打开后点主窗口 ⇒ 下载窗口沉到主窗口后面，像"不见了"✗。
+    //   非模态相对模态只该差"不吞主窗口事件"；z 序仍应由 OS 保证 ——
+    //   被拥有的窗口恒在拥有者之上，不依赖 raise() 的事件时序 ✓
+    //   ⚠ 拥有者隐藏时（收进托盘）不设：被拥有的窗口会跟着一起消失 ⇒ 记账、等它可见再补
+    Ptr[u8] ph = wnd.modalParentHandle(win.getID())
+    if ph != null and win.getHandle() != null {
+        if core.isWindowHidden(ph) {
+            wnd.setModalPendingParent(win.getID(), ph)
+        } else if core.setWindowParent(win.getHandle(), ph) {
+            // 父窗口置顶 ⇒ 对话框也必须置顶（否则仍在非 topmost 带，照样被盖 ✓）
+            if (core.getWindowFlags(ph) & WindowFlag.ALWAYS_ON_TOP) != 0 {
+                win.setAlwaysOnTop(true)
+            }
+        }
+    }
     return win
 }
 
