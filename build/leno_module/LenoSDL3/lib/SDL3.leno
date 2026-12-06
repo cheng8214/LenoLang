@@ -345,6 +345,9 @@ export func tipClear()                              { tip.tipClear() }
 // 带**归属者**的版本（推荐）：气泡归 owner，别处清不掉，只受 `tipClearEx(owner)` 管 ✓
 //   on_hover 这类"手动弹气泡"的回调必须用它 —— 用无条件 tipClear 会把别人的提示一起清掉 ✗
 export func tipReportEx(string owner, string text, float ax, float ay) { tip.tipReportEx(owner, text, ax, ay) }
+// 应用**主动**弹气泡（如异步 LSP hover）时，没有真实 mouse motion 帮你设置窗口 ID ⇒ 要自己设，
+//   否则 tipRender 因 `wid != _tipWindowId` 直接跳过绘制。真实 motion 时会由 Window 再设一遍。
+export func tipSetWindow(int wid) { tip.tipSetWindow(wid) }
 export func tipClearEx(string owner)                { tip.tipClearEx(owner) }
 export func tipOwner(): string                       { return tip.tipOwner() }
 // 诊断：提示气泡当前是否已显示 / 当前文本（排障"没弹出来"用 ✓）

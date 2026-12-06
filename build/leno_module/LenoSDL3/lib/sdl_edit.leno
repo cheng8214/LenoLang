@@ -208,6 +208,12 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int compFirst = 0
     // 鼠标当前停在**哪一条装饰**上（-1 = 没有）：同一装饰内移动用 tipKeep，不重置延迟
     pri int hovDeco = -1
+    // ★ 2026-12-06：异步悬停（LSP hover）用的"鼠标在文本哪个位置"回调。
+    //   只在**行列变化**时回调一次（鼠标在同一字符内微动不重复触发）；离开文本传 (-1,-1)。
+    //   默认 null ⇒ 老行为零变化。
+    pri func(int, int, float, float):void onHoverPos = null
+    pri int hovLine = -1
+    pri int hovCol = -1
 
     // ==================== 代码折叠（2026-12-06）====================
     // 模型照 Monaco/VS Code 的 **indentation folding**：不解析语法树，只看缩进 ——
@@ -1188,6 +1194,53 @@ _drawBorder = opts.get("border", true)
         return [c0, c1]
     }
 
+    // 鼠标 (mx,my) 落在文本的哪个 [行, 列]（-1,-1 = 不在文本上）。
+    //   无副作用：**不能**用 pos_from_xy（那个会改光标/选区）。on_hover_pos 用它给应用报告位置。
+    //   ⚠ 行尾右侧空白不算命中（与 deco_at / VSCode 一致）
+    pri func cell_at(float mx, float my): Array[int] {
+        if _font == null or not _font.ok { return [-1, -1] }
+        if mx < x or mx > x + w or my < y or my > y + h { return [-1, -1] }
+        if not multiline {
+            int lo = 0
+            int hi = text.len()
+            float relX = mx - x - padX + scrollX
+            if relX < 0 { return [-1, -1] }
+            while lo < hi {
+                int mid = (lo + hi + 1) / 2
+                if text_width_to(mid) <= relX { lo = mid } else { hi = mid - 1 }
+            }
+            if lo >= text.len() { return [-1, -1] }
+            return [0, lo]
+        }
+        float visW2 = w - padX * 2.0 - sb_width()
+        if wordWrap { visW2 = w - padX * 2.0 }
+        float gw2 = gutter_w()
+        float relX2 = mx - x - padX - gw2 + scrollX
+        float relY2 = my - y - padX + scrollY
+        if relY2 < 0 { relY2 = 0 }
+        rebuild_lines()
+        ensure_layout(visW2 - gw2)
+        if drCount == 0 { return [-1, -1] }
+        int di = _int(relY2 / lineHeight)
+        if di < 0 { di = 0 }
+        if di >= drCount { di = drCount - 1 }
+        int li = drLi[di]
+        int c0 = drC0[di]
+        int c1 = drC1[di]
+        int col = c0
+        if lines.len() > 0 and relX2 > 0 {
+            int lo2 = c0
+            int hi2 = c1
+            while lo2 < hi2 {
+                int mid2 = (lo2 + hi2 + 1) / 2
+                if line_width_to(li, mid2) - line_width_to(li, c0) <= relX2 { lo2 = mid2 } else { hi2 = mid2 - 1 }
+            }
+            col = lo2
+        }
+        if col >= c1 { return [-1, -1] }
+        return [li, col]
+    }
+
     // 鼠标点 (mx,my) 落在**哪一条装饰**上（返回下标；-1 = 没有）。
     //   ⚠ 不能复用 pos_from_xy：那个是"点击定位"，会**改光标/选区**；悬停探测必须无副作用。
     //   公开：应用可以自己做"点击装饰弹详情"，不必依赖内建 tooltip。
@@ -1328,6 +1381,9 @@ _drawBorder = opts.get("border", true)
 
     // 左键点击回调（默认 null = 不回调；终端用来把光标拽回末尾）
     func on_click(func():void cb) { onClick = cb }
+    // 鼠标停在文本某位置 ⇒ 回调 (行, 列, 屏幕 x, 屏幕 y)；离开或停在装饰提示上传 (-1,-1,...)
+    //   ⚠ 只在行列变化时回调（同一字符内微动不重复），异步请求由应用自己防抖
+    func on_hover_pos(func(int, int, float, float):void cb) { onHoverPos = cb }
     func set_placeholder(string p) { placeholder = p }
     func set_tip(string t) { _tip = t }
     func set_enabled(bool e) { enabled = e }
@@ -2098,10 +2154,29 @@ _drawBorder = opts.get("border", true)
                 if dIdx >= 0 { dTip = decorations[dIdx].hint }
                 if dTip != "" {
                     if dIdx != hovDeco { tip.tipReport(dTip, emx, emy) } else { tip.tipKeep(emx, emy) }
+                    // 诊断浮层优先：移到波浪线上就收掉 LSP hover 气泡
+                    if hovLine >= 0 {
+                        hovLine = -1; hovCol = -1
+                        if onHoverPos != null { onHoverPos(-1, -1, emx, emy) }
+                    }
                 } eif _tip != "" {
                     tip.tipReport(_tip, emx, emy)
                 }
                 hovDeco = dIdx
+                // 装饰没写专属提示 ⇒ 把位置报给应用（LSP hover 这类异步提示）
+                if dTip == "" and onHoverPos != null {
+                    var cell = cell_at(emx, emy)
+                    int hl = cell[0]
+                    int hc = cell[1]
+                    if hl != hovLine or hc != hovCol {
+                        hovLine = hl; hovCol = hc
+                        onHoverPos(hl, hc, emx, emy)
+                    }
+                }
+            } eif hovLine >= 0 {
+                // 鼠标离开文本 ⇒ 让应用收掉气泡
+                hovLine = -1; hovCol = -1
+                if onHoverPos != null { onHoverPos(-1, -1, emx, emy) }
             }
         }
 
