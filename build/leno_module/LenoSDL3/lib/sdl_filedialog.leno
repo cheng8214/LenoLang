@@ -124,13 +124,22 @@ func _buildFilters(Dict opts): Ptr[u8] {
     var lst = opts.get("filters", null)
     if lst == null { _filterMem = []; return null }
     if lst is Array {
-    int n = lst.len()
-    if n == 0 { _filterMem = []; return null }
+        // ★ 2026-12-06：只收合法项（{name, pattern} 的 Dict）。
+        //   之前对每项直接 `as Dict`，应用写成字符串数组时拿到 null ⇒ `f.get` 直接抛异常、
+        //   整个"打开文件"对话框打不开（实测 LenoIDE 的「打开工作区」就这么崩的）。
+        Array[Dict] okf = []
+        for lst as Array to e {
+            if e is Dict => dd {
+                if dd.has("pattern") { okf.add(dd) }
+            }
+        }
+        int n = okf.len()
+        if n == 0 { _filterMem = []; return null }
         Ptr[u8] arr = ffi.malloc(n * 16)
         _filterMem = [arr]
         int i = 0
         while i < n {
-            Dict f = lst[i] as Dict
+            Dict f = okf[i]
             string nm = f.get("name", "")
             string pt = _normPattern(f.get("pattern", ""))
             // name 缓冲：按 UTF-8 真实字节数 +1 终止符；显式写 0 确保 null 结尾
