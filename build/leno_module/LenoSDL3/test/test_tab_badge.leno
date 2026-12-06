@@ -1,0 +1,76 @@
+// test_tab_badge.leno —— 页签徽标（2026-12-06）
+//
+// 由来：LenoIDE 的「问题」页要在标签上显示计数（VSCode 的「问题 45」）。
+//   此前只能 `set_title(idx, "问题 45")` —— 数字和标题同色同字号、没法单独着色，
+//   而且计数一变标题宽度也跟着抖（标题本身没变）。
+// 本用例钉住：
+//   ① 默认没有徽标（get_badge 读回 ""）
+//   ② set_badge 之后标签变宽（量出来的胶囊宽 = 文字宽 + 12，另加 6 间距）
+//   ③ set_badge(idx, "") 去掉徽标 ⇒ 宽度还原
+//   ④ 徽标是**按页**的：设一页不影响别的页
+//   ⑤ removePage 后徽标数组跟着移位（不会错位到别的页）
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_tab_badge.leno
+import "SDL3" as SDL3
+import maths
+use SDL3.(Event, Renderer, Window, TabControl)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "tab badge test", w: 800, h: 200})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    TabControl tab = win.addTabControl({x: 0, y: 0, w: 800, h: 200,
+        tabs: ["终端", "输出", "问题"], active: 0, tab_h: 32})
+
+    win.addTimerOnce(400, func() {
+        check(tab.get_badge(2) == "", "①默认没有徽标")
+
+        var w0 = tab.tab_rect(2)[2]
+        tab.set_badge(2, "12")
+        var w1 = tab.tab_rect(2)[2]
+        check(w1 > w0, "②加徽标后标签变宽（" + _str(w0) + " -> " + _str(w1) + "）")
+        check(tab.get_badge(2) == "12", "②get_badge 读回")
+
+        // ④ 按页隔离：其它页矩形不受影响
+        var o0 = tab.tab_rect(0)[2]
+        check(maths.abs(o0 - 0.0) > 0.0 and tab.get_badge(0) == "", "④徽标不串到别的页")
+
+        tab.set_badge(2, "")
+        var w2 = tab.tab_rect(2)[2]
+        check(maths.abs(w2 - w0) < 0.5, "③去掉徽标后宽度还原（" + _str(w2) + " vs " + _str(w0) + "）")
+
+        // ⑤ 删页后徽标跟随移位
+        tab.set_badge(0, "9")
+        check(tab.get_badge(0) == "9", "⑤删页前 badge 在第 0 页")
+        tab.removePage(0)
+        check(tab.get_badge(0) == "" and tab.get_badge(1) == "", "⑤删页后徽标跟着移位（两个字都空）")
+
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

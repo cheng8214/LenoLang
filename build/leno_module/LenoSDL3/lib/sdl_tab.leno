@@ -124,6 +124,16 @@ export struct TabControl impl Widget, Themeable, Tickable {
     pri func(int):void onClose
     pri int hoverClose = -1    // 悬停的关闭按钮索引，-1 无
 
+    // ★ 2026-12-06：**页签徽标**（`set_badge(idx, "45")`）—— 标题右侧的小胶囊数字。
+    //   为什么要它：VSCode 的「问题 45」就是这种；此前只能把计数拼进标题文字
+    //   （`set_title(idx, "问题 45")`）⇒ 数字和标题同色同字号、没法单独上色，
+    //   而且计数变化会把标题宽度也一起抖（标题本身没变 ✗）。
+    //   ⚠ **默认关闭**：`_tabBadges` 全空 ⇒ 不画胶囊、不占标签宽度（老应用宽度/观感零变化 ✓）。
+    pri Array[string] _tabBadges = []
+    pri Color badgeBgColor = #E9EBF0FF     // 胶囊底
+    pri Color badgeTxtColor = #4B5563FF    // 数字色
+    pri float badgeH = 16.0                // 胶囊高度（宽按文字量出来 + 左右各 6）
+
     // ★ 2026-12-06：标签栏横向滚动（标签总宽超过控件宽时）
     //   以前是「等宽压缩」（每页 w/n）：标签一多就只剩几像素宽、文字全糊 ✗。
     //   现在保持自然宽度、整体平移 `_scrollX`，底部画一条横向滚动条；滚轮/拖拇指都能滚，
@@ -192,6 +202,16 @@ export struct TabControl impl Widget, Themeable, Tickable {
         if ts is Array[string] { newTabs = ts as Array[string] }
         bool samePages = (newTabs.len() == _tabs.len()) and (_pageLayouts.len() == newTabs.len())
         _tabs = newTabs
+        // 徽标（与 tabs 平行；不传 ⇒ 全部清空，与"标题也一起重设"同口径）
+        _tabBadges = []
+        for _tabs.len() to i { _tabBadges.add("") }
+        var bs = opts.get("badges", [])
+        if bs is Array[string] {
+            var bl = bs as Array[string]
+            for bl.len() to i {
+                if i < _tabBadges.len() { _tabBadges[i] = bl[i] }
+            }
+        }
         tabDirty = true   // 标签列表变化，宽度需重算
         // ★ 2026-10-13 修：**页数没变就不重建页容器** —— 原来每次 `set()` 都把 `pages/rel/_pageLayouts`
         //   整个清空 ✗ ⇒ "运行时改配色/字号"（`set(同 opts + 改一个颜色)`）会把**整页内容丢掉**：
@@ -325,6 +345,7 @@ export struct TabControl impl Widget, Themeable, Tickable {
     // 动态新增一页，返回新页索引
     func addPage(string title): int {
         _tabs.add(title)
+        _tabBadges.add("")
         pages.add([])
         rel.add([])
         _pageLayouts.add(new VBox())
@@ -332,6 +353,21 @@ export struct TabControl impl Widget, Themeable, Tickable {
         tabDirty = true
         return _tabs.len() - 1
     }
+
+    // 页签徽标（标题右侧的小胶囊数字）。`b` 传空串 = 去掉徽标。
+    func set_badge(int idx, string b) {
+        if idx < 0 or idx >= _tabs.len() { return }
+        while _tabBadges.len() <= idx { _tabBadges.add("") }
+        if _tabBadges[idx] == b { return }
+        _tabBadges[idx] = b
+        tabDirty = true                    // 宽度变了 ⇒ 标签矩形要重算
+        core.markFrameRedraw()
+    }
+    func get_badge(int idx): string {
+        if idx < 0 or idx >= _tabBadges.len() { return "" }
+        return _tabBadges[idx]
+    }
+    func set_badge_color(Color bg, Color fg) { badgeBgColor = bg; badgeTxtColor = fg; core.markFrameRedraw() }
     // 从某页移除子控件
     func removeFromPage(int page, Widget c) {
         if page < 0 or page >= pages.len() { return }
@@ -349,6 +385,7 @@ export struct TabControl impl Widget, Themeable, Tickable {
         _pageLayouts.remove(idx)
         _hasLayout.remove(idx)
         if _tabIcons.len() > idx { _tabIcons.remove(idx) }
+        if _tabBadges.len() > idx { _tabBadges.remove(idx) }
         if _iconTex.len() > idx { _iconTex.remove(idx) }
         if _iconLoaded.len() > idx { _iconLoaded.remove(idx) }
         if _active >= _tabs.len() { _active = _tabs.len() - 1 }
@@ -544,7 +581,13 @@ export struct TabControl impl Widget, Themeable, Tickable {
             float iw = if has_icon(i) then tabIconSize + 6.0 else 0.0
             // closable：右侧留出 × 的位置（14 宽 + 6 间距）
             float cw = if closable then 20.0 else 0.0
-            tw = _tw + 28.0 + iw + cw
+            // 徽标：胶囊宽 = 文字宽 + 左右各 6，另加 6 的间距（口径与 render 一致 ✓）
+            float bw = 0.0
+            if i < _tabBadges.len() and _tabBadges[i] != "" {
+                var[float, float](btw, _bth) = _font.measureString(_tabBadges[i])
+                bw = btw + 12.0 + 6.0
+            }
+            tw = _tw + 28.0 + iw + cw + bw
             if tw < 48.0 { tw = 48.0 }
             tabW.add(tw)
         }
@@ -783,28 +826,57 @@ export struct TabControl impl Widget, Themeable, Tickable {
 
             // 标签文字（居中裁剪）—— `show_header:false` 时**必须跳过** ✗
             // （否则文字会画到 `rr[1] + (0 - th)/2` = 标签栏上方；`tab_h:0` 那种"假隐藏"就是这么漏的）
-            if showHeader and _font != null and _font.ok and _tabs[i] != "" {
-                var[float, float](tw, th) = _font.measureString(_tabs[i])
-                // ★ 有图标时「图标 + 间距 + 文字」作为**整体**居中（2026-10-26 ✓）
-                bool hasI = has_icon(i)
-                float iw = if hasI then tabIconSize else 0.0
-                float gap = if hasI then 6.0 else 0.0
-                float totalW = iw + gap + tw
-                // closable：文字区避开右侧 ×（左侧留一半，视觉居中稍偏左）
-                float contentW = rr[2] - (if closable then 20.0 else 0.0)
-                float bx = rr[0] + (contentW - totalW) / 2.0
-                float ty = rr[1] + (rr[3] - th) / 2.0
-                if hasI {
-                    var tex = tab_icon_tex(r, i)
-                    if tex != null {
-                        float iy = rr[1] + (rr[3] - tabIconSize) / 2.0
-                        // 落整像素：半像素偏移会让细线条被采样掉（和卡片图标同一个坑 ✓）
-                        r.drawTextureAt(tex, _float(maths.roundi(bx)), _float(maths.roundi(iy)),
-                                        tabIconSize, tabIconSize)
-                    }
-                    bx = bx + iw + gap
+            if showHeader and _font != null and _font.ok {
+                // 徽标（右侧小胶囊）：先量出来，标题区要给它让位
+                string btxt = ""
+                float bw = 0.0
+                if i < _tabBadges.len() and _tabBadges[i] != "" {
+                    btxt = _tabBadges[i]
+                    var[float, float](btw0, _bth0) = _font.measureString(btxt)
+                    bw = btw0 + 12.0
                 }
-                r.drawText(_font, _tabs[i], r.snapX(bx), r.snapY(ty), tC)
+                float rightReserve = (if closable then 20.0 else 0.0)
+                if bw > 0.0 { rightReserve = rightReserve + bw + 6.0 }
+                if _tabs[i] != "" {
+                    var[float, float](tw, th) = _font.measureString(_tabs[i])
+                    // ★ 有图标时「图标 + 间距 + 文字」作为**整体**居中（2026-10-26 ✓）
+                    bool hasI = has_icon(i)
+                    float iw = if hasI then tabIconSize else 0.0
+                    float gap = if hasI then 6.0 else 0.0
+                    float totalW = iw + gap + tw
+                    // closable：文字区避开右侧 ×（左侧留一半，视觉居中稍偏左）
+                    float contentW = rr[2] - rightReserve
+                    float bx = rr[0] + (contentW - totalW) / 2.0
+                    float ty = rr[1] + (rr[3] - th) / 2.0
+                    if hasI {
+                        var tex = tab_icon_tex(r, i)
+                        if tex != null {
+                            float iy = rr[1] + (rr[3] - tabIconSize) / 2.0
+                            // 落整像素：半像素偏移会让线条被采样掉（和卡片图标同一个坑 ✓）
+                            r.drawTextureAt(tex, _float(maths.roundi(bx)), _float(maths.roundi(iy)),
+                                            tabIconSize, tabIconSize)
+                        }
+                        bx = bx + iw + gap
+                    }
+                    r.drawText(_font, _tabs[i], r.snapX(bx), r.snapY(ty), tC)
+                }
+                // 徽标：右对齐（有 × 时贴着 × 左侧；否则距右端 6）
+                if bw > 0.0 {
+                    var[float, float](_btw1, bth1) = _font.measureString(btxt)
+                    float bh = badgeH
+                    if bh > rr[3] - 6.0 { bh = rr[3] - 6.0 }
+                    float bpx = rr[0] + rr[2] - (if closable then 20.0 else 6.0) - bw
+                    float bpy = rr[1] + (rr[3] - bh) / 2.0
+                    Color bgB = badgeBgColor
+                    Color fgB = badgeTxtColor
+                    if i != _active {
+                        // 非激活页签：胶囊淡一点，避免整排都是实心块（VSCode 同观感 ✓）
+                        bgB = theme.withAlpha(bgB, _int(_float(theme.colorA(bgB)) * 0.75))
+                    }
+                    r.setColor(bgB)
+                    r.fillRoundedRect(r.snapX(bpx), r.snapY(bpy), bw, bh, bh / 2.0)
+                    r.drawText(_font, btxt, r.snapX(bpx + 6.0), r.snapY(rr[1] + (rr[3] - bth1) / 2.0), fgB)
+                }
             }
 
             // 关闭按钮 ×（两条对角线，hover 变红）

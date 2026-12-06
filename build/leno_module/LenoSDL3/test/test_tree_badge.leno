@@ -1,0 +1,82 @@
+// test_tree_badge.leno —— 树节点行尾尾注 / 节点级 tooltip（2026-12-06）
+//
+// 由来：LenoIDE 的「问题」面板要按 VSCode 的样式显示：
+//   文件行右侧是问题条数（`36`）、每条错误右侧是 `行 6, 列 13`、悬停显示完整文件路径。
+//   前者不能拼进 text（会跟着标题居中/被裁、计数一变标题宽度也抖），后者需要**节点级** tip
+//   （控件级 `tip` 选项对整棵树只能给一句话）。
+// 本用例钉住：
+//   ① 节点的 `badge` 键原样读回（get_node 快照里也在）
+//   ② 节点的 `tip` 键进的是 **hint 字段**（字段名不能叫 tip：会和 `import … as tip` 的模块别名遮蔽）
+//   ③ 不写 badge/tip ⇒ 空串（**默认关闭**：不画、不占宽、不弹提示）
+//   ④ data 与展开状态不受影响（点击跳转靠 data）
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_tree_badge.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TreeView)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "tree badge test", w: 640, h: 320})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    TreeView tv = win.addTreeView({x: 0, y: 0, w: 640, h: 320, item_h: 22, font_size: 13,
+        items: [
+            {text: "main.leno", badge: "3", expanded: true, children: [
+                {text: "未定义的变量: foo", badge: "行 6, 列 13",
+                 tip: "D:\\proj\\main.leno  第 6 行，第 13 列", data: {line: 5, col: 12}},
+                {text: "未定义的变量: bar", badge: "行 9, 列 7", data: {line: 8, col: 6}}
+            ]},
+            {text: "干净.leno"}
+        ]})
+
+    win.addTimerOnce(400, func() {
+        var root = tv.get_node(1)
+        check(root.badge == "3", "①文件行 badge 读回（" + root.badge + "）")
+        check(tv.get_visible_count() == 4, "④展开后可见 4 行（实际 " + _str(tv.get_visible_count()) + "）")
+
+        var d1 = tv.get_node(2)
+        check(d1.badge == "行 6, 列 13", "①诊断行 badge 读回（" + d1.badge + "）")
+        check(d1.hint == "D:\\proj\\main.leno  第 6 行，第 13 列", "②tip 键 → hint 字段（" + d1.hint + "）")
+        check(d1.data.get("line", -1) == 5, "④data.line 保留（点击跳转用）")
+
+        var d2 = tv.get_node(3)
+        check(d2.badge == "行 9, 列 7" and d2.hint == "", "②只写 badge 时 hint 仍为空")
+
+        var clean = tv.get_node(4)
+        check(clean.badge == "" and clean.hint == "", "③没写 badge/tip ⇒ 默认空（默认关闭）")
+
+        // 收起再展开：拍平视图重建后 badge 仍跟着节点（不是只存在第一次的缓存里）
+        tv.expand(1, false)
+        check(tv.get_visible_count() == 2, "④收起后可见 2 行（实际 " + _str(tv.get_visible_count()) + "）")
+        tv.expand(1, true)
+        var d1b = tv.get_node(2)
+        check(d1b.badge == "行 6, 列 13" and tv.get_visible_count() == 4, "④重新展开后 badge 仍在")
+
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

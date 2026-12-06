@@ -46,6 +46,15 @@ export struct TreeViewNode {
     string image = ""    // 节点图标路径（空 = 无图）；作为唯一数据源
 string imageExpanded = ""  // 展开状态图标（空 = 用 image）
     int imageMode = -1   // 图标内容模式：-1=用全局 _imgMode；0=aspectFit 1=stretch 2=aspectFill
+    // ★ 2026-12-06：**行尾尾注**（右对齐的灰色小字）—— 问题面板的「36」「行 6, 列 13」就是它。
+    //   为什么不在 text 里拼：拼进去会跟着标题一起居中/被裁，而且计数变化会把标题宽度也带抖 ✓
+    //   ⚠ **默认关闭**：空串 = 不画、不占宽（老应用零变化）
+    string badge = ""
+    // ★ 2026-12-06：**节点级 tooltip**（空 = 用控件级 `tip` 选项；默认关闭 ⇒ 老行为不变）
+    //   问题面板要在悬停某一条时显示完整文件路径 + 行列 ✓
+    //   ⚠ 字段名不能叫 `tip`：本文件 `import "sdl_tooltip.leno" as tip` ⇒ 同名字段会遮蔽模块别名
+    //     （编译器直接报「既是模块别名又是字段」），Dictionary 键仍叫 `tip`（键只是字符串，不受遮蔽影响）
+    string hint = ""
     Array[TreeViewNode] children = []
     bool expanded = false
     bool hasChildren = false
@@ -74,6 +83,9 @@ export struct TreeView impl Widget, Themeable, Tickable {
     pri Array[bool] flatExpanded = []
     pri Array[string] flatImage = []      // 每行图片路径（渲染缓存，源在节点 image 字段）
     pri Array[int] flatImgMode = []       // 每行图片内容模式（节点 imageMode，<0 时回退全局 _imgMode）
+    pri Array[string] flatBadge = []      // 每行行尾尾注（右对齐小字，源在节点 badge 字段）
+    pri Array[string] flatHint = []       // 每行悬停提示（源在节点 hint 字段；空 = 用控件级 _tip）
+    pri Color badgeColor = #8A93A5FF      // 行尾尾注颜色
     pri Array[bool] flatSel = []          // 每行是否选中（拍平时从 _sel/_sel2 生成，render 中 O(1) 读取）
     pri bool flatDirty = true      // 拍平视图是否过期：结构/选中变更后置位，render 时按需重建，避免每帧重建数组
 
@@ -168,6 +180,8 @@ export struct TreeView impl Widget, Themeable, Tickable {
         //     （那是**公开字段**、不是"字典键"⇒ 不在本次统一范围内 ✓）
         n.imageExpanded = d.get("image_expanded", "")
         n.imageMode = d.get("image_mode", -1)
+        n.badge = d.get("badge", "")      // 键名 badge（默认空 = 不显示）
+        n.hint = d.get("tip", "")         // 键名叫 tip、字段叫 hint（见结构体注释的遮蔽说明）
         n._parent = parentId
         n._depth = depth
         n.expanded = d.get("expanded", false)
@@ -200,6 +214,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
             TreeViewNode o = new TreeViewNode()
             o.id = list[i].id; o.text = list[i].text; o.image = list[i].image; o.imageExpanded = list[i].imageExpanded; o.imageMode = list[i].imageMode; o.expanded = list[i].expanded
             o.hasChildren = list[i].hasChildren; o.checkable = list[i].checkable; o.checked = list[i].checked
+            o.badge = list[i].badge; o.hint = list[i].hint
             o._depth = list[i]._depth; o._parent = list[i]._parent; o.data = list[i].data
             o.children = snap_children(list[i].children)
             out.add(o)
@@ -215,6 +230,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
                 TreeViewNode o = new TreeViewNode()
                 o.id = list[i].id; o.text = list[i].text; o.image = list[i].image; o.imageExpanded = list[i].imageExpanded; o.imageMode = list[i].imageMode; o.expanded = list[i].expanded
                 o.hasChildren = list[i].hasChildren; o.checkable = list[i].checkable; o.checked = list[i].checked
+                o.badge = list[i].badge; o.hint = list[i].hint
                 o._depth = list[i]._depth; o._parent = list[i]._parent; o.data = list[i].data
                 o.children = snap_children(list[i].children)
                 return o
@@ -231,6 +247,7 @@ export struct TreeView impl Widget, Themeable, Tickable {
         if not flatDirty { return }   // 结构未变则跳过，避免每帧重建 8 个数组（鼠标移动高频重绘时抖动/闪烁的主因）
         flatIds = []; flatText = []; flatParent = []; flatDepth = []
         flatHas = []; flatCheck = []; flatOn = []; flatExpanded = []; flatImage = []; flatImgMode = []; flatSel = []
+        flatBadge = []; flatHint = []
         flatten_r(roots, -1, 0)
         flatDirty = false
     }
@@ -240,6 +257,8 @@ export struct TreeView impl Widget, Themeable, Tickable {
             flatText.add(list[i].text)
             flatImage.add(if list[i].expanded and list[i].imageExpanded != "" then list[i].imageExpanded else list[i].image)
             flatImgMode.add(list[i].imageMode)
+            flatBadge.add(list[i].badge)
+            flatHint.add(list[i].hint)
             flatParent.add(par)
             flatDepth.add(depth)
             flatHas.add(list[i].hasChildren)
@@ -255,6 +274,12 @@ export struct TreeView impl Widget, Themeable, Tickable {
                 flatten_r(list[i].children, list[i].id, depth + 1)
             }
         }
+    }
+
+    // 节点 id → 当前可见行下标（不可见 = -1）。`hover`/`sel` 存的是 id，而行级缓存按行索引 ⇒ 需要它。
+    pri func flat_row_of(int id): int {
+        for flatIds.len() to i { if flatIds[i] == id { return i } }
+        return -1
     }
 
     pri func _texCache(): ct.ClockLRU[Ptr[u8]] {
@@ -499,6 +524,8 @@ export struct TreeView impl Widget, Themeable, Tickable {
     func set_image_gap(float g) { imgGap = g }
     // 内容模式：0=aspectFit(保持比例,默认) 1=stretch(拉伸) 2=aspectFill(覆盖裁剪)
     func set_image_mode(int m) { imgMode = m }
+    // 行尾尾注（badge）颜色
+    func set_badge_color(Color c) { badgeColor = c; core.markFrameRedraw() }
 
     // 展开/折叠（写操作原地递归修改）
     pri func get_expanded(int id): bool { return get_expanded_r(roots, id) }
@@ -598,6 +625,10 @@ export struct TreeView impl Widget, Themeable, Tickable {
         if src.id >= 0 {
             n.id = src.id; n.text = src.text; n.image = src.image; n.imageMode = src.imageMode; n.expanded = src.expanded; n.hasChildren = src.hasChildren
             n.checkable = src.checkable; n.checked = src.checked; n._depth = src._depth; n.data = src.data
+            // ★ 2026-12-06：新增字段**必须在这里也复制一遍** —— get_node 是应用侧读节点的入口，
+            //   它自己另建一个快照（不是直接返回 find 的结果）⇒ 漏了就是"写进去了、读出来是空"
+            n.imageExpanded = src.imageExpanded
+            n.badge = src.badge; n.hint = src.hint
             for src.children.len() to i { n.children.add(get_node(src.children[i].id)) }
         }
         return n
@@ -845,10 +876,18 @@ export struct TreeView impl Widget, Themeable, Tickable {
                 core.markFrameRedraw()
             } else { core.markFrameMotion() }
             if hover >= 0 and _cursor >= 0 { core.requestCursor(_cursor) }
-            if _tip != "" {
+            // ★ 2026-12-06：**节点级 tip 优先**（节点没写 tip 才回落到控件级 `tip` 选项）
+            //   ⚠ `hover` 是**节点 id**（不是行索引，见 `_id_at`）⇒ 要按 flatIds 反查行
+            string ntip = ""
+            if hover >= 0 {
+                int hrow = flat_row_of(hover)
+                if hrow >= 0 and hrow < flatHint.len() { ntip = flatHint[hrow] }
+            }
+            string effTip = if ntip != "" then ntip else _tip
+            if effTip != "" {
                 if hover >= 0 {
                     // ★ 同一节点内移动用 tipKeep 避免重置延迟计时器（与 Table 同优化）
-                    if hover != prevHover { tip.tipReport(_tip, mx, my) }
+                    if hover != prevHover { tip.tipReport(effTip, mx, my) }
                     else { tip.tipKeep(mx, my) }
                 }
             }
@@ -1034,7 +1073,28 @@ export struct TreeView impl Widget, Themeable, Tickable {
                 // 展开滑入期间文字跟着淡入（et=1 时完全不变 ✓）
                 if et < 0.999 { tcR = theme.withAlpha(tcR, _int(_float(theme.colorA(tcR)) * et)) }
                 float ty = r.snapY(rowY + (rowH - th) / 2.0)
-                r.drawText(_font, flatText[i], r.snapX(tx), ty, tcR)
+                // ★ 行尾尾注（`badge`）：右对齐；文字先裁到它左边，长消息才不会压上去
+                string bdg = if i < flatBadge.len() then flatBadge[i] else ""
+                if bdg != "" {
+                    var[float, float](bw, _bth) = _font.measureString(bdg)
+                    float bdgLeft = x + w - padX - bw - 6.0
+                    var bclip = SDL_Rect.malloc()
+                    bool clipped = false
+                    if bdgLeft - tx > 8.0 {
+                        bclip.x = _int(tx); bclip.y = _int(rowY)
+                        bclip.w = _int(bdgLeft - tx - 4.0); bclip.h = _int(rowH)
+                        r.pushClipRect(bclip.to_ptr())
+                        clipped = true
+                    }
+                    r.drawText(_font, flatText[i], r.snapX(tx), ty, tcR)
+                    if clipped { r.popClipRect() }
+                    bclip.free()
+                    Color bc = badgeColor
+                    if not enabled { bc = theme.darken(badgeColor, 60) }
+                    r.drawText(_font, bdg, r.snapX(bdgLeft), ty, bc)
+                } else {
+                    r.drawText(_font, flatText[i], r.snapX(tx), ty, tcR)
+                }
             }
         }
 

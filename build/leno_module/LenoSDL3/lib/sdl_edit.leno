@@ -54,13 +54,19 @@ export struct HiStateLine {
 // 为什么要"带宽度"的装饰：语法高亮（HiSpan）只能给**已有字符**上色，无法表达
 //   "这段字符下面画波浪线"（诊断）和"行尾画一段灰色提示文字"（inlay hint）。
 //   这两种都要按字符列折算 x 坐标 —— 也就是宽度必须由 Edit 自己量（外部量不准）。
-// 三种形态：
+// 四种形态：
 //   kind 0 = 下划线（range 下方 2px 实线，诊断/错误用）
 //   kind 1 = 背景色块（range 铺一层淡色底）
 //   kind 2 = 行内后缀文字（在 startCol 处 **不改排版** 地画 text，典型是灰色提示）
+//   kind 3 = **波浪线**（VSCode 那种诊断波浪线；2026-12-06 新增，LenoIDE 默认用它）
 // ⚠ 行号 0 起；startCol/endCol 是**列**（0 起，endCol 不含），与 set_cursor 口径一致。
+// ⚠ `endCol <= startCol`（或 < 0）= **到该行行尾**：LSP 的 range 常常只有一个标识符宽，
+//   应用想"整行标出来"时不用自己量行宽（见 deco_span 的说明）。
 export struct EditDecoration {
     int line = 0
+    // 跨行：endLine >= line 时从 line 画到 endLine（首行 startCol 起、末行 endCol 止、中间整行）
+    //   -1 = 只画 line 这一行（默认，老行为不变）
+    int endLine = -1
     int startCol = 0
     int endCol = 0
     int kind = 0
@@ -1055,6 +1061,49 @@ _drawBorder = opts.get("border", true)
         core.markFrameRedraw()
     }
     func get_decoration_count(): int { return decorations.len() }
+
+    // 第 i 条装饰在 `line` 行上要画的列区间 [c0, c1)（该行不相交 ⇒ 空数组）。
+    //   · 首行从 startCol 起、末行到 endCol 止、中间行整行
+    //   · endCol <= startCol（或 < 0）⇒ **到行尾**
+    //   渲染与自测共用这一份口径（否则"测出来的和画出来的不是一回事"）
+    func deco_span(int i, int line, int lineLen): Array[int] {
+        if i < 0 or i >= decorations.len() { return [] }
+        var d = decorations[i]
+        int l0 = d.line
+        int l1 = if d.endLine >= l0 then d.endLine else l0
+        if line < l0 or line > l1 { return [] }
+        int c0 = 0
+        if line == l0 {
+            c0 = d.startCol
+            if c0 < 0 { c0 = 0 }
+            if c0 > lineLen { c0 = lineLen }
+        }
+        int c1 = lineLen
+        if line == l1 {
+            c1 = d.endCol
+            if c1 < 0 or c1 <= c0 { c1 = lineLen }
+            if c1 > lineLen { c1 = lineLen }
+        }
+        if c1 <= c0 { return [] }
+        return [c0, c1]
+    }
+
+    // 波浪线（kind 3）：V 形锯齿（半周期 4px、振幅 1.6px）。
+    //   用 drawLine 而不是正弦采样：像素对齐后肉眼没差别，线数少一半
+    pri func draw_squiggle(Renderer r, float x1, float x2, float fy, Color c) {
+        if x2 - x1 < 1.0 { return }
+        r.setColor(c)
+        float xx = x1
+        while xx < x2 {
+            float mid = xx + 4.0
+            float nx = xx + 8.0
+            if mid > x2 { mid = x2 }
+            if nx > x2 { nx = x2 }
+            r.drawLine(r.snapX(xx), fy, r.snapX(mid), r.snapY(fy - 1.6))
+            r.drawLine(r.snapX(mid), r.snapY(fy - 1.6), r.snapX(nx), fy)
+            xx = nx
+        }
+    }
     // ★★ 2026-11-03 修「多行 Edit 滚轮/滚动条滚不动」（用户实测，抓日志定位）：
     //   父容器（VBox/HBox）**每帧 relayout 都会调 set_size**，即使尺寸一个像素都没变。
     //   原来这里无条件 `adjust_scroll()`，而 adjust_scroll_ml 的语义是"光标不在可视区就滚到光标处"
@@ -3327,18 +3376,17 @@ _drawBorder = opts.get("border", true)
         if decorations.len() > 0 and text != "" {
             for decorations.len() to d1 {
                 var dek = decorations[d1]
-                if dek.line != 0 { continue }
-                int a6 = dek.startCol
-                if a6 < 0 { a6 = 0 }
-                if a6 > text.len() { a6 = text.len() }
-                int b6 = dek.endCol
-                if b6 > text.len() { b6 = text.len() }
-                if b6 < a6 { b6 = a6 }
+                var sp6 = deco_span(d1, 0, text.len())
+                if sp6.len() == 0 { continue }
+                int a6 = sp6[0]
+                int b6 = sp6[1]
                 float dx1 = x + pad + text_width_to(a6) - scrollX
                 float dx2 = x + pad + text_width_to(b6) - scrollX
                 if dek.kind == 0 {
                     r.setColor(dek.color)
                     r.fillRect(r.snapX(dx1), r.snapY(ty + textH - 3.0), dx2 - dx1, 1.5)
+                } eif dek.kind == 3 {
+                    draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(ty + textH - 2.5), dek.color)
                 } eif dek.kind == 1 {
                     r.setColor(theme.withAlpha(dek.color, 40))
                     r.fillRect(r.snapX(dx1), r.snapY(ty), dx2 - dx1, textH)
@@ -3604,23 +3652,24 @@ _drawBorder = opts.get("border", true)
             }
         }
 
-        // ---- 行内装饰（诊断下划线 / 背景 / inlay 提示）----
+        // ---- 行内装饰（诊断下划线 / 波浪线 / 背景 / inlay 提示）----
         if decorations.len() > 0 and lines.len() > 0 {
             for firstLine : lastLineV - 1 to dd {
                 if dd >= drCount { break }
                 var dli = drLi[dd]; var dc0 = drC0[dd]; var dc1 = drC1[dd]
                 float dy1 = r.snapY(y + pad + dd * lineHeight - scrollY)
+                var dln = lines[dli]
                 for decorations.len() to di5 {
                     var dek = decorations[di5]
-                    if dek.line != dli { continue }
-                    if dek.startCol < dc0 or dek.startCol > dc1 { continue }
-                    var dln = lines[dli]
-                    int a5 = dek.startCol
+                    // ★ 2026-12-06：区间口径统一走 deco_span（支持跨行 + endCol<=startCol = 到行尾）
+                    var sp5 = deco_span(di5, dli, dln.len())
+                    if sp5.len() == 0 { continue }
+                    int a5 = sp5[0]
+                    int b5 = sp5[1]
+                    // 再与"本行可见段"求交（横向滚动后只画看得见的部分）
                     if a5 < dc0 { a5 = dc0 }
-                    if a5 > dc1 { a5 = dc1 }
-                    int b5 = dek.endCol
                     if b5 > dc1 { b5 = dc1 }
-                    if b5 < a5 { b5 = a5 }
+                    if b5 <= a5 { continue }
                     var[float, float](dw1, _dh1) = _font.measureString(dln.slice(dc0, a5 - 1))
                     var[float, float](dw2, _dh2) = _font.measureString(dln.slice(dc0, b5 - 1))
                     float dx1 = x + pad + gw + dw1 - scrollX
@@ -3628,6 +3677,9 @@ _drawBorder = opts.get("border", true)
                     if dek.kind == 0 {
                         r.setColor(dek.color)
                         r.fillRect(r.snapX(dx1), r.snapY(dy1 + lineHeight - 3.0), dx2 - dx1, 1.5)
+                    } eif dek.kind == 3 {
+                        // 波浪线：贴着基线下方 2.5px 画锯齿
+                        draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(dy1 + lineHeight - 2.5), dek.color)
                     } eif dek.kind == 1 {
                         r.setColor(theme.withAlpha(dek.color, 40))
                         r.fillRect(r.snapX(dx1), dy1, dx2 - dx1, lineHeight)

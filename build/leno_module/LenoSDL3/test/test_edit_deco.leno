@@ -1,0 +1,95 @@
+// test_edit_deco.leno —— 行内装饰的区间口径（2026-12-06）
+//
+// 由来（LenoIDE 实测）：LSP 的 range 常常只有一个标识符宽 ⇒ 编辑器里只画了"开头一丢丢"
+//   下划线，用户根本看不出哪一行报错。修法两条（都在框架里）：
+//   ① `endCol <= startCol`（或 -1）= **到行尾** —— 应用想"整行标出来"不用自己量行宽；
+//   ② `endLine` 让装饰**跨行**（首行 startCol 起、末行 endCol 止、中间行整行）。
+//   渲染和本用例共用 `deco_span()`，保证"测的和画的"是同一份口径。
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_edit_deco.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, Edit, EditDecoration)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "edit deco test", w: 600, h: 240})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    Edit ed = win.addEdit({x: 0, y: 0, w: 600, h: 240, multiline: true, font_size: 14})
+    ed.set_text("l0\nl1\nl2\nl3\nl4\nl5\nl6")
+
+    Array[EditDecoration] ds = []
+    // ① 单行、endCol = -1 ⇒ 到行尾（诊断默认用法）
+    var a = new EditDecoration()
+    a.line = 2; a.startCol = 4; a.endCol = -1; a.kind = 3; a.color = #DC2626FF
+    ds.add(a)
+    // ② 普通范围（endCol 不含）
+    var b = new EditDecoration()
+    b.line = 1; b.startCol = 2; b.endCol = 6; b.kind = 0
+    ds.add(b)
+    // ③ 跨行 3..5
+    var c = new EditDecoration()
+    c.line = 3; c.endLine = 5; c.startCol = 3; c.endCol = 7; c.kind = 3
+    ds.add(c)
+    // ④ endCol == startCol 也按"到行尾"
+    var f = new EditDecoration()
+    f.line = 0; f.startCol = 0; f.endCol = 0; f.kind = 0
+    ds.add(f)
+    ed.set_decorations(ds)
+
+    win.addTimerOnce(400, func() {
+        check(ed.get_decoration_count() == 4, "①四条装饰都进去了（" + _str(ed.get_decoration_count()) + "）")
+
+        var s0 = ed.deco_span(0, 2, 20)
+        check(s0.len() == 2 and s0[0] == 4 and s0[1] == 20, "①endCol=-1 ⇒ 从 startCol 到行尾（" + _str(s0) + "）")
+
+        var s1 = ed.deco_span(1, 1, 20)
+        check(s1.len() == 2 and s1[0] == 2 and s1[1] == 6, "②普通范围 [2,6)（" + _str(s1) + "）")
+        check(ed.deco_span(1, 2, 20).len() == 0, "②不在自己的行 ⇒ 空")
+
+        var s2 = ed.deco_span(2, 3, 10)
+        check(s2.len() == 2 and s2[0] == 3 and s2[1] == 10, "③跨行首行：startCol → 行尾（" + _str(s2) + "）")
+        var s3 = ed.deco_span(2, 4, 10)
+        check(s3.len() == 2 and s3[0] == 0 and s3[1] == 10, "③中间行：整行（" + _str(s3) + "）")
+        var s4 = ed.deco_span(2, 5, 10)
+        check(s4.len() == 2 and s4[0] == 0 and s4[1] == 7, "③末行：行首 → endCol（" + _str(s4) + "）")
+        check(ed.deco_span(2, 6, 10).len() == 0, "③范围外 ⇒ 空")
+
+        var s5 = ed.deco_span(3, 0, 10)
+        check(s5.len() == 2 and s5[0] == 0 and s5[1] == 10, "④endCol==startCol ⇒ 到行尾（" + _str(s5) + "）")
+
+        check(ed.deco_span(9, 0, 10).len() == 0, "⑤越界索引 ⇒ 空（不崩）")
+        check(ed.deco_span(1, 0, 20).len() == 0, "⑥endLine 默认 -1：只在 line 那行")
+
+        // 清空后不再返回区间
+        ed.clear_decorations()
+        check(ed.deco_span(0, 2, 20).len() == 0, "⑦clear_decorations 后为空")
+
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}
