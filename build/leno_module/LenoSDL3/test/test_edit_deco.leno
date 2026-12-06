@@ -82,6 +82,21 @@ main() {
         ed.clear_decorations()
         check(ed.deco_span(0, 2, 20).len() == 0, "⑦clear_decorations 后为空")
 
+        // ⑧ deco_at：鼠标落在装饰上返回下标（悬停提示靠它命中）
+        //   单行 Edit 只按 x 折算列，所以给一条**整行**装饰、鼠标放控件中间即可
+        ed.set_text("abcdefghij")
+        Array[EditDecoration] d2 = []
+        var g1 = new EditDecoration()
+        g1.line = 0; g1.startCol = 0; g1.endCol = -1; g1.kind = 3; g1.hint = "这里有问题"
+        d2.add(g1)
+        ed.set_decorations(d2)
+        //   ⚠ 鼠标要落在**文本上**（行尾右侧空白不算命中，与 VSCode 一致）：x 取行中间
+        check(ed.deco_at(40.0, 20.0) == 0, "⑧落在整行装饰上 ⇒ 返回下标 0（实际 " + _str(ed.deco_at(40.0, 20.0)) + "）")
+        check(ed.deco_at(-50.0, 20.0) == -1, "⑧控件外 ⇒ -1")
+        check(ed.deco_at(500.0, 20.0) == -1, "⑧行尾右侧空白 ⇒ -1")
+        ed.clear_decorations()
+        check(ed.deco_at(40.0, 20.0) == -1, "⑧没有装饰 ⇒ -1")
+
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

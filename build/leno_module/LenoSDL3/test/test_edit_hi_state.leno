@@ -1,0 +1,109 @@
+// test_edit_hi_state.leno —— 带状态高亮的**缓存失效**（2026-12-06）
+//
+// 由来（LenoIDE 用户实测）：新打的中文注释整行不变色（显示默认色），改过的字符串也不上色。
+//   根因两条，都在"缓存失效判据"上：
+//     ① 行内编辑（insert_text / 键盘输入）只改 lines[]，**不走 rebuild_lines** ⇒ hiStValid 不减，
+//        光靠 `upTo < hiStValid` 直接返回就会永远用旧缓存；
+//     ② 提前收工只比块注释 state、不比文本 ⇒ 插入/删除行让后面整体位移时，缓存的 spans
+//        还挂在**旧行号**上（行 5 用着行 4 的颜色）。
+//   修法：缓存里同时存每行文本（hiStText），取片段时"文本对不上就回退重算"；
+//         提前收工再加一条"下一行文本必须没变"。
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_edit_hi_state.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, Edit, HiSpan, HiStateLine)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+// 测试用高亮：注释行整行绿、其它行整行灰（state 恒 0 —— 本用例只考缓存失效）
+func hl_demo(string line, int li, int st): HiStateLine {
+    var r = new HiStateLine()
+    Array[HiSpan] out = []
+    var s = new HiSpan()
+    s.start = 0
+    s.end = line.len()
+    if line.starts_with("//") { s.color = #008000FF } else { s.color = #242A36FF }
+    out.add(s)
+    r.spans = out
+    r.state = 0
+    return r
+}
+
+func span_end(Edit e, int li): int {
+    var sp = e.get_line_spans(li)
+    if sp.len() == 0 { return -1 }
+    return sp[0].end
+}
+
+func is_comment_color(Edit e, int li): bool {
+    var sp = e.get_line_spans(li)
+    if sp.len() == 0 { return false }
+    return sp[0].color == #008000FF
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "hi state test", w: 700, h: 300})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    Edit ed = win.addEdit({x: 0, y: 0, w: 700, h: 300, multiline: true, font_size: 14, font_path: ""})
+    ed.set_text("A\n//aaaa\n//bb\nB")
+    ed.set_state_highlighter(func(string line, int li, int st): HiStateLine {
+        return hl_demo(line, li, st)
+    })
+
+    win.addTimerOnce(400, func() {
+        // ---- ① 初始：行 1 是 //aaaa(6)、行 2 是 //bb(4) ----
+        check(span_end(ed, 1) == 6, "①初始 行1 片段到 6（实际 " + _str(span_end(ed, 1)) + "）")
+        check(span_end(ed, 2) == 4, "①初始 行2 片段到 4（实际 " + _str(span_end(ed, 2)) + "）")
+        check(is_comment_color(ed, 1) and is_comment_color(ed, 2), "①两行都是注释色")
+
+        // ---- ② 行内编辑（不走 rebuild_lines）：行 2 末尾加一个 c ⇒ //bbc(5) ----
+        ed.set_cursor(2, 4)
+        ed.insert_text("c")
+        check(span_end(ed, 2) == 5, "②行内编辑后 行2 片段到 5（实际 " + _str(span_end(ed, 2)) + "）")
+        check(is_comment_color(ed, 2), "②行内编辑后仍是注释色")
+
+        // ---- ③ 行首插入一个换行：整段位移 ----
+        //   "A\n//aaaa\n//bbc\nB" → "\nA\n//aaaa\n//bbc\nB"
+        //   行 2 现在是 //aaaa(6)、行 3 是 //bbc(5)
+        ed.set_cursor(0, 0)
+        ed.insert_text("\n")
+        check(span_end(ed, 2) == 6, "③插行后 行2 跟着变成 //aaaa(6)（实际 " + _str(span_end(ed, 2)) + "）")
+        check(span_end(ed, 3) == 5, "③插行后 行3 是 //bbc(5)（实际 " + _str(span_end(ed, 3)) + "）")
+        check(is_comment_color(ed, 2) and is_comment_color(ed, 3), "③插行后两行仍是注释色")
+        check(not is_comment_color(ed, 4), "③行4 是普通代码（不是注释色）")
+        check(span_end(ed, 4) == 1, "③行4 是 B(1)（实际 " + _str(span_end(ed, 4)) + "）")
+
+        // ---- ④ 行首插入 ⇒ 行 1 变成 "//newA"(6)，且立刻是注释色（旧缓存里它是普通代码）----
+        ed.set_cursor(1, 0)
+        ed.insert_text("//new")
+        check(span_end(ed, 1) == 6, "④行1 变成 //newA(6)（实际 " + _str(span_end(ed, 1)) + "）")
+        check(is_comment_color(ed, 1), "④行1 变注释色（旧缓存是普通代码色）")
+
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() {
+        check(false, "6 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

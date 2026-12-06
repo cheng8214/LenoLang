@@ -72,6 +72,10 @@ export struct EditDecoration {
     int kind = 0
     Color color = #FF4040FF
     string text = ""
+    // ★ 2026-12-06：**悬停提示**（默认关闭：空串 = 鼠标移到装饰上不弹任何东西）。
+    //   鼠标停在该装饰上（波浪线 / 下划线 / 色块均可）⇒ 弹出 tooltip，内容就是它。
+    //   支持 \n 多行（tooltip 不自动换行，长消息请调用方自己折）。
+    string hint = ""
 }
 
 
@@ -106,6 +110,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func(string, int, int): HiStateLine hiStateCb = null
     pri Array[Array[HiSpan]] hiStSpans = []
     pri Array[int] hiStOut = []
+    pri Array[string] hiStText = []   // 每行算 spans 时对应的**文本**（判断缓存是否还适用）
     pri int hiStValid = 0
     pri Color focusColor = #64B4FFFF          // 聚焦边框色
     pri Color bdrColor = 0                    // 边框色（**0 = 自动**：按背景提亮 ✓ ⇒ 默认行为不变）
@@ -171,6 +176,8 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int mMatchAt = -2               // 上次计算时的 cursorPos（-2 = 需重算）
     pri Array[int] brDepth = []         // 每行行首的括号深度（着色用）
     Array[EditDecoration] decorations = []   // 行内装饰（诊断下划线 / 背景 / inlay 提示）
+    // 鼠标当前停在**哪一条装饰**上（-1 = 没有）：同一装饰内移动用 tipKeep，不重置延迟
+    pri int hovDeco = -1
 
     // ==================== 代码折叠（2026-12-06）====================
     // 模型照 Monaco/VS Code 的 **indentation folding**：不解析语法树，只看缩进 ——
@@ -1088,6 +1095,69 @@ _drawBorder = opts.get("border", true)
         return [c0, c1]
     }
 
+    // 鼠标点 (mx,my) 落在**哪一条装饰**上（返回下标；-1 = 没有）。
+    //   ⚠ 不能复用 pos_from_xy：那个是"点击定位"，会**改光标/选区**；悬停探测必须无副作用。
+    //   公开：应用可以自己做"点击装饰弹详情"，不必依赖内建 tooltip。
+    func deco_at(float mx, float my): int {
+        if decorations.len() == 0 { return -1 }
+        if _font == null or not _font.ok { return -1 }
+        if mx < x or mx > x + w or my < y or my > y + h { return -1 }
+        if not multiline {
+            float relX = mx - x - padX + scrollX
+            if relX < 0 { return -1 }
+            int lo = 0
+            int hi = text.len()
+            while lo < hi {
+                int mid = (lo + hi + 1) / 2
+                if text_width_to(mid) <= relX { lo = mid } else { hi = mid - 1 }
+            }
+            for decorations.len() to i {
+                var sp = deco_span(i, 0, text.len())
+                if sp.len() == 0 { continue }
+                if lo >= sp[0] and lo < sp[1] { return i }
+            }
+            return -1
+        }
+        float visW = w - padX * 2.0 - sb_width()
+        if wordWrap { visW = w - padX * 2.0 }
+        float gw0 = gutter_w()
+        float relX2 = mx - x - padX - gw0 + scrollX
+        float relY = my - y - padX + scrollY
+        if relY < 0 { relY = 0 }
+        rebuild_lines()
+        ensure_layout(visW - gw0)
+        if drCount == 0 { return -1 }
+        int di = _int(relY / lineHeight)
+        if di < 0 { di = 0 }
+        if di >= drCount { di = drCount - 1 }
+        int li = drLi[di]
+        int c0 = drC0[di]
+        int c1 = drC1[di]
+        int col = c0
+        if lines.len() > 0 and relX2 > 0 {
+            int lo2 = c0
+            int hi2 = c1
+            while lo2 < hi2 {
+                int mid2 = (lo2 + hi2 + 1) / 2
+                if line_width_to(li, mid2) - line_width_to(li, c0) <= relX2 { lo2 = mid2 } else { hi2 = mid2 - 1 }
+            }
+            col = lo2
+        }
+        int lineLen = 0
+        if li < lines.len() { lineLen = lines[li].len() }
+        for decorations.len() to i {
+            var sp2 = deco_span(i, li, lineLen)
+            if sp2.len() == 0 { continue }
+            int a2 = sp2[0]
+            int b2 = sp2[1]
+            // 与"本显示段"求交（换行模式下 drC0..drC1 可能只是整行的一段）
+            if a2 < c0 { a2 = c0 }
+            if b2 > c1 { b2 = c1 }
+            if col >= a2 and col < b2 { return i }
+        }
+        return -1
+    }
+
     // 波浪线（kind 3）：V 形锯齿（半周期 4px、振幅 1.6px）。
     //   用 drawLine 而不是正弦采样：像素对齐后肉眼没差别，线数少一半
     pri func draw_squiggle(Renderer r, float x1, float x2, float fy, Color c) {
@@ -1209,12 +1279,12 @@ _drawBorder = opts.get("border", true)
     // 编辑后只从改动行往后重算，并且**状态没变就提前收工**（后面的行仍然有效）。
     func set_state_highlighter(func(string, int, int): HiStateLine cb) {
         hiStateCb = cb
-        hiStSpans = []; hiStOut = []; hiStValid = 0
+        hiStSpans = []; hiStOut = []; hiStText = []; hiStValid = 0
         core.markFrameRedraw()
     }
     func clear_state_highlighter() {
         hiStateCb = null
-        hiStSpans = []; hiStOut = []; hiStValid = 0
+        hiStSpans = []; hiStOut = []; hiStText = []; hiStValid = 0
         core.markFrameRedraw()
     }
     // 计算到第 upTo 行（含）为止的行状态
@@ -1223,28 +1293,57 @@ _drawBorder = opts.get("border", true)
         int n = lines.len()
         if n == 0 { return }
         if upTo >= n { upTo = n - 1 }
-        if upTo < 0 or upTo < hiStValid { return }
+        if upTo < 0 { return }
+        // 行数变少 ⇒ 截掉尾部缓存（否则"行号 ↔ spans"的对应关系就错了）
+        if hiStSpans.len() > n {
+            while hiStSpans.len() > n {
+                int last = hiStSpans.len() - 1
+                hiStSpans.remove(last); hiStOut.remove(last); hiStText.remove(last)
+            }
+            if hiStValid > n { hiStValid = n }
+        }
+        if upTo < hiStValid { return }
         int i = hiStValid
         while i <= upTo {
             int sin = if i == 0 then 0 else hiStOut[i - 1]
+            bool hadOld = i < hiStOut.len()
+            int oldOut = if hadOld then hiStOut[i] else -1
             var r = hiStateCb(lines[i], i, sin)
-            bool hadOld = i < hiStSpans.len() and i < hiStOut.len()
-            int old = if hadOld then hiStOut[i] else -1
-            while hiStSpans.len() <= i { hiStSpans.add([]); hiStOut.add(0) }
+            while hiStSpans.len() <= i {
+                hiStSpans.add([]); hiStOut.add(0); hiStText.add("")
+            }
             hiStSpans[i] = r.spans
             hiStOut[i] = r.state
+            hiStText[i] = lines[i]
             i = i + 1
-            // 状态与旧值一致 ⇒ 后面的行不受影响，提前结束（打字时最常见的路径）
-            if hadOld and old == r.state and i < hiStOut.len() { break }
+            // ★ 2026-12-06 修：提前收工必须再确认**下一行文本没变**。
+            //   只比 state 会漏掉两类情况（实测：LenoIDE 里新打的中文注释整行不变色）：
+            //     ① 行内编辑（insert_text / 键盘输入）只改 lines[]、不走 rebuild_lines ⇒ hiStValid 不减；
+            //     ② 插入/删除行让后面所有行整体位移 ⇒ 只比 state 会误判"后面都没事"，
+            //        缓存的 spans 其实还挂在**旧行号**上。
+            if i <= upTo and i < hiStText.len() and i < hiStOut.len()
+               and hiStText[i] == lines[i] and hadOld and oldOut == r.state {
+                break
+            }
         }
         hiStValid = i
     }
     // 取某行的片段（自动补齐状态）
     pri func hi_state_spans(int li): Array[HiSpan] {
+        if li < 0 { return [] }
+        // ★ 2026-12-06 修：按"这行的文本还对不对得上缓存"自愈。
+        //   行内编辑改的是 lines[]，不会触发 rebuild_lines ⇒ hiStValid 不会回退，
+        //   光靠 upTo < hiStValid 直接返回就会一直用旧缓存（新输入的行永远不高亮）。
+        if li < hiStValid and li < hiStText.len() and li < lines.len()
+           and hiStText[li] != lines[li] {
+            hiStValid = li
+        }
         ensure_hi_states(li)
-        if li >= 0 and li < hiStSpans.len() { return hiStSpans[li] }
+        if li < hiStSpans.len() { return hiStSpans[li] }
         return []
     }
+    // 公开：某行当前的着色片段（自测 / 应用核对高亮结果用）
+    func get_line_spans(int li): Array[HiSpan] { return hi_state_spans(li) }
 
     // 行号栏宽度：按**当前行数**的位数算（1~5 位都不跳），关掉时为 0
     pri func gutter_w(): float {
@@ -1852,8 +1951,20 @@ _drawBorder = opts.get("border", true)
             if fold_hit(emx, emy) >= 0 {
                 core.requestCursor(core.SystemCursor.POINTER)
             }
-            // 悬停提示：命中编辑区上报；离开由 tipEndMotion 统一清除
-            if hit and _tip != "" { tip.tipReport(_tip, emx, emy) }
+            // 悬停提示：**装饰级优先**（鼠标在波浪线/下划线上 ⇒ 显示"这里有什么问题"），
+            //   装饰没写 hint 才回落到控件级 _tip。离开由 tipEndMotion 统一清除。
+            //   ⚠ 同一条装饰内移动用 tipKeep：否则每次 motion 都重置延迟计时器 ⇒ 永远弹不出来
+            if hit {
+                int dIdx = deco_at(emx, emy)
+                string dTip = ""
+                if dIdx >= 0 { dTip = decorations[dIdx].hint }
+                if dTip != "" {
+                    if dIdx != hovDeco { tip.tipReport(dTip, emx, emy) } else { tip.tipKeep(emx, emy) }
+                } eif _tip != "" {
+                    tip.tipReport(_tip, emx, emy)
+                }
+                hovDeco = dIdx
+            }
         }
 
         // ---- 鼠标滚轮（所有模式，仅当光标在本控件内才响应）----
