@@ -18,6 +18,7 @@
 //   list[i].children / list[i].image 等变量下标访问可靠，
 //   循环变量下标读取同样可靠。.copy() 方法做显式深拷贝。
 import maths
+import strings
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
@@ -108,6 +109,10 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
     //   实测来源：`应用/IDE布局/ide_4way.leno` 早就传了 `placeholder: "资源管理器"` ✗
     //   但 TreeView 白名单里**没有这个键** ⇒ **静默无效** ✓（被选项对账 `[ui]` 抓出来 ✓）
     pri string phText = ""
+    // ★ 2026-12-06：空态文字的**折行缓存**（面板变窄时自动换行，原来越界直接裁掉 ✗）
+    pri Array[string] phLines = []
+    pri string phWrapSrc = ""
+    pri float phWrapW = -1.0
 
     pri float rowH = 24.0
     float _indent = 16.0
@@ -767,7 +772,34 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
     func set_placeholder(string t) {
         if phText == t { return }
         phText = t
+        phWrapSrc = ""          // 文本变了 ⇒ 下一帧重算折行缓存
         core.markFrameRedraw()
+    }
+    // 空态文字按宽度折行（逐码点累加；显式 \n 也尊重）
+    pri func _wrap_text(string s, float maxW): Array[string] {
+        Array[string] out = []
+        if s == "" { return out }
+        if _font == null or not _font.ok { return out }
+        Array[int] cps = s.to_codepoints()
+        string line = ""
+        for cps to cp {
+            string ch = strings.from_codepoint(cp)
+            if ch == "\n" {
+                out.add(line)
+                line = ""
+                continue
+            }
+            string cand = line + ch
+            var[float, float](cw, _ch) = _font.measureString(cand)
+            if cw > maxW and line != "" {
+                out.add(line)
+                line = ch
+            } else {
+                line = cand
+            }
+        }
+        if line != "" { out.add(line) }
+        return out
     }
 
     // ★ 2026-12-06：每次**点中节点**都回调（on_change 只在选中项变化时触发 ⇒ 再点同一个
@@ -1261,17 +1293,39 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
             }
         }
 
-        // ★ 2026-10-15：**空态提示** —— 没有节点时居中显示一行暗色文字 ✓
+        // ★ 2026-10-15：**空态提示** —— 没有节点时居中显示暗色文字 ✓
         //   （画在**裁剪区内、边框之前** ⇒ 与内容同层、不会被圆角切掉 ✓；
         //     `measureString` 只在空态这一支调用 ⇒ 不违反"别在每帧渲染里量字"那条 ✓）
+        //   ★ 2026-12-06：宽度不够时**自动折行**（按码点断，中文没有空格）；折行结果按
+        //     "文本 + 宽度"缓存 ⇒ 空闲空态不会每帧重新量字。
         if flatIds.len() == 0 and phText != "" {
             if _font != null and _font.ok {
                 var[float, float](ew, eh) = _font.measureString(phText)
                 Color pc = theme.darken(txtColor, 60)
                 if not enabled { pc = theme.darken(txtColor, 90) }
-                float ex = r.snapX(x + (w - ew) / 2.0)
-                float ey = r.snapY(y + (h - eh) / 2.0)
-                r.drawText(_font, phText, ex, ey, pc)
+                float maxW = w - padX * 2.0 - 14.0
+                if maxW < 40.0 { maxW = 40.0 }
+                if phText != phWrapSrc or maths.abs(maxW - phWrapW) > 1.0 {
+                    phWrapSrc = phText
+                    phWrapW = maxW
+                    phLines = _wrap_text(phText, maxW)
+                }
+                int nl = phLines.len()
+                if nl <= 1 {
+                    float ex = r.snapX(x + (w - ew) / 2.0)
+                    float ey = r.snapY(y + (h - eh) / 2.0)
+                    r.drawText(_font, phText, ex, ey, pc)
+                } else {
+                    float gap = 2.0
+                    float totalH = eh * _float(nl) + gap * _float(nl - 1)
+                    float yy = r.snapY(y + (h - totalH) / 2.0)
+                    for phLines to ln2 {
+                        var[float, float](lw, _lh) = _font.measureString(ln2)
+                        float ex = r.snapX(x + (w - lw) / 2.0)
+                        r.drawText(_font, ln2, ex, yy, pc)
+                        yy = yy + eh + gap
+                    }
+                }
             }
         }
 
