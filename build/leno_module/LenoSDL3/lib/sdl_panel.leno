@@ -29,6 +29,7 @@ export struct Panel impl Widget, HitTest, Themeable, Tickable {
 
     float x = 0.0, y = 0.0, w = 200.0, h = 150.0
     Array[Widget] children = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Widget? _layoutChild          // 自动布局子控件：每帧自动同步到 Panel 内部区域（减去 padding）
     pri float layPad = 0.0          // _layoutChild 的内边距
     pri Color bgColor = #2C2E36FF     // 背景色
@@ -126,19 +127,9 @@ export struct Panel impl Widget, HitTest, Themeable, Tickable {
         }
         // 先同步布局子控件位置（事件处理前，确保 hit-test 正确）
         syncLayoutChild()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（不再广播 ⇒ 兄弟控件不会"穿透"）
-        //   移动/抬起/键盘照旧广播（悬停淡出、拖动依赖它）；弹层开着时 fan 内部退回广播
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            Array[Widget] kids = []
-            var lc2 = _layoutChild
-            if lc2 is Widget { kids.add(lc2) }
-            for children to c { kids.add(c) }
-            route.fan(kids, ev)
-        } else {
-            var lc = _layoutChild
-            lc?.process(ev)
-            for children to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        var lc = _layoutChild
+        route.fan_cap(lc, children, ev, cap)
     }
 
     // 同步 _layoutChild 到 Panel 内部区域

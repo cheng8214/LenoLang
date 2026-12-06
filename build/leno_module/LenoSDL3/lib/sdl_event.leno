@@ -271,6 +271,13 @@ export struct Event {
     //   （OS 偶尔把点击投给置顶的对话框、坐标却是另一个窗口的 ⇒ 见 sdl_window）
     func getTimestamp(): int { return _int(ev().button.timestamp) }
 
+    // ★ 2026-12-06：鼠标移动事件自带的**按键状态位**（bit0 = 左键，bit1 = 中键，bit2 = 右键）。
+    //   拖动判定用它比 `core.mouseLeftDown()`（查全局实时状态）更准：注入事件也能模拟"按住拖动"。
+    func mouseButtons(): int {
+        if not isMouseMotion() { return 0 }
+        return _int(ev().motion.state)
+    }
+
     func mousePos(): [float, float] {
         var e = ev()
         int t = sdl3_type()

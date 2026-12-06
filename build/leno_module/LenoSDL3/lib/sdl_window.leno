@@ -106,6 +106,7 @@ import "sdl_card.leno" as crdlib          // 卡片（容器型：内容控件�
 use crdlib.Card
 import "sdl_titlebar.leno" as tbarlib
 import "sdl_canvas.leno" as cnv
+use cnv.Canvas
 import "sdl_opts.leno" as dochk    // ★ 2026-10-13：选项对账（本文件原来没接 ✗）
 // ★ 2026-11-29：浮层对话框（画在客户区里的模态面板，不建 OS 窗口）
 //   本文件只做三件事：层级（addOverlayDialog）、模态钩子、容器递归/主题/resize 的类型表
@@ -858,14 +859,15 @@ export func testMouseAt(int wid, float x, float y, bool pressed): bool {
 }
 
 // 投递一条鼠标移动（自测用：悬停 / 拖拽阈值 ✓）
-export func testMoveAt(int wid, float x, float y): bool {
+//   ★ 2026-12-06：`buttons` = 移动时按住的键位（bit0 左键）—— 拖动/捕获的测试要模拟"按住移动"
+export func testMoveAt(int wid, float x, float y, int buttons = 0): bool {
     // ★ 2026-11-12：`SDL_Event` 改成 union 后，直接按成员写法构造（等价 C 的
     //   `ev.motion.type = …`），且 `malloc()` 已零初始化 ⇒ 不再手工 malloc + 清零循环。
     var e = SDL_Event.malloc()
     e.motion.type = core.EventType.MOUSE_MOTION
     e.motion.windowID = wid
     e.motion.which = 0
-    e.motion.state = 0
+    e.motion.state = buttons
     e.motion.x = x
     e.motion.y = y
     bool r = _lib.SDL_PushEvent(e)      // union 实例自动转指针
@@ -1702,7 +1704,7 @@ export struct Window {
             //     调 `w.is_focusable()` 会按 **Button 的字段下标**去读 ⇒ 读到的不是 Edit 的
             //     focusable（实测：加了 Edit 到合并 case 后链里依旧是 0 个输入框 ✗）
             case is Edit { if w.is_focusable() { out.add(w) } }
-            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView { if w.is_focusable() { out.add(w) } }
+            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if w.is_focusable() { out.add(w) } }
         }
         _collectChildren(w, out)
     }
@@ -1766,6 +1768,11 @@ export struct Window {
                 var c = w._content
                 if c is Widget { _collectFocus(c, out) }
             }
+            // ★ 2026-12-06：SpinBox 的焦点在**内嵌 Edit** 上（键盘只投焦点控件后必须能收集到它）
+            case is SpinBox {
+                var se = w.edit_widget()
+                if se is Widget { _collectFocus(se, out) }
+            }
             case is Card {
                 var cw = w.content_widget()
                 if cw is Widget { _collectFocus(cw, out) }
@@ -1808,7 +1815,7 @@ export struct Window {
             var w = fs[i]
             switch w {
                 case is Edit { if i == focusIdx { w.focus() } else { w.blur() } }
-                case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView { if i == focusIdx { w.focus() } else { w.blur() } }
+                case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if i == focusIdx { w.focus() } else { w.blur() } }
             }
         }
     }
@@ -3235,8 +3242,22 @@ pri func _tickDt(int wid): float {
                             Array[Widget] wsSnap = []
                             var ws = _runWidgets[j]
                             for ws.len() to i2 { wsSnap.add(ws[i2]) }
-                            rootWid?.process(ev)
-                            for wsSnap to w { w.process(ev) }
+                            // ★ 2026-12-06：**键盘/文本只投焦点控件** —— 不再广播。
+                            //   弹层（菜单/下拉/输入框右键菜单）开着时保持广播：它们要收方向键与 Esc。
+                            //   没有焦点（focusIdx < 0）时也保持广播，兼容不点任何可聚焦控件的应用。
+                            bool _keyEv = ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput()
+                            bool _routed = false
+                            if _keyEv and not core.hasPopupCapture() {
+                                Array[Widget] kfs = _focusables()
+                                if focusIdx >= 0 and focusIdx < kfs.len() {
+                                    kfs[focusIdx].process(ev)
+                                    _routed = true
+                                }
+                            }
+                            if not _routed {
+                                rootWid?.process(ev)
+                                for wsSnap to w { w.process(ev) }
+                            }
                         }
                         // ★ 2026-10-13：**失焦即收起"浮层"**（右键上下文菜单 + 顶部菜单下拉）——
                         //   这些浮层不是由宿主控件画的，而是按 `isOpen()` **第二遍统一画** ✗（不看宿主在不在 ✓）

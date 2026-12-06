@@ -34,6 +34,7 @@ export struct GroupBox impl Widget, HitTest, Themeable, Tickable {
     pri float cachedTitleH = 0.0
     pri string cachedTitleKey = "\x01"
     Array[Widget] children = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Widget? _layoutChild          // 自动布局子控件：每帧自动同步到 GroupBox 内部区域（减去 padding）
     pri float layPad = 0.0          // _layoutChild 的内边距
     pri Color bgColor = #2C2E36FF        // 背景色
@@ -146,18 +147,9 @@ export struct GroupBox impl Widget, HitTest, Themeable, Tickable {
             hover = hmx >= x and hmx <= x + w and hmy >= y and hmy <= y + h
         }
         syncLayoutChild()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            Array[Widget] kids = []
-            var lc2 = _layoutChild
-            if lc2 is Widget { kids.add(lc2) }
-            for children to c { kids.add(c) }
-            route.fan(kids, ev)
-        } else {
-            var lc = _layoutChild
-            lc?.process(ev)
-            for children to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        var lc = _layoutChild
+        route.fan_cap(lc, children, ev, cap)
     }
 
     // ==================== 渲染 ====================

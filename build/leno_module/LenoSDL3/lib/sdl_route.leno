@@ -5,48 +5,121 @@
 //   曾在编辑器/终端等任何控件上弹出来，见 test_tree_ctx_boundary）。
 //
 // 规则（渐进式，不动老控件）：
-//   · **鼠标按下 / 滚轮** ⇒ 只投给**命中的那个子控件**（多个命中取最后一个 = 最上层）；
+//   · **鼠标按下** ⇒ 只投给**命中的那个子控件**（多个命中取最后一个 = 最上层），并**捕获**它；
+//   · **按住期间**（拖动）⇒ 移动/松开都只归被捕获的那个子控件 —— 鼠标拖出控件/容器也收得到；
+//   · **滚轮** ⇒ 只投给命中的子控件（不改变捕获）；
 //   · **弹层展开时**（上一帧登记过 popup capture）⇒ 退回广播 —— 弹层主人要收到"点外面"
 //     才能关掉菜单/下拉（ComboBox / MenuBar / Edit 右键菜单等全靠这条）；
-//   · 其它事件（移动 / 抬起 / 键盘 / 窗口）⇒ 照旧广播（悬停淡出、拖动、键盘都依赖广播）；
+//   · 其它事件（普通移动 / 键盘 / 窗口）⇒ 照旧广播（悬停淡出、键盘分发依赖广播）；
 //   · 子控件没实现 `HitTest`（第三方自定义控件）⇒ 照旧广播，与命中控件一起收到（兼容老应用）。
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
 import "sdl_core.leno" as core
 
-// 把指针按下 / 滚轮只投给命中的子控件；其余事件广播
-export func fan(Array[Widget] kids, Event ev) {
-    if not (ev.isMouseButtonDown() or ev.isMouseWheel()) {
-        for kids to c { c.process(ev) }
-        return
+// 容器的"指针捕获"状态：鼠标按下时记住命中的子控件，直到抬起（或发现真实左键已松开）。
+// 容器只持有它并原样传给 fan_cap —— 字段/方法都是本模块私有，外面碰不到。
+export struct KidCapture {
+    pri Widget? kid
+    func peek(): Widget? { return kid }
+    func put(Widget? w) { kid = w }
+    func active(): bool { return kid != null }
+    func take(): Widget? {
+        var k = kid
+        kid = null
+        return k
     }
-    if core.hasPopupCapture() {
-        for kids to c { c.process(ev) }
-        return
-    }
-    float mx = 0.0, my = 0.0
-    if ev.isMouseWheel() {
-        mx = ev.wheelMouseX(); my = ev.wheelMouseY()
-    } else {
-        var[float, float](pmx, pmy) = ev.mousePos()
-        mx = pmx; my = pmy
-    }
+}
+
+// 命中列表里最上面那个（后加的盖在上面）
+func _hit_index(Array[Widget] kids, float mx, float my): int {
     int hit = -1
     for kids.len() to i {
         var c = kids[i]
         if c is HitTest => h {
-            if h.contains(mx, my) { hit = i }     // 后加的盖在上面 ⇒ 取最后一个命中
-        } eif c is Widget {
-            c.process(ev)                         // 不认识命中接口：照旧广播（兼容）
+            if h.contains(mx, my) { hit = i }
         }
     }
-    if hit >= 0 { kids[hit].process(ev) }
+    return hit
 }
 
-// 两个子控件（Splitter 这种固定两栏）的便捷版
-export func fan2(Widget? a, Widget? b, Event ev) {
-    Array[Widget] kids = []
-    if a is Widget { kids.add(a) }
-    if b is Widget { kids.add(b) }
-    fan(kids, ev)
+// 主路由：head（可选，Panel 的布局子控件）+ kids（容器的子控件数组）
+export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) {
+    // ---- 捕获中：拖动 / 松开都归按下时那个子控件 ----
+    if ev.isMouseMotion() {
+        var k = cap.peek()
+        if k is Widget {
+            // 事件自带按键位：拖动时左键位在；若已经没了（窗口外松手丢了 up）⇒ 结束捕获。
+            //   （注入事件也可以带 state ⇒ 自测能模拟"按住拖动"）
+            if (ev.mouseButtons() & 1) == 0 and ev.getTimestamp() > 1 {
+                cap.put(null)
+            } else {
+                // 捕获控件拿 motion；其它控件也收 motion（悬停淡出），但避免重复投给捕获者
+                var h = head
+                if h is Widget { if h != k { h.process(ev) } }
+                for kids to c { if c != k { c.process(ev) } }
+                k.process(ev)
+                return
+            }
+        }
+    }
+    if ev.isMouseButtonUp() {
+        var k2 = cap.take()
+        if k2 is Widget {
+            k2.process(ev)      // 拖出控件后松开：归捕获者（早期广播会让所有控件都收到 up）
+            return
+        }
+        var h2 = head; if h2 is Widget { h2.process(ev) }
+        for kids to c { c.process(ev) }
+        return
+    }
+
+    // ---- 按下 / 滚轮：命中测试 ----
+    if ev.isMouseButtonDown() or ev.isMouseWheel() {
+        if core.hasPopupCapture() {
+            cap.put(null)
+            var h3 = head; if h3 is Widget { h3.process(ev) }
+            for kids to c { c.process(ev) }
+            return
+        }
+        Array[Widget] all = []
+        var h4 = head; if h4 is Widget { all.add(h4) }
+        for kids to c { all.add(c) }
+        var[float, float](mx, my) = ev.mousePos()
+        if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
+        int hit = _hit_index(all, mx, my)
+        if ev.isMouseButtonDown() {
+            if hit >= 0 { cap.put(all[hit]) } else { cap.put(null) }
+        }
+        // 没实现 HitTest 的老控件：照旧广播（兼容）；命中控件单独再投一次
+        for all.len() to i {
+            var c = all[i]
+            if c is HitTest => _h {
+                // 命中测试已在上面做过，这里不重复投
+            } eif c is Widget {
+                c.process(ev)
+            }
+        }
+        if hit >= 0 { all[hit].process(ev) }
+        return
+    }
+
+    // ---- 其它事件：广播 ----
+    var h5 = head; if h5 is Widget { h5.process(ev) }
+    for kids to c { c.process(ev) }
+}
+
+// 两个子控件的便捷版（Splitter 这种固定两栏）
+export func fan_cap2(Widget? a, Widget? b, Event ev, KidCapture cap) {
+    // 只有"按下/滚轮/抬起/捕获中的移动"需要精确路由；其余广播，避免每次移动都建数组
+    bool need = ev.isMouseButtonDown() or ev.isMouseWheel() or ev.isMouseButtonUp()
+    if not need and ev.isMouseMotion() { need = cap.active() }
+    if need {
+        Array[Widget] kids = []
+        if a is Widget { kids.add(a) }
+        if b is Widget { kids.add(b) }
+        fan_cap(null, kids, ev, cap)
+        return
+    }
+    var x = a; if x is Widget { x.process(ev) }
+    var y = b; if y is Widget { y.process(ev) }
 }

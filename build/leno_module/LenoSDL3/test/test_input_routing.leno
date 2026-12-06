@@ -8,11 +8,11 @@
 // 本测试钉住：
 //   ① 兄弟控件不再收到对方区域上的鼠标按下 / 滚轮（用"故意不写守卫"的探针控件验证）
 //   ② 点谁聚焦谁：点另一个 Edit ⇒ 原 Edit 必须 blur（否则广播键盘会两边一起收字符）
-//
-// 用法：
-//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_input_routing.leno
+//   ③ 鼠标捕获：在 A 按下后拖到 B 上松开，移动/松开仍归 A
+//   ④ 键盘只投焦点控件：焦点在 ed1 时按 ←，ed2 的光标不能动
+//   ⑤ SpinBox 的焦点落在**内嵌 Edit** 上（键盘只投焦点控件后文字才输得进去）
 import "SDL3" as SDL3
-use SDL3.(Event, Renderer, HBox, VBox, Edit, Widget, HitTest)
+use SDL3.(Event, Renderer, HBox, VBox, Edit, SpinBox, Widget, HitTest, Scancode)
 
 int gFail = 0
 
@@ -27,6 +27,9 @@ export struct ProbeBox impl Widget, HitTest {
     float x = 0.0, y = 0.0, w = 100.0, h = 60.0
     int downs = 0
     int wheels = 0
+    int moves = 0
+    int ups = 0
+    int keys = 0
     func get_w(): float { return w }
     func get_h(): float { return h }
     func set_pos(float px, float py) { x = px; y = py }
@@ -37,6 +40,9 @@ export struct ProbeBox impl Widget, HitTest {
     func process(Event ev) {
         if ev.isMouseButtonDown() { downs = downs + 1 }
         if ev.isMouseWheel() { wheels = wheels + 1 }
+        if ev.isMouseMotion() { moves = moves + 1 }
+        if ev.isMouseButtonUp() { ups = ups + 1 }
+        if ev.isKeyDown() { keys = keys + 1 }
     }
     func render(Renderer r) {}
     func dispose() {}
@@ -58,8 +64,10 @@ main() {
     var row2 = SDL3.createHBox({w: 700, h: 40, pad_x: 0, pad_y: 0, spacing: 0})
     Edit ed1 = SDL3.createEdit({text: "A"})
     Edit ed2 = SDL3.createEdit({text: "B"})
+    SpinBox spin = SDL3.createSpinBox({value: 5.0})
     row2.add(ed1, {basis: 200, shrink: 0})
     row2.add(ed2, {basis: 200, shrink: 0})
+    row2.add(spin, {basis: 140, shrink: 0})
     root.add(row2, {basis: 40, shrink: 0})
 
     win.setRoot(root)     // 根布局 ⇒ 窗口会调 root.process（容器在这里做命中路由）
@@ -91,6 +99,41 @@ main() {
     win.addTimerOnce(1300, func() {
         check(ed2.is_focused(), "点 ed2 ⇒ ed2 聚焦")
         check(not ed1.is_focused(), "点 ed2 ⇒ 原 ed1 被 blur（不再双聚焦）")
+    })
+
+    // ③ 鼠标捕获：从 p1 按下后拖到 p2 上再松开，移动/松开都应归 p1
+    win.addTimerOnce(1350, func() {
+        p1.ups = 0; p2.ups = 0; p1.moves = 0; p2.moves = 0      // 清基线（前面右击也产生过 up）
+        SDL3.testMouseAt(wid, 50.0, 50.0, true)                // 在 p1 按下
+    })
+    win.addTimerOnce(1450, func() { SDL3.testMoveAt(wid, 350.0, 50.0, 1) })        // 按住左键拖到 p2 上方
+    win.addTimerOnce(1550, func() { SDL3.testMouseAt(wid, 350.0, 50.0, false) })   // 在 p2 上方松开
+    win.addTimerOnce(1750, func() {
+        check(p1.ups == 1, "捕获：松开归按下者 p1（" + _str(p1.ups) + "）")
+        check(p2.ups == 0, "捕获：p2 没收到别人拖过来的松开（" + _str(p2.ups) + "）")
+        check(p1.moves >= 1, "捕获：拖出 p1 后仍收到移动（" + _str(p1.moves) + "）")
+        check(p2.moves >= 1, "捕获：非捕获控件仍收移动（悬停淡出，motion 不拦）")
+    })
+
+    // ④ 键盘只投焦点控件：点 ed1 后按 ↓/→，非焦点的探针控件不能收到按键
+    win.addTimerOnce(1800, func() {
+        p1.keys = 0
+        SDL3.testMouseAt(wid, 100.0, 120.0, true)
+    })
+    win.addTimerOnce(1950, func() { SDL3.testKeyDown(wid, Scancode.RIGHT) })
+    win.addTimerOnce(2150, func() {
+        check(ed1.is_focused(), "键盘：ed1 仍是焦点控件")
+        check(p1.keys == 0, "键盘：非焦点控件不再收到按键（实际 " + _str(p1.keys) + "）")
+    })
+
+    // ⑤ SpinBox 的焦点在内嵌 Edit 上
+    win.addTimerOnce(2200, func() { SDL3.testMouseAt(wid, 450.0, 120.0, true) })
+    win.addTimerOnce(2400, func() {
+        var se = spin.edit_widget()
+        if se is Edit => e2 {
+            check(e2.is_focused(), "SpinBox：点进去后内嵌 Edit 聚焦")
+        }
+        check(not ed1.is_focused(), "SpinBox：原 ed1 已 blur")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

@@ -43,6 +43,7 @@ export struct Splitter impl Widget, HitTest, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 400.0, h = 300.0
     Widget? _first               // 第一侧子控件（左侧 / 上侧）
     Widget? _second              // 第二侧子控件（右侧 / 下侧）
+    pri route.KidCapture cap     // ★ 2026-12-06：指针捕获（按下时命中哪一栏）
     pri int    orientation = HORIZONTAL  // 方向（HORIZONTAL/VERTICAL）
     pri float  ratio = 0.3          // 分割比例：第一侧占比 (0.0~1.0)
     pri float  dividerW = 4.0       // 分割条视觉宽度
@@ -348,20 +349,12 @@ export struct Splitter impl Widget, HitTest, Themeable, Tickable {
         }
 
         // 转发事件给子控件（非拖拽时；隐藏的一侧不参与 ✓）
-        // ★ 2026-12-06：指针按下/滚轮只投给**命中的那一栏**（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            Array[Widget] kids = []
-            if not hideFirst { var f2 = _first; if f2 is Widget { kids.add(f2) } }
-            if not hideSecond { var s2 = _second; if s2 is Widget { kids.add(s2) } }
-            route.fan(kids, ev)
-        } else {
-            if not hideFirst {
-                var f = _first;  if f is Widget { f.process(ev) }
-            }
-            if not hideSecond {
-                var s = _second; if s is Widget { s.process(ev) }
-            }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        var fa = _first
+        var fb = _second
+        if hideFirst { fa = null }
+        if hideSecond { fb = null }
+        route.fan_cap2(fa, fb, ev, cap)
     }
 
     // ==================== 渲染 ====================

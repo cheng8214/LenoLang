@@ -54,6 +54,7 @@ export struct GridLayout impl Widget, HitTest, Tickable {
     pri Array[float] colWeights   // 列权重（不等分时用），为空则等分
 
     Array[Widget] _c = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Array[Dict]   _opt = []     // 每个子项的布局选项（align 等）
     Array[float]  _natW = []    // 子项添加时的自然宽度
     Array[float]  _natH = []    // 子项添加时的自然高度
@@ -282,12 +283,8 @@ export struct GridLayout impl Widget, HitTest, Tickable {
             hover = hmx >= x and hmx <= x + w and hmy >= y and hmy <= y + h
         }
         relayout()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            route.fan(_c, ev)
-        } else {
-            for _c to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        route.fan_cap(null, _c, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }

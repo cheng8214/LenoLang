@@ -39,6 +39,13 @@ use theme.Color
 //   （底色/边框/滚动条全停在建时的旧主题色 ✓）；内容控件靠 `lay.applyThemeChild` 继续下钻 ✓
 export struct ScrollView impl Widget, HitTest, Themeable, Tickable {
     float x = 0.0, y = 0.0, w = 300.0, h = 200.0
+    // ★ 2026-12-06：进焦点链（键盘只投焦点控件后，PageUp/PageDown 仍要能作用到滚动区）
+    bool focusable = true, focused = false
+    func focus() { if focusable and not focused { focused = true; core.markFrameRedraw() } }
+    func blur() { if focused { focused = false; core.markFrameRedraw() } }
+    func is_focused(): bool { return focused }
+    func is_focusable(): bool { return focusable }
+    func set_focusable(bool b) { focusable = b; if not b { focused = false } }
     float _contentW = -1.0, _contentH = -1.0   // 可滚动内容虚拟尺寸
     Widget? _content                       // 内部内容控件（通常 VBox/Panel）
     pri float scrollX = 0.0, scrollY = 0.0        // 当前滚动偏移
@@ -677,10 +684,10 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable {
                 return
             }
         }
-        // 键盘导航：悬停视口时 PageUp/Down 翻页、Home/End 跳首尾
+        // 键盘导航：**聚焦**或悬停视口时 PageUp/Down 翻页、Home/End 跳首尾
         if ev.isKeyDown() {
             var[float, float](kx, ky) = ev.mousePos()
-            if kx >= x and kx <= x + w and ky >= y and ky <= y + h {
+            if focused or (kx >= x and kx <= x + w and ky >= y and ky <= y + h) {
                 int sc = ev.scancode()
                 // 键盘翻页一律**立即到位** ⇒ 先掐掉一切运动（物理模式的速度不掐会接着飘 ✗）
                 if sc == 78 {  // PageDown

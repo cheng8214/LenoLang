@@ -193,6 +193,9 @@ export struct SpinBox impl Widget, HitTest, Themeable {
     func contains(float mx, float my): bool {
         return mx >= x and mx <= x + w and my >= y and my <= y + h
     }
+    // ★ 2026-12-06：内嵌 Edit 供窗口焦点链收集 —— 键盘只投焦点控件后，
+    //   点进 SpinBox 必须把焦点记到**里面那个 Edit** 上，文字才会输进去。
+    func edit_widget(): Edit? { return edit }
 
     // ==================== 交互 ====================
     func process(Event ev) {

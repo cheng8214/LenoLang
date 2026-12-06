@@ -109,6 +109,7 @@ export struct HBox impl Widget, HitTest, Tickable {
     pri bool clipKids = false
     pri SDL_Rect? _clipR = null
     Array[Widget] _c = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写，作为 flex basis 基准）
     Array[float]  _natH = []
@@ -312,12 +313,8 @@ export struct HBox impl Widget, HitTest, Tickable {
     func process(Event ev) {
         if not _loaded { return }
         relayout()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            route.fan(_c, ev)
-        } else {
-            for _c to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        route.fan_cap(null, _c, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }
@@ -375,6 +372,7 @@ export struct VBox impl Widget, HitTest, Tickable {
     pri bool clipKids = false
     pri SDL_Rect? _clipR = null
     Array[Widget] _c = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写，作为 flex basis 基准）
     Array[float]  _natH = []
@@ -582,12 +580,8 @@ export struct VBox impl Widget, HitTest, Tickable {
     func process(Event ev) {
         if not _loaded { return }
         relayout()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            route.fan(_c, ev)
-        } else {
-            for _c to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        route.fan_cap(null, _c, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }
@@ -633,6 +627,7 @@ export struct AnchorBox impl Widget, HitTest, Tickable {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     float padX = 0.0; float padY = 0.0
     Array[Widget] _c = []
+    pri route.KidCapture cap      // ★ 2026-12-06：指针捕获（按下时命中哪个子控件）
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写）
     Array[float]  _natH = []
@@ -795,12 +790,8 @@ export struct AnchorBox impl Widget, HitTest, Tickable {
             hover = mx >= x and mx <= x + w and my >= y and my <= y + h
         }
         relayout()
-        // ★ 2026-12-06：指针按下/滚轮只投给命中的子控件（弹层开着时 fan 内部退回广播）
-        if ev.isMouseButtonDown() or ev.isMouseWheel() {
-            route.fan(_c, ev)
-        } else {
-            for _c to c { c.process(ev) }
-        }
+        // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
+        route.fan_cap(null, _c, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }
