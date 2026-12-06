@@ -354,6 +354,21 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable {
         return _tabs.len() - 1
     }
 
+    // ★ 2026-12-06：给某一页设图标（"" = 去掉）。图标按需加载并缓存纹理。
+    //   原来只有创建时传 tab_icons（整组），动态加页（编辑器打开文件）没法带图标。
+    func set_tab_icon(int idx, string path) {
+        if idx < 0 or idx >= _tabs.len() { return }
+        while _tabIcons.len() <= idx { _tabIcons.add("") }
+        if _tabIcons[idx] == path { return }
+        _tabIcons[idx] = path
+        Ptr[u8]? noTex = null
+        while _iconTex.len() <= idx { _iconTex.add(noTex); _iconLoaded.add("") }
+        _iconTex[idx] = noTex
+        _iconLoaded[idx] = ""
+        tabDirty = true
+        core.markFrameRedraw()
+    }
+
     // 页签徽标（标题右侧的小胶囊数字）。`b` 传空串 = 去掉徽标。
     func set_badge(int idx, string b) {
         if idx < 0 or idx >= _tabs.len() { return }
