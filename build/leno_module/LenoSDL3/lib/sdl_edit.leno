@@ -42,6 +42,14 @@ export struct HiSpan {
     Color color = 0
 }
 
+// 带状态的高亮结果（★ 2026-12-06）：跨行结构（块注释 / 多行字符串）需要"上一行结束时的状态"。
+//   state 是任意整数（编辑器自己定语义，例如块注释嵌套深度 / 是否在字符串里），
+//   框架只负责按行传递 + 缓存，不解释它。
+export struct HiStateLine {
+    Array[HiSpan] spans = []
+    int state = 0
+}
+
 // ==================== 行内装饰（★ 2026-12-06，为 LSP / 诊断预留）====================
 // 为什么要"带宽度"的装饰：语法高亮（HiSpan）只能给**已有字符**上色，无法表达
 //   "这段字符下面画波浪线"（诊断）和"行尾画一段灰色提示文字"（inlay hint）。
@@ -88,6 +96,11 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func(string, int): Array[HiSpan] hiCb
     pri Array[Array[HiSpan]] hiCache = []
     pri Array[string] hiKeys = []
+    // 带状态高亮（跨行块注释/字符串）：每行 stateOut + 片段缓存（★ 2026-12-06）
+    pri func(string, int, int): HiStateLine hiStateCb = null
+    pri Array[Array[HiSpan]] hiStSpans = []
+    pri Array[int] hiStOut = []
+    pri int hiStValid = 0
     pri Color focusColor = #64B4FFFF          // 聚焦边框色
     pri Color bdrColor = 0                    // 边框色（**0 = 自动**：按背景提亮 ✓ ⇒ 默认行为不变）
     pri Color sbColor = #787D8CFF             // 滚动条颜色
@@ -141,6 +154,16 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     bool showCurLine = false            // 当前行高亮
     bool showIndentGuides = false       // 缩进参考线
     string searchText = ""              // 查找高亮（set_search 设置；空 = 不清）
+    string commentPrefix = "//"         // 行注释前缀（Ctrl+/ 用；空 = 不支持）
+
+    // ==================== 括号匹配 + 配对着色（2026-12-06）====================
+    // 光标贴着括号时高亮配对的两个（含跨行）；Ctrl+Shift+\ 跳到配对位置。
+    // 括号着色按"嵌套深度"循环取色（VS Code bracketPairColorization 的思路）。
+    bool bracketColor = false           // 括号按深度着色（IDE 打开）
+    pri int mOL = -1, mOC = -1          // 配对中的"开头"括号（行 / 列）
+    pri int mCL = -1, mCC = -1          // 配对中的"结尾"括号
+    pri int mMatchAt = -2               // 上次计算时的 cursorPos（-2 = 需重算）
+    pri Array[int] brDepth = []         // 每行行首的括号深度（着色用）
     Array[EditDecoration] decorations = []   // 行内装饰（诊断下划线 / 背景 / inlay 提示）
 
     // ==================== 代码折叠（2026-12-06）====================
@@ -186,6 +209,12 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int  mergePos = 0               // 合并基准：上次输入结束处的光标字符位置
     int  _lastClickTime = -100000    // 上次点击 tick（双击检测）；初值足够小，避免首点误判双击
     pri float lastClickX = 0.0, lastClickY = 0.0
+    // ★ 2026-12-06：多击计数（1=普通 2=选词 3=选整行）+ 拖选自动滚动状态
+    pri int  _clickCount = 0
+    pri bool dragByWord = false       // 双击后拖动 ⇒ 按词扩选
+    pri float dragLastX = 0.0, dragLastY = 0.0
+    pri Timer? dragTimer = null       // 拖到视口外时的自动滚动定时器
+    pri bool dragScrolling = false    // 定时器是否在跑（避免每次 motion 都重开计时）
 
     // 自动换行
     pri bool wordWrap = false
@@ -306,6 +335,16 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
         drDirty = true
         lwDirty = true
         foldDirty = true      // 行结构变了 ⇒ 折叠区间要重算（见 build_fold_model）
+        mMatchAt = -2         // 括号配对缓存作废
+        brDepth = []          // 括号深度缓存作废
+        // 行状态高亮：能定位到改动行就只从它往后重算（干净行结构变动则整段作废）
+        if hiStValid > 0 {
+            if dirtyLine >= 0 {
+                if dirtyLine < hiStValid { hiStValid = dirtyLine }
+            } else {
+                hiStValid = 0
+            }
+        }
         invalidate_sb()   // 文本结构变化，滚动条尺寸需重算
 
         // 从 text 拆分行（用 split 处理所有 \n，包括末尾换行产生的空行）
@@ -444,6 +483,8 @@ _drawBorder = opts.get("border", true)
         showCurLine = opts.get("current_line", false)
         showIndentGuides = opts.get("indent_guides", false)
         showFoldArrows = opts.get("fold_arrows", false)
+        commentPrefix = _str(opts.get("comment_prefix", "//"))
+        bracketColor = opts.get("bracket_color", false)
 
         // 状态
         focused    = false
@@ -888,57 +929,111 @@ _drawBorder = opts.get("border", true)
     }
 
     // 查找：从当前光标（或选区末端）往后找；到文件末尾回绕。命中就选中并滚到可见。
+    // 查找：从当前光标（或选区末端）往后找；到文件末尾回绕。命中就选中并滚到可见。
+    // ★ 2026-12-06（性能）：单行关键字改成**按行扫**，不再每次 get_text() 重建全文
+    //   —— 连续按 F3 是 O(剩余文本)，和文件大小线性相关但不会每按一次复制一遍全文。
     func find_next(string needle): bool {
         if needle == "" { return false }
         rebuild_lines()
-        var t = get_text()
+        if lines.len() == 0 { return false }
         int from = cursorPos
         if selActive and selEnd > selStart { from = selEnd }
-        int idx = strings.find(t, needle, from, true)
-        if idx < 0 { idx = strings.find(t, needle, 0, true) }
-        if idx < 0 { return false }
-        int l1 = pos_to_line(idx)
-        int c1 = pos_to_col(idx)
-        int l2 = pos_to_line(idx + needle.len())
-        int c2 = pos_to_col(idx + needle.len())
-        select_range(l1, c1, l2, c2)
-        return true
+        // 跨行关键字（少见）退回全文扫描
+        if strings.has(needle, "\n") {
+            var t = get_text()
+            int idx = strings.find(t, needle, from, true)
+            if idx < 0 { idx = strings.find(t, needle, 0, true) }
+            if idx < 0 { return false }
+            select_range(pos_to_line(idx), pos_to_col(idx),
+                         pos_to_line(idx + needle.len()), pos_to_col(idx + needle.len()))
+            return true
+        }
+        int sl = pos_to_line(from)
+        int sc = pos_to_col(from)
+        // ① 当前行的光标之后
+        var ln0 = lines[sl]
+        int hc = strings.find(ln0, needle, sc, true)
+        if hc >= 0 { select_range(sl, hc, sl, hc + needle.len()); return true }
+        // ② 后面的行
+        if sl + 1 <= lines.len() - 1 {
+            for sl + 1 : lines.len() - 1 to li {
+                var l2 = lines[li]
+                if not strings.has(l2, needle) { continue }
+                int c2 = strings.find(l2, needle, 0, true)
+                if c2 >= 0 { select_range(li, c2, li, c2 + needle.len()); return true }
+            }
+        }
+        // ③ 回绕到开头
+        for 0 : sl to li {
+            var l3 = lines[li]
+            if not strings.has(l3, needle) { continue }
+            int c3 = strings.find(l3, needle, 0, true)
+            if c3 >= 0 and (li != sl or c3 < sc) {
+                select_range(li, c3, li, c3 + needle.len()); return true
+            }
+        }
+        return false
     }
 
     // 查找：从当前光标往前找；到文件开头回绕
-    func find_prev(string needle): bool {
-        if needle == "" { return false }
-        rebuild_lines()
-        var t = get_text()
-        int from = cursorPos
-        if selActive and selStart < selEnd { from = selStart }
+    // 一行里 needle 的最后一次出现（起点 < limit）；-1 = 没有
+    pri func _last_hit_before(string ln, string needle, int limit): int {
+        if needle == "" or ln == "" { return -1 }
         int best = -1
         int pos = 0
         while true {
-            int idx = strings.find(t, needle, pos, true)
-            if idx < 0 or idx >= from { break }
-            best = idx
-            pos = idx + 1
+            int i = strings.find(ln, needle, pos, true)
+            if i < 0 or i >= limit { break }
+            best = i
+            pos = i + 1
         }
-        if best < 0 {
-            int first = strings.find(t, needle, 0, true)
-            if first >= 0 {
-                pos = first + 1
-                while true {
-                    int idx = strings.find(t, needle, pos, true)
-                    if idx < 0 { break }
-                    best = idx
-                    pos = idx + 1
-                }
+        return best
+    }
+
+    // 查找：从当前光标往前找；到文件开头回绕（★ 2026-12-06 同样改成按行扫）
+    func find_prev(string needle): bool {
+        if needle == "" { return false }
+        rebuild_lines()
+        if lines.len() == 0 { return false }
+        int from = cursorPos
+        if selActive and selStart < selEnd { from = selStart }
+        if strings.has(needle, "\n") {
+            var t = get_text()
+            int best = -1
+            int pos = 0
+            while true {
+                int idx = strings.find(t, needle, pos, true)
+                if idx < 0 or idx >= from { break }
+                best = idx
+                pos = idx + 1
             }
+            if best < 0 { return false }
+            select_range(pos_to_line(best), pos_to_col(best),
+                         pos_to_line(best + needle.len()), pos_to_col(best + needle.len()))
+            return true
         }
-        if best < 0 { return false }
-        int l1 = pos_to_line(best)
-        int c1 = pos_to_col(best)
-        int l2 = pos_to_line(best + needle.len())
-        int c2 = pos_to_col(best + needle.len())
-        select_range(l1, c1, l2, c2)
-        return true
+        int sl = pos_to_line(from)
+        int sc = pos_to_col(from)
+        // ① 当前行 from 之前
+        int hc = _last_hit_before(lines[sl], needle, sc)
+        if hc >= 0 { select_range(sl, hc, sl, hc + needle.len()); return true }
+        // ② 前面的行（取每行最后一个命中）
+        int li = sl - 1
+        while li >= 0 {
+            int c2 = _last_hit_before(lines[li], needle, lines[li].len() + 1)
+            if c2 >= 0 { select_range(li, c2, li, c2 + needle.len()); return true }
+            li = li - 1
+        }
+        // ③ 回绕：从文末往上找回本行（本行取 sc 之后的命中）
+        li = lines.len() - 1
+        while li >= sl {
+            int c3 = _last_hit_before(lines[li], needle, lines[li].len() + 1)
+            if c3 >= 0 and (li != sl or c3 >= sc) {
+                select_range(li, c3, li, c3 + needle.len()); return true
+            }
+            li = li - 1
+        }
+        return false
     }
 
     // 高亮所有匹配（渲染层画淡黄底；空串清除）
@@ -1057,6 +1152,49 @@ _drawBorder = opts.get("border", true)
         while hiCache.len() <= li { hiCache.add([]); hiKeys.add("") }
         hiCache[li] = spans; hiKeys[li] = key
         return spans
+    }
+
+    // ==================== 带状态的高亮（★ 2026-12-06，跨行块注释/多行字符串）====================
+    // 单行回调（set_highlighter）拿不到"上一行是块注释没关"这种信息，所以跨行结构永远错。
+    // 这里按 Monaco 的 tokenizer 模型做：每行记住 stateOut，下一行把 stateIn 传进去；
+    // 编辑后只从改动行往后重算，并且**状态没变就提前收工**（后面的行仍然有效）。
+    func set_state_highlighter(func(string, int, int): HiStateLine cb) {
+        hiStateCb = cb
+        hiStSpans = []; hiStOut = []; hiStValid = 0
+        core.markFrameRedraw()
+    }
+    func clear_state_highlighter() {
+        hiStateCb = null
+        hiStSpans = []; hiStOut = []; hiStValid = 0
+        core.markFrameRedraw()
+    }
+    // 计算到第 upTo 行（含）为止的行状态
+    pri func ensure_hi_states(int upTo) {
+        if hiStateCb == null { return }
+        int n = lines.len()
+        if n == 0 { return }
+        if upTo >= n { upTo = n - 1 }
+        if upTo < 0 or upTo < hiStValid { return }
+        int i = hiStValid
+        while i <= upTo {
+            int sin = if i == 0 then 0 else hiStOut[i - 1]
+            var r = hiStateCb(lines[i], i, sin)
+            bool hadOld = i < hiStSpans.len() and i < hiStOut.len()
+            int old = if hadOld then hiStOut[i] else -1
+            while hiStSpans.len() <= i { hiStSpans.add([]); hiStOut.add(0) }
+            hiStSpans[i] = r.spans
+            hiStOut[i] = r.state
+            i = i + 1
+            // 状态与旧值一致 ⇒ 后面的行不受影响，提前结束（打字时最常见的路径）
+            if hadOld and old == r.state and i < hiStOut.len() { break }
+        }
+        hiStValid = i
+    }
+    // 取某行的片段（自动补齐状态）
+    pri func hi_state_spans(int li): Array[HiSpan] {
+        ensure_hi_states(li)
+        if li >= 0 and li < hiStSpans.len() { return hiStSpans[li] }
+        return []
     }
 
     // 行号栏宽度：按**当前行数**的位数算（1~5 位都不跳），关掉时为 0
@@ -1567,6 +1705,7 @@ _drawBorder = opts.get("border", true)
             mouseDown = false
             draggingVScroll = false
             draggingHScroll = false
+            stop_drag_scroll()
             if selStart == selEnd { selActive = false; selStart = -1 }
         }
 
@@ -1802,22 +1941,34 @@ _drawBorder = opts.get("border", true)
                         return
                     }
                 }
-                // 双击检测（400ms 内，位置接近）
+                // 多击检测（400ms 内、位置接近）：1=定位 2=选词 3=选整行（★ 三击是 2026-12-06 补的）
                 var now = core.getTicks()
-                var isDbl = now - _lastClickTime < 400
+                bool nearClick = now - _lastClickTime < 400
                         and emx >= lastClickX - 10 and emx <= lastClickX + 10
                         and emy >= lastClickY - 10 and emy <= lastClickY + 10
+                if nearClick { _clickCount = _clickCount + 1 } else { _clickCount = 1 }
                 _lastClickTime = now
                 lastClickX = emx; lastClickY = emy
-                if isDbl {
+                if _clickCount >= 3 {
+                    if multiline { pos_from_xy(emx, emy) }
+                    else { cursorPos = pos_from_x(emx) }
+                    select_line()
+                    dragByWord = false
+                    _clickCount = 0
+                    mouseDown = true
+                    return
+                }
+                if _clickCount == 2 {
                     if multiline { pos_from_xy(emx, emy) }
                     else { cursorPos = pos_from_x(emx) }
                     select_word()
-                    return
-                } else {
+                    dragByWord = true      // 双击后继续拖动 ⇒ 按词扩选
                     mouseDown = true
+                    return
                 }
-                if not isDbl and focused {
+                dragByWord = false
+                mouseDown = true
+                if focused {
                     if multiline {
                         pos_from_xy(emx, emy)
                     } else {
@@ -1836,6 +1987,7 @@ _drawBorder = opts.get("border", true)
 
         // 按住拖动扩展选区
         if mouseDown and ev.isMouseMotion() and focused and not draggingVScroll and not draggingHScroll {
+            dragLastX = emx; dragLastY = emy
             // ★ 鼠标拖出编辑框时，钳制到边界继续扩展选区（避免选中一半）
             float mx = emx
             float pad = padX
@@ -1846,19 +1998,29 @@ _drawBorder = opts.get("border", true)
                 if my < y + pad { my = y + pad }
                 if my > y + h - pad { my = y + h - pad }
                 pos_from_xy(mx, my)
+                if dragByWord {
+                    // 双击进入的拖选：按词边界扩（不是逐字符）
+                    int anc = if selAnchor >= 0 then selAnchor else selStart
+                    if cursorPos >= anc { selEnd = col_to_pos(cursorLine, word_right_col(cursorLine, cursorCol)) }
+                    else { selEnd = col_to_pos(cursorLine, word_left_col(cursorLine, cursorCol)) }
+                } else {
+                    selEnd = cursorPos
+                }
             } else {
                 cursorPos = pos_from_x(mx)
-            }
-            if cursorPos != selEnd {
                 selEnd = cursorPos
-                selActive = true
-                adjust_scroll()
-                core.markFrameRedraw()
             }
+            selActive = true
+            // 拖出上下边界 ⇒ 自动滚动（否则拖到边缘就停住，长文件选不全）
+            if multiline and (emy < y + pad or emy > y + h - pad) { start_drag_scroll() }
+            else { stop_drag_scroll() }
+            adjust_scroll()
+            core.markFrameRedraw()
         }
 
         if ev.isMouseButtonUp() {
             mouseDown = false
+            stop_drag_scroll()
             if selStart == selEnd { selActive = false; selStart = -1 }
         }
 
@@ -2048,6 +2210,153 @@ _drawBorder = opts.get("border", true)
     }
 
     // 双击选词
+    // ==================== 行操作（★ 2026-12-06）====================
+    // 选区覆盖的逻辑行范围；无选区 = 光标所在行。结束位置正好在行首时不算下一行。
+    pri func sel_line_range(): Array[int] {
+        rebuild_lines()
+        int a = cursorLine
+        int b = cursorLine
+        if selActive and selStart >= 0 and selStart != selEnd {
+            int s = selStart
+            int e = selEnd
+            if s > e { int t = s; s = e; e = t }
+            a = pos_to_line(s)
+            b = pos_to_line(e)
+            if b > a and pos_to_col(e) == 0 { b = b - 1 }
+        }
+        if lines.len() == 0 { return [0, 0] }
+        if a < 0 { a = 0 }
+        if a >= lines.len() { a = lines.len() - 1 }
+        if b < 0 { b = 0 }
+        if b >= lines.len() { b = lines.len() - 1 }
+        if b < a { b = a }
+        return [a, b]
+    }
+
+    // 行操作统一收尾（缓存 / 滚动 / IME / 变更回调）
+    pri func _after_line_edit() {
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true
+        textDirty = true
+        cursorPos = col_to_pos(cursorLine, cursorCol)
+        invalidate_sb(); adjust_scroll()
+        showCursor = true; blinkTime = core.getTicks()
+        update_ime()
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
+    }
+
+    // Alt+↑/↓：整块上移 / 下移一行（选区跟着整块走）
+    pri func move_lines(bool up) {
+        rebuild_lines()
+        if lines.len() < 2 { return }
+        var r = sel_line_range()
+        int a = r[0]; int b = r[1]
+        if up {
+            if a <= 0 { return }
+        } else {
+            if b >= lines.len() - 1 { return }
+        }
+        save_undo(); mergeUndo = false
+        int col = cursorCol
+        if up {
+            var prev = lines[a - 1]
+            for a : b to i { lines[i - 1] = lines[i] }
+            lines[b] = prev
+            cursorLine = cursorLine - 1
+            a = a - 1; b = b - 1
+        } else {
+            var nxt = lines[b + 1]
+            int i = b
+            while i >= a { lines[i + 1] = lines[i]; i = i - 1 }
+            lines[a] = nxt
+            cursorLine = cursorLine + 1
+            a = a + 1; b = b + 1
+        }
+        if selActive {
+            selStart = line_pos(a)
+            int e2 = line_pos(b) + lines[b].len()
+            if b < lines.len() - 1 { e2 = e2 + 1 }
+            selEnd = e2; selAnchor = selStart
+        }
+        if cursorLine < 0 { cursorLine = 0 }
+        if cursorLine >= lines.len() { cursorLine = lines.len() - 1 }
+        if col > lines[cursorLine].len() { col = lines[cursorLine].len() }
+        cursorCol = col
+        _after_line_edit()
+    }
+
+    // Shift+Alt+↑/↓：复制整块（原件选区保持不动，与 VS Code 一致）
+    pri func duplicate_lines(bool up) {
+        rebuild_lines()
+        var r = sel_line_range()
+        int a = r[0]; int b = r[1]
+        int cnt = b - a + 1
+        Array[string] blk = []
+        for a : b to i { blk.add(lines[i]) }
+        save_undo(); mergeUndo = false
+        int ins = if up then a else b + 1
+        for blk.len() to i { lines.insert(ins + i, blk[i]) }
+        if up { cursorLine = cursorLine + cnt }
+        if selActive {
+            // 原件整体挪到新位置后重新选中（↑ 时 a/b 都要 +cnt）
+            int na = if up then a + cnt else a
+            int nb = na + cnt - 1
+            selStart = line_pos(na)
+            int e2 = line_pos(nb) + lines[nb].len()
+            if nb < lines.len() - 1 { e2 = e2 + 1 }
+            selEnd = e2; selAnchor = selStart
+        }
+        if cursorLine < 0 { cursorLine = 0 }
+        if cursorLine >= lines.len() { cursorLine = lines.len() - 1 }
+        _after_line_edit()
+    }
+
+    // Ctrl+/：整块切换行注释（前缀见 comment_prefix 选项）
+    pri func toggle_comment() {
+        rebuild_lines()
+        if commentPrefix == "" { return }
+        var r = sel_line_range()
+        int a = r[0]; int b = r[1]
+        bool hadSel = selActive and selStart != selEnd
+        bool allC = true
+        for a : b to i {
+            var ln = lines[i]
+            int ws = leading_ws(ln)
+            if ws >= ln.len() { continue }        // 空行不参与判断
+            if ln.slice(ws, ws + commentPrefix.len() - 1) != commentPrefix { allC = false }
+        }
+        save_undo(); mergeUndo = false
+        for a : b to i {
+            var ln = lines[i]
+            int ws = leading_ws(ln)
+            if ws >= ln.len() { continue }
+            if allC {
+                var rest = ""
+                if ws + commentPrefix.len() < ln.len() {
+                    rest = ln.slice(ws + commentPrefix.len(), ln.len() - 1)
+                }
+                if rest.starts_with(" ") { rest = rest.slice(1, rest.len() - 1) }
+                lines[i] = ln.slice(0, ws - 1) + rest
+            } else {
+                lines[i] = ln.slice(0, ws - 1) + commentPrefix + " " + ln.slice(ws, ln.len() - 1)
+            }
+        }
+        if not allC {
+            cursorCol = cursorCol + commentPrefix.len() + 1
+            if cursorCol > lines[cursorLine].len() { cursorCol = lines[cursorLine].len() }
+        }
+        // 有选区就让它继续覆盖同一批行：否则第二遍 Ctrl+/ 会因为前缀变长而只作用到第一行
+        if hadSel {
+            selStart = line_pos(a)
+            int e3 = line_pos(b) + lines[b].len()
+            if b < lines.len() - 1 { e3 = e3 + 1 }
+            selEnd = e3; selAnchor = selStart
+            cursorLine = b
+            cursorCol = lines[b].len()
+        }
+        _after_line_edit()
+    }
+
     pri func select_word() {
         if not multiline {
             // 单行模式：直接基于 text 和 _cursorPos
@@ -2059,7 +2368,7 @@ _drawBorder = opts.get("border", true)
             while s > 0 and is_word_char(strings.codepoint_at(text, s - 1)) { s -= 1 }
             while e < text.len() and is_word_char(strings.codepoint_at(text, e)) { e += 1 }
             if s >= e { return }
-            selStart = s; selEnd = e; selActive = true
+            selStart = s; selEnd = e; selAnchor = s; selActive = true
             return
         }
         rebuild_lines()
@@ -2072,7 +2381,255 @@ _drawBorder = opts.get("border", true)
         if s >= e { return }
         selStart = line_pos(cursorLine) + s
         selEnd = line_pos(cursorLine) + e
+        selAnchor = selStart
         selActive = true
+    }
+
+    // 三击选整行（★ 2026-12-06）：整行 + 行尾换行（最后一行不含），方便整行剪切 / 移动
+    pri func select_line() {
+        if not multiline {
+            selStart = 0; selEnd = text.len(); selAnchor = 0
+            selActive = text.len() > 0
+            cursorPos = text.len()
+            adjust_scroll(); core.markFrameRedraw()
+            return
+        }
+        rebuild_lines()
+        if lines.len() == 0 { return }
+        if cursorLine < 0 { cursorLine = 0 }
+        if cursorLine >= lines.len() { cursorLine = lines.len() - 1 }
+        int a = line_pos(cursorLine)
+        int b = a + lines[cursorLine].len()
+        if cursorLine < lines.len() - 1 { b = b + 1 }
+        selStart = a; selEnd = b; selAnchor = a
+        selActive = b > a
+        cursorPos = b
+        cursorCol = lines[cursorLine].len()
+        adjust_scroll(); core.markFrameRedraw()
+    }
+
+    // ---- 按词操作（★ 2026-12-06）：Ctrl+←/→ 移动、Ctrl+Backspace/Delete 删词 ----
+    pri func word_left_col(int li, int col): int {
+        var ln = lines[li]
+        int c = col
+        while c > 0 and not is_word_char(strings.codepoint_at(ln, c - 1)) { c = c - 1 }
+        while c > 0 and is_word_char(strings.codepoint_at(ln, c - 1)) { c = c - 1 }
+        return c
+    }
+    pri func word_right_col(int li, int col): int {
+        var ln = lines[li]
+        int c = col
+        int n = ln.len()
+        while c < n and not is_word_char(strings.codepoint_at(ln, c)) { c = c + 1 }
+        while c < n and is_word_char(strings.codepoint_at(ln, c)) { c = c + 1 }
+        return c
+    }
+    pri func sl_word_left(int pos): int {
+        int c = pos
+        while c > 0 and not is_word_char(strings.codepoint_at(text, c - 1)) { c = c - 1 }
+        while c > 0 and is_word_char(strings.codepoint_at(text, c - 1)) { c = c - 1 }
+        return c
+    }
+    pri func sl_word_right(int pos): int {
+        int c = pos
+        int n = text.len()
+        while c < n and not is_word_char(strings.codepoint_at(text, c)) { c = c + 1 }
+        while c < n and is_word_char(strings.codepoint_at(text, c)) { c = c + 1 }
+        return c
+    }
+
+    // ==================== 括号匹配（★ 2026-12-06）====================
+    pri func is_bracket(string c): bool {
+        return c == "(" or c == ")" or c == "[" or c == "]" or c == "{" or c == "}"
+    }
+
+    // 该行的"哪些字符属于代码"掩码：跳过行注释和字符串（含反斜杠转义）。
+    // 为什么按行算：跨行扫描时每行都要判一次"这个括号是不是在字符串里"，
+    //   逐字符回扫行首是 O(n²)；整行算一次即可（只在括号匹配/着色时按需调用）。
+    pri func _code_mask(int li): Array[bool] {
+        var ln = lines[li]
+        int n = ln.len()
+        Array[bool] m = []
+        var q = ""
+        bool cmt = false
+        int i = 0
+        while i < n {
+            var c = ln[i]
+            if cmt {
+                m.add(false)
+            } eif q != "" {
+                m.add(false)
+                if c == "\\" and i + 1 < n {
+                    m.add(false)
+                    i = i + 1
+                } eif c == q {
+                    q = ""
+                }
+            } else {
+                if c == "/" and i + 1 < n and ln[i + 1] == "/" {
+                    cmt = true
+                    m.add(false)
+                } eif c == "\"" or c == "'" or c == "`" {
+                    q = c
+                    m.add(false)
+                } else {
+                    m.add(true)
+                }
+            }
+            i = i + 1
+        }
+        return m
+    }
+
+    // 找 (li, cc) 处括号的配对位置；返回 [开行, 开列, 闭行, 闭列]，找不到返回全 -1
+    pri func find_bracket_pair(int li, int cc): Array[int] {
+        if lines.len() == 0 or li < 0 or li >= lines.len() { return [-1, -1, -1, -1] }
+        var ln = lines[li]
+        string ch = ""
+        int oc = -1
+        if cc > 0 and cc <= ln.len() {
+            ch = ln[cc - 1]
+            if is_bracket(ch) { oc = cc - 1 }
+        }
+        if oc < 0 and cc < ln.len() {
+            ch = ln[cc]
+            if is_bracket(ch) { oc = cc }
+        }
+        if oc < 0 { return [-1, -1, -1, -1] }
+        var open = ch
+        var mate = ""
+        bool fwd = true
+        if open == "(" { mate = ")" }
+        eif open == ")" { mate = "("; fwd = false }
+        eif open == "[" { mate = "]" }
+        eif open == "]" { mate = "["; fwd = false }
+        eif open == "{" { mate = "}" }
+        else { mate = "{"; fwd = false }
+        int depth = 0
+        int l2 = li
+        int c2 = oc + (if fwd then 1 else -1)
+        while l2 >= 0 and l2 < lines.len() {
+            var l3 = lines[l2]
+            var mk = _code_mask(l2)
+            while c2 >= 0 and c2 < l3.len() {
+                if mk[c2] {
+                    var c = l3[c2]
+                    if c == open { depth = depth + 1 }
+                    eif c == mate {
+                        if depth == 0 { return [li, oc, l2, c2] }
+                        depth = depth - 1
+                    }
+                }
+                c2 = c2 + (if fwd then 1 else -1)
+            }
+            if fwd {
+                l2 = l2 + 1
+                if l2 < lines.len() { c2 = 0 }
+            } else {
+                l2 = l2 - 1
+                if l2 >= 0 { c2 = lines[l2].len() - 1 }
+            }
+        }
+        return [-1, -1, -1, -1]
+    }
+
+    // 光标移动后刷新配对（按 cursorPos 缓存；文本变化时由 rebuild_lines 置 -2）
+    pri func update_match() {
+        if mMatchAt == cursorPos { return }
+        mMatchAt = cursorPos
+        if not multiline { mOL = -1; mCL = -1; return }
+        rebuild_lines()
+        var r = find_bracket_pair(cursorLine, cursorCol)
+        mOL = r[0]; mOC = r[1]; mCL = r[2]; mCC = r[3]
+    }
+
+    // Ctrl+Shift+\：跳到配对括号（★ 2026-12-06）
+    func jump_to_match(): bool {
+        rebuild_lines()
+        mMatchAt = -2
+        update_match()
+        if mCL < 0 { return false }
+        // 光标停在括号**右侧**（贴着它）—— 这样再按一次能原路跳回，不会因为
+        // "左边正好是另一个括号"而跳到别的层级去
+        bool atOpen = cursorLine == mOL and (cursorCol == mOC or cursorCol == mOC + 1)
+        if atOpen { set_cursor(mCL, mCC + 1) }
+        else { set_cursor(mOL, mOC + 1) }
+        return true
+    }
+
+    // 每行行首的括号深度（括号着色用；应用/测试也能查）
+    func get_bracket_depth(int line): int {
+        rebuild_lines()
+        ensure_bracket_depth()
+        if line >= 0 and line < brDepth.len() { return brDepth[line] }
+        return 0
+    }
+    func set_bracket_color(bool v) {
+        if bracketColor == v { return }
+        bracketColor = v
+        core.markFrameRedraw()
+    }
+    func is_bracket_color(): bool { return bracketColor }
+
+    // 每行行首的括号深度（着色用）。文本变了才重算。
+    pri func ensure_bracket_depth() {
+        int n = lines.len()
+        if brDepth.len() == n and not dirty { return }
+        brDepth = []
+        int d = 0
+        for n to li {
+            brDepth.add(d)
+            var ln = lines[li]
+            var mk = _code_mask(li)
+            for mk.len() to i {
+                if not mk[i] { continue }
+                var c = ln[i]
+                if c == "(" or c == "[" or c == "{" { d = d + 1 }
+                eif c == ")" or c == "]" or c == "}" { if d > 0 { d = d - 1 } }
+            }
+        }
+    }
+
+    // ---- 拖选自动滚动（★ 2026-12-06）----    // 原来拖出视口只是把坐标钳到边界，手一停就不动 ⇒ 长文件里根本选不全。
+    // 这里用 30ms 定时器持续滚动 + 每次滚动后按"钳到边界"的指针位置重新扩选区。
+    pri func start_drag_scroll() {
+        if dragScrolling { return }        // 已经在跑就别重开（重开会把计时器重置，永远等不到下一次）
+        if dragTimer == null {
+            var t = new Timer()
+            t.set(30, func() { _drag_scroll_tick() })
+            tmr.registerTimer(t)
+            dragTimer = t
+        }
+        dragScrolling = true
+        dragTimer?.start()
+    }
+    pri func stop_drag_scroll() {
+        if not dragScrolling { return }
+        dragScrolling = false
+        dragTimer?.stop()
+    }
+    pri func _drag_scroll_tick() {
+        if not mouseDown or not focused { stop_drag_scroll(); return }
+        float pad = padX
+        bool up = dragLastY < y + pad
+        bool down = dragLastY > y + h - pad
+        if not up and not down { stop_drag_scroll(); return }
+        float step = lineHeight * 0.7
+        scrollY = scrollY + (if down then step else -step)
+        float maxSY = content_height() - (h - pad * 2.0 - sb_height())
+        if maxSY < 0.0 { maxSY = 0.0 }
+        if scrollY > maxSY { scrollY = maxSY }
+        if scrollY < 0.0 { scrollY = 0.0 }
+        float cx = dragLastX
+        if cx < x + pad { cx = x + pad }
+        if cx > x + w - pad { cx = x + w - pad }
+        float cy = y + pad + 1.0
+        if down { cy = y + h - pad - 1.0 }
+        pos_from_xy(cx, cy)
+        selEnd = cursorPos
+        selActive = true
+        adjust_scroll()
+        core.markFrameRedraw()
     }
 
     // ★ 2026-10-02 收编：改收**码点**（int）而不是单字符串 —— 调用方改用 native `codepoint_at` 直取，
@@ -2185,6 +2742,10 @@ _drawBorder = opts.get("border", true)
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false
                     cursorPos = del_sel(); changed = true
+                } else if ctrl and cursorPos > 0 {
+                    // Ctrl+Backspace：按词删（★ 2026-12-06）
+                    save_undo(); mergeUndo = false
+                    cursorPos = _del_range(sl_word_left(cursorPos), cursorPos); changed = true
                 } else if autoPairs and cursorPos > 0 and cursorPos < text.len()
                           and is_pair_at(text, cursorPos - 1) {
                     // 自动配对产生的 `()` 一并删掉（退格只退一层）
@@ -2199,6 +2760,10 @@ _drawBorder = opts.get("border", true)
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false
                     cursorPos = del_sel(); changed = true
+                } else if ctrl and cursorPos < text.len() {
+                    // Ctrl+Delete：按词删
+                    save_undo(); mergeUndo = false
+                    cursorPos = _del_range(cursorPos, sl_word_right(cursorPos)); changed = true
                 } else if cursorPos < text.len() {
                     save_undo(); mergeUndo = false
                     cursorPos = _del_range(cursorPos, cursorPos + 1)
@@ -2208,8 +2773,14 @@ _drawBorder = opts.get("border", true)
             // ★ 2026-12-06：方向键 / Home / End 支持 **Shift 扩选**（原来只有鼠标拖选 = 手残）
             if sc == Scancode.LEFT or sc == Scancode.RIGHT or sc == Scancode.HOME or sc == Scancode.END {
                 if shift { sel_begin() } else { clear_sel() }
-                if sc == Scancode.LEFT  { if cursorPos > 0 { cursorPos -= 1 } }
-                if sc == Scancode.RIGHT { if cursorPos < text.len() { cursorPos += 1 } }
+                if sc == Scancode.LEFT  {
+                    if ctrl { cursorPos = sl_word_left(cursorPos) }
+                    else if cursorPos > 0 { cursorPos -= 1 }
+                }
+                if sc == Scancode.RIGHT {
+                    if ctrl { cursorPos = sl_word_right(cursorPos) }
+                    else if cursorPos < text.len() { cursorPos += 1 }
+                }
                 if sc == Scancode.HOME  { cursorPos = 0 }
                 if sc == Scancode.END   { cursorPos = text.len() }
                 if shift { sel_extend() }
@@ -2316,12 +2887,32 @@ _drawBorder = opts.get("border", true)
                 // 折叠快捷键（★ 2026-12-06，与 VS Code 一致）：Ctrl+Shift+[ 折叠 / Ctrl+Shift+] 展开
                 if shift and sc == Scancode.LEFTBRACKET  { toggle_fold(cursorLine); return }
                 if shift and sc == Scancode.RIGHTBRACKET { unfold_line(cursorLine); return }
+                // Ctrl+Shift+\：跳到配对括号（★ 2026-12-06）
+                if shift and sc == Scancode.BACKSLASH { jump_to_match(); return }
             }
+
+            // ★ 2026-12-06 行操作：Alt+↑/↓ 移动行、Shift+Alt+↑/↓ 复制行、
+            //   Ctrl+/ 切换行注释、Ctrl+[ / ] 缩进·反缩进（VSCode 习惯）
+            bool alt = (mod & 768) != 0          // 0x300 = LALT | RALT
+            if alt and (sc == Scancode.UP or sc == Scancode.DOWN) {
+                if shift { duplicate_lines(sc == Scancode.UP) } else { move_lines(sc == Scancode.UP) }
+                return
+            }
+            if ctrl and not shift and sc == Scancode.SLASH { toggle_comment(); return }
+            if ctrl and not shift and sc == Scancode.LEFTBRACKET  { indent_sel(true); return }
+            if ctrl and not shift and sc == Scancode.RIGHTBRACKET { indent_sel(false); return }
 
             // 退格
             if sc == Scancode.BACKSPACE {
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false; del_sel_lines(); cachedLen = -1; lwDirty = true; changed = true
+                } else if ctrl and cursorCol > 0 {
+                    // Ctrl+Backspace：按词删（★ 2026-12-06）
+                    save_undo(); mergeUndo = false
+                    var lnw = lines[cursorLine]
+                    int wc = word_left_col(cursorLine, cursorCol)
+                    lines[cursorLine] = lnw.slice(0, wc - 1) + lnw.slice(cursorCol, lnw.len())
+                    cursorCol = wc; cachedLen = -1; update_line_width(cursorLine); dirtyLine = cursorLine; changed = true
                 } else if autoPairs and cursorCol > 0 and cursorCol < lines[cursorLine].len()
                           and is_pair_at(lines[cursorLine], cursorCol - 1) {
                     // ★ 2026-12-06：自动配对产生的 `()` 一并删掉（退格只退一层，不留孤立右括号）
@@ -2344,6 +2935,13 @@ _drawBorder = opts.get("border", true)
             if sc == Scancode.DELETE {
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false; del_sel_lines(); cachedLen = -1; cachedMaxW = -1; lwDirty = true; changed = true
+                } else if ctrl and cursorCol < lines[cursorLine].len() {
+                    // Ctrl+Delete：按词删（★ 2026-12-06）
+                    save_undo(); mergeUndo = false
+                    var lnd = lines[cursorLine]
+                    int wc2 = word_right_col(cursorLine, cursorCol)
+                    lines[cursorLine] = lnd.slice(0, cursorCol - 1) + lnd.slice(wc2, lnd.len())
+                    cachedLen = -1; update_line_width(cursorLine); dirtyLine = cursorLine; changed = true
                 } else if cursorCol < lines[cursorLine].len() {
                     save_undo(); mergeUndo = false; var ln = lines[cursorLine]
                     lines[cursorLine] = ln.slice(0, cursorCol - 1) + ln.slice(cursorCol + 1, ln.len())
@@ -2360,11 +2958,18 @@ _drawBorder = opts.get("border", true)
                or sc == Scancode.DOWN or sc == Scancode.HOME or sc == Scancode.END {
                 if shift { sel_begin() } else { clear_sel() }
                 if sc == Scancode.LEFT {
-                    if cursorCol > 0 { cursorCol -= 1; moved = true }
+                    if ctrl {
+                        // Ctrl+← 按词左移（行首则跳到上一行行尾）
+                        if cursorCol > 0 { cursorCol = word_left_col(cursorLine, cursorCol); moved = true }
+                        else if cursorLine > 0 { cursorLine -= 1; cursorCol = lines[cursorLine].len(); moved = true }
+                    } else if cursorCol > 0 { cursorCol -= 1; moved = true }
                     else if cursorLine > 0 { cursorLine -= 1; cursorCol = lines[cursorLine].len(); moved = true }
                 }
                 if sc == Scancode.RIGHT {
-                    if cursorCol < lines[cursorLine].len() { cursorCol += 1; moved = true }
+                    if ctrl {
+                        if cursorCol < lines[cursorLine].len() { cursorCol = word_right_col(cursorLine, cursorCol); moved = true }
+                        else if cursorLine < lines.len() - 1 { cursorLine += 1; cursorCol = 0; moved = true }
+                    } else if cursorCol < lines[cursorLine].len() { cursorCol += 1; moved = true }
                     else if cursorLine < lines.len() - 1 { cursorLine += 1; cursorCol = 0; moved = true }
                 }
                 if sc == Scancode.UP   { move_up(); moved = true }
@@ -2831,6 +3436,15 @@ _drawBorder = opts.get("border", true)
         return -1
     }
 
+    // 括号配色（★ 2026-12-06）：按嵌套深度循环取三色，和 VS Code 的 bracketPairColorization 一致
+    pri func bracket_color_at(int d): Color {
+        int k = d % 3
+        if k < 0 { k = 0 }
+        if k == 0 { return #B8860BFF }
+        if k == 1 { return #7C3AEDFF }
+        return #1D4ED8FF
+    }
+
     pri func render_ml(Renderer r) {
         _font.setSSAA(r.getSSAA())   // 让 measureString 与 SSAA 绘制宽度一致，光标/选区对齐且不变形
         rebuild_lines()
@@ -2947,6 +3561,47 @@ _drawBorder = opts.get("border", true)
             }
         }
 
+        // ---- 括号匹配高亮（★ 2026-12-06）----
+        update_match()
+        if mOL >= 0 and mCL >= 0 and drCount > 0 {
+            for firstLine : lastLineV - 1 to dm {
+                if dm >= drCount { break }
+                var mli = drLi[dm]
+                int mc = -1
+                if mli == mOL { mc = mOC }
+                eif mli == mCL { mc = mCC }
+                if mc < 0 { continue }
+                if mc < drC0[dm] or mc > drC1[dm] { continue }
+                var mln = lines[mli]
+                var[float, float](pw1, _ph1) = _font.measureString(mln.slice(0, mc - 1))
+                var[float, float](pw2, _ph2) = _font.measureString(mln.slice(0, mc))
+                float mx1 = r.snapX(x + pad + gw + pw1 - scrollX)
+                float mw1 = pw2 - pw1
+                float my1 = r.snapY(y + pad + dm * lineHeight - scrollY)
+                r.setColor(theme.withAlpha(txtColor, 34))
+                r.fillRect(mx1, my1 + 2.0, mw1, lineHeight - 4.0)
+                r.setColor(theme.withAlpha(txtColor, 90))
+                r.drawRect(mx1, my1 + 2.0, mw1, lineHeight - 4.0)
+            }
+        }
+
+        // ---- 括号配对引导线（★ 2026-12-06）----
+        // 画在文字**之下**（和 VS Code 一样，低透明度，不压字）：从开括号所在行连到闭括号所在行，
+        // 位置就在开括号那一列 —— 这也是"线刚好顶到 } 头上"的观感来源。
+        if bracketColor and mOL >= 0 and mCL >= 0 and not wordWrap and drCount > 0 {
+            int r1 = disp_row_of(mOL, mOC)
+            int r2 = disp_row_of(mCL, mCC)
+            if r2 > r1 {
+                var l1 = lines[mOL]
+                var[float, float](gxw, _gxh) = _font.measureString(l1.slice(0, mOC - 1))
+                float gx = x + pad + gw + gxw - scrollX
+                float gy1 = y + pad + r1 * lineHeight - scrollY + lineHeight - 3.0
+                float gy2 = y + pad + r2 * lineHeight - scrollY + lineHeight - 3.0
+                r.setColor(theme.withAlpha(txtColor, 60))
+                r.fillRect(r.snapX(gx), gy1, 1.0, gy2 - gy1)
+            }
+        }
+
         // ---- 行内装饰（诊断下划线 / 背景 / inlay 提示）----
         if decorations.len() > 0 and lines.len() > 0 {
             for firstLine : lastLineV - 1 to dd {
@@ -3027,14 +3682,24 @@ _drawBorder = opts.get("border", true)
                 }
             }
         } else if lines.len() > 0 {
+            if bracketColor { ensure_bracket_depth() }
             for firstLine : lastLineV - 1 to di {
                 if di >= drCount { break }
                 var li = drLi[di]; var c0 = drC0[di]; var c1 = drC1[di]
                 var seg = lines[li].slice(c0, c1 - 1)
                 if password { seg = "*".rep(seg.len()) }
                 float ly = y + pad + di * lineHeight - scrollY
-                if hiCb != null and not password {
-                    var spans = hi_spans(li, lines[li])
+                Array[HiSpan] hsl = []
+                bool hasHi = false
+                if hiStateCb != null and not password {
+                    hsl = hi_state_spans(li)   // 带状态高亮优先（跨行块注释/字符串）
+                    hasHi = true
+                } eif hiCb != null and not password {
+                    hsl = hi_spans(li, lines[li])
+                    hasHi = true
+                }
+                if hasHi {
+                    var spans = hsl
                     // ★ 2026-12-06：片段若**从段首到段尾连续覆盖**，就只按片段画、不再先画整行。
                     //   为什么：基础层整行是一张纹理、着色层是逐片段另一批纹理。行里一旦有
                     //   emoji（走 fallback 彩色字体），两批纹理的字体/字形宽度对不齐 ⇒ 同一行
@@ -3080,6 +3745,27 @@ _drawBorder = opts.get("border", true)
                     r.setColor(theme.withAlpha(txtColor, 26))
                     r.fillRoundedRect(bxm, ly + 3.0, 30.0, lineHeight - 6.0, 4.0)
                     r.drawText(_font, "…", bxm + 10.0, r.snapY(ly), theme.withAlpha(txtColor, 120))
+                }
+                // 括号按嵌套深度循环着色（★ 2026-12-06）：文字已经画完，这里把括号字符
+                // 原位重画一遍盖上去（同一位置、不透明色）—— 不必改高亮片段的结构。
+                if bracketColor and not password and li < brDepth.len() {
+                    var mk2 = _code_mask(li)
+                    int d2 = brDepth[li]
+                    int bc = c0
+                    int bn = lines[li].len()
+                    while bc < c1 and bc < bn {
+                        var ch2 = lines[li][bc]
+                        bool bOpen = ch2 == "(" or ch2 == "[" or ch2 == "{"
+                        bool bClose = ch2 == ")" or ch2 == "]" or ch2 == "}"
+                        if (bOpen or bClose) and bc < mk2.len() and mk2[bc] {
+                            if bClose and d2 > 0 { d2 = d2 - 1 }
+                            var[float, float](bw, _bh) = _font.measureString(lines[li].slice(0, bc - 1))
+                            r.drawText(_font, ch2, r.snapX(x + pad + gw + bw - scrollX),
+                                       r.snapY(ly), bracket_color_at(d2))
+                            if bOpen { d2 = d2 + 1 }
+                        }
+                        bc = bc + 1
+                    }
                 }
             }
         }
@@ -3622,6 +4308,10 @@ _drawBorder = opts.get("border", true)
         // 停止并注销光标闪烁定时器
         blinkTimer?.stop()
         if blinkTimer != null { tmr.unregisterTimer(blinkTimer) }
+        // 拖选自动滚动定时器同理
+        dragTimer?.stop()
+        if dragTimer != null { tmr.unregisterTimer(dragTimer) }
+        dragTimer = null
     }
 
 // ==================== 运行时主题切换 ====================

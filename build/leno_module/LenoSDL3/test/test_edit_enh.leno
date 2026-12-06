@@ -80,6 +80,14 @@ func step_api() {
     check(ed.get_cursor_col() == 15, "第二次命中在 15 列（" + _str(ed.get_cursor_col()) + "）")
     check(ed.find_next("zzz") == false, "find_next 未命中返回 false")
     check(ed.find_prev("one"), "find_prev(\"one\") 命中")
+    // 回绕（按行扫版本）
+    ed.set_text("aa\nbb\naa")
+    ed.set_cursor(2, 2)
+    check(ed.find_next("aa"), "find_next 到文件末尾回绕")
+    check(ed.get_cursor_line() == 0, "回绕命中第 1 行（" + _str(ed.get_cursor_line()) + "）")
+    ed.set_cursor(0, 0)
+    check(ed.find_prev("aa"), "find_prev 到文件开头回绕")
+    check(ed.get_cursor_line() == 2, "回绕命中最后一行（" + _str(ed.get_cursor_line()) + "）")
     ed.set_search("two")
     check(true, "set_search 不崩（渲染层每帧自取）")
     ed.set_search("")
@@ -109,6 +117,24 @@ func step_api() {
     ed.set_fold_arrows(true)
     check(ed.is_fold_arrows(), "set_fold_arrows(true)")
     // 保持开启：后面的折角悬停用例要用
+
+    // 括号匹配 + 跳配对（★ 2026-12-06）
+    ed.set_text("foo(a, [b, c])")
+    ed.set_cursor(0, 3)
+    check(ed.jump_to_match(), "括号匹配：从 ( 跳配对")
+    check(ed.get_cursor_col() == 14, "跳到配对的 ) 右侧（" + _str(ed.get_cursor_col()) + "）")
+    check(ed.jump_to_match(), "从 ) 跳回")
+    check(ed.get_cursor_col() == 4, "跳回 ( 右侧（" + _str(ed.get_cursor_col()) + "）")
+    ed.set_cursor(2, 0)
+    check(not ed.jump_to_match(), "光标不在括号旁时跳配对返回 false")
+
+    // 括号深度（配对着色用）
+    ed.set_text("a {\n  b\n}")
+    check(ed.get_bracket_depth(0) == 0, "首行深度 0（" + _str(ed.get_bracket_depth(0)) + "）")
+    check(ed.get_bracket_depth(1) == 1, "块内深度 1（" + _str(ed.get_bracket_depth(1)) + "）")
+    check(ed.get_bracket_depth(2) == 1, "闭括号行仍是 1（" + _str(ed.get_bracket_depth(2)) + "）")
+    ed.set_text("a ((b)\nc)")
+    check(ed.get_bracket_depth(1) == 1, "嵌套未闭合跨行（" + _str(ed.get_bracket_depth(1)) + "）")
 
     // 折叠后的滚动位置（★ 用户实测：折一下就跑到文件末尾）
     ed.set_text(make_blocks(60))
@@ -240,6 +266,72 @@ func step_hover_2() {
     check(cur == 1, "正文上悬停 → I 型光标（" + _str(cur) + "）")
 }
 
+// ---- 按词操作（Ctrl+←/→、Ctrl+Backspace）+ 三击选行 ----
+func step_word_1() {
+    gEd.set_text("alpha beta gamma")
+    gEd.set_cursor(0, 0)
+    key(Scancode.RIGHT, 64)          // Ctrl+→
+}
+
+func step_word_2() {
+    check(gEd.get_cursor_col() == 5, "Ctrl+→ 到 alpha 末尾（" + _str(gEd.get_cursor_col()) + "）")
+    key(Scancode.RIGHT, 64)
+}
+
+func step_word_3() {
+    check(gEd.get_cursor_col() == 10, "Ctrl+→ 到 beta 末尾（" + _str(gEd.get_cursor_col()) + "）")
+    key(Scancode.BACKSPACE, 64)      // Ctrl+Backspace
+}
+
+func step_click_1() {
+    check_eq(gEd.get_text(), "alpha  gamma", "Ctrl+Backspace 按词删掉 beta")
+    gEd.set_text("aaa\nbbb\nccc")
+    gEd.set_cursor(0, 0)
+    SDL3.testClickAt(gWid, 120.0, 8.0 + gEd.get_line_height() * 1.5)
+}
+
+func step_click_2() { SDL3.testClickAt(gWid, 120.0, 8.0 + gEd.get_line_height() * 1.5) }
+func step_click_3() { SDL3.testClickAt(gWid, 120.0, 8.0 + gEd.get_line_height() * 1.5) }
+
+func step_click_4() {
+    check_eq(gEd.get_selected_text(), "bbb\n", "三击选中整行（含换行）")
+    // ---- 行操作 ----
+    gEd.set_text("a\nb\nc")
+    gEd.set_cursor(1, 0)
+    key(Scancode.UP, 256)                // Alt+↑
+}
+
+func step_line_1() {
+    check_eq(gEd.get_text(), "b\na\nc", "Alt+↑ 上移当前行")
+    check(gEd.get_cursor_line() == 0, "光标跟着上移（" + _str(gEd.get_cursor_line()) + "）")
+    gEd.set_text("x\ny")
+    gEd.set_cursor(0, 0)
+    key(Scancode.DOWN, 257)              // Shift+Alt+↓
+}
+
+func step_line_2() {
+    check_eq(gEd.get_text(), "x\nx\ny", "Shift+Alt+↓ 复制当前行")
+    gEd.set_text("x\ny")
+    gEd.select_range(0, 0, 1, 1)
+    key(Scancode.SLASH, 64)              // Ctrl+/
+}
+
+func step_line_3() {
+    check_eq(gEd.get_text(), "// x\n// y", "Ctrl+/ 整块加行注释")
+    key(Scancode.SLASH, 64)
+}
+
+func step_line_4() {
+    check_eq(gEd.get_text(), "x\ny", "Ctrl+/ 再按一次取消注释")
+    gEd.set_text("    a")
+    gEd.set_cursor(0, 4)
+    key(Scancode.LEFTBRACKET, 64)        // Ctrl+[
+}
+
+func step_line_5() {
+    check_eq(gEd.get_text(), "a", "Ctrl+[ 反缩进")
+}
+
 func finish() {
     string sum = if gFail == 0 then "全部通过" else _str(gFail) + " 项失败"
     print("\n===== " + sum + " =====\n")
@@ -287,7 +379,19 @@ main() {
         eif gStep == 17 { step_fold_1() }
         eif gStep == 18 { step_hover_1() }
         eif gStep == 19 { step_hover_2() }
-        eif gStep == 20 { finish() }
+        eif gStep == 20 { step_word_1() }
+        eif gStep == 21 { step_word_2() }
+        eif gStep == 22 { step_word_3() }
+        eif gStep == 23 { step_click_1() }
+        eif gStep == 24 { step_click_2() }
+        eif gStep == 25 { step_click_3() }
+        eif gStep == 26 { step_click_4() }
+        eif gStep == 27 { step_line_1() }
+        eif gStep == 28 { step_line_2() }
+        eif gStep == 29 { step_line_3() }
+        eif gStep == 30 { step_line_4() }
+        eif gStep == 31 { step_line_5() }
+        eif gStep == 32 { finish() }
     })
     win.run(
         func(Event e): bool { return true },
