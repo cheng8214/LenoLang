@@ -16,6 +16,8 @@ import "sdl_animator.leno" as ani; use ani.Tween   // 弹出淡入（与 Tab/Car
 
 // ==================== 全局状态 ====================
 string _tipText  = ""          // 当前要显示的提示文本（空 = 无）
+// ★ 2026-12-06：按行分段的着色信息（空 = 纯文本绘制）。见 tipReportSpans()
+Array[Array[TipSpan]] _tipSpans = []
 float _tipAX = 0.0, _tipAY = 0.0   // 锚点（最近一次上报的光标位置）
 int _tipStart = 0           // 首次 hover 该文本的 tick（用于延迟）
 bool _tipVisible = false
@@ -50,6 +52,20 @@ export func setTipDelay(int ms) { _tipDelay = ms }
 // 改为：控件只上报（tipReport），不再自行 tipClear；
 //   全部控件处理完后由 tipEndMotion 统一决定是否清除。
 export func tipBeginMotion() { _tipReported = false }
+
+// ★ 2026-12-06：带颜色的气泡 —— spans[i] 是第 i 行文本的片段（和 text 的行一一对应）。
+//   应用侧（LenoIDE 的 LSP hover）用它把参数/函数/返回类型按语法高亮上色。
+export struct TipSpan {
+    int start = 0
+    int end = 0
+    Color color = 0
+}
+
+export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
+    tipReportEx(owner, text, ax, ay)
+    _tipSpans = spans
+    _tipReported = true
+}
 
 // 本帧（当前 motion 事件）是否有控件上报过 tip。
 // ★ 2026-11-30（Aria 实测反哺）：控件级模态会**吞掉** motion（见 sdl_window 的派发闸门）⇒
@@ -100,6 +116,7 @@ export func tipKeep(float ax, float ay) {
 // 立即隐藏并清空提示文本（tipEndMotion 内部调用，也可由非 motion 场景调用）。
 //   ⚠ 这是**无条件**清——会连带清掉别人的气泡。自己的气泡请用 `tipClearEx(owner)` ✓
 export func tipClear() {
+    _tipSpans = []
     _tipText = ""
     _tipVisible = false
     _tipWindowId = -1
@@ -190,8 +207,12 @@ export func tipRender(Renderer r, float vw, float vh, int wid) {
         if msw > maxW { maxW = msw }
         if msh > lineH { lineH = msh }
     }
+    // ★ 2026-12-06：行距收紧 —— 原来用 measureString 量到的"行盒高度"（中文字体带很厚的
+    //   ascent/descent），每行之间还再加 2px ⇒ 多行气泡看着松垮（用户反馈"两行离太远"）。
+    //   改成按字号算，行间不再加间隙。
     if lineH == 0.0 { lineH = _fontSize }
-    float gapY = 2.0
+    if lineH > _fontSize * 1.25 { lineH = _fontSize * 1.25 }
+    float gapY = 0.0
     float tw = maxW
     float th = lineH * lines.len() + gapY * (lines.len() - 1)
     float bw = tw + padX * 2.0
@@ -219,7 +240,23 @@ export func tipRender(Renderer r, float vw, float vh, int wid) {
     Color tc = theme.withAlpha(tm.tipTxt, _int(_float(theme.colorA(tm.tipTxt)) * fade))
     float ty = by + padY
     for lines.len() to i {
-        r.drawText(_font, lines[i], r.snapX(bx + padX), r.snapY(ty), tc)
+        var spans = if i < _tipSpans.len() then _tipSpans[i] else []
+        if spans.len() == 0 {
+            r.drawText(_font, lines[i], r.snapX(bx + padX), r.snapY(ty), tc)
+        } else {
+            for spans to sp {
+                if sp.end <= sp.start { continue }
+                if sp.start >= lines[i].len() { continue }
+                int e2 = sp.end
+                if e2 > lines[i].len() { e2 = lines[i].len() }
+                var pre = lines[i].slice(0, sp.start - 1)
+                var part = lines[i].slice(sp.start, e2 - 1)
+                var[float, float](pw, _ph) = _font.measureString(pre)
+                int a0 = theme.colorA(sp.color)
+                r.drawText(_font, part, r.snapX(bx + padX + pw), r.snapY(ty),
+                           theme.withAlpha(sp.color, _int(_float(a0) * fade)))
+            }
+        }
         ty = ty + lineH + gapY
     }
 }

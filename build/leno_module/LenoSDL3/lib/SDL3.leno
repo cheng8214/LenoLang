@@ -25,6 +25,7 @@ import "sdl_table.leno" as tbl
 import "sdl_layout.leno" as lay
 import "sdl_menu.leno" as menu
 import "sdl_tooltip.leno" as tip
+use tip.TipSpan
 import "sdl_toast.leno" as tst       // 轻提示（应用内 toast，2026-10-30）✓
 import "sdl_scrollview.leno" as scv
 import "sdl_virtualgrid.leno" as vgd
@@ -547,6 +548,10 @@ export func getMouseState(): int         { return core.getMouseState() }
 export func currentMousePos(): [float, float] { return core.currentMousePos() }
 // ★ 2026-12-06：一个窗口一个 .ui —— 从 JSON 建窗口，行为在 .leno 里按 id 绑定
 export func load_ui(string path): UiWindow { return sui.load(path) }
+// 带颜色的气泡（LSP hover 用）：spans[i] 与 text 的第 i 行一一对应
+export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
+    tip.tipReportSpans(owner, text, spans, ax, ay)
+}
 export func mouseLeftDown(): bool        { return core.mouseLeftDown() }
 export func getGlobalMouseState(): int   { return core.getGlobalMouseState() }
 
