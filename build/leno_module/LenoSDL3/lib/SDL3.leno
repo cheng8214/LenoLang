@@ -541,6 +541,9 @@ export func setTextInputArea(Ptr[u8] w, Ptr[u8] rect, int cursor): bool {
 }
 
 export func getMouseState(): int         { return core.getMouseState() }
+// ★ 2026-12-06：拖放要"当前指针位置 + 左键是否还按着"（设计器把工具箱拖到预览上）
+export func currentMousePos(): [float, float] { return core.currentMousePos() }
+export func mouseLeftDown(): bool        { return core.mouseLeftDown() }
 export func getGlobalMouseState(): int   { return core.getGlobalMouseState() }
 
 // ==================== 显示器 / 屏幕可用区（★ 2026-11-16）====================
