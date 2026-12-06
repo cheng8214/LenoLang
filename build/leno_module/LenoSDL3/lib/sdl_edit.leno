@@ -716,6 +716,16 @@ _drawBorder = opts.get("border", true)
 
     func get_selected_text(): string { return sel_text() }
 
+    // ★ 2026-12-06：给**应用菜单**的稳定入口（内部 undo/redo/剪贴板/缩进都是 pri ⇒ 外面调不到）
+    //   语义与快捷键/右键菜单完全一致，应用不用自己拼 UndoFrame 或碰选区状态。
+    func do_undo() { if not readOnly { undo() } }
+    func do_redo() { if not readOnly { redo() } }
+    func do_copy() { ctx_copy() }
+    func do_cut() { if not readOnly { ctx_cut() } }
+    func do_paste() { if not readOnly { ctx_paste() } }
+    func do_select_all() { ctx_select_all() }
+    func do_indent(bool outdent) { if not readOnly { indent_sel(outdent) } }
+
     // 在光标处插入文本（有选区先替换）；支持多行
     func insert_text(string s): bool {
         if s == "" or readOnly { return false }
