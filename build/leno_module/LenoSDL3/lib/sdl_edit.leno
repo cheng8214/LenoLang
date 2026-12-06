@@ -50,6 +50,19 @@ export struct HiStateLine {
     int state = 0
 }
 
+// ==================== 补全候选（★ 2026-12-06，编辑器内建）====================
+// 为什么做进 Edit 而不是让应用拼一个 ListBox 浮层：
+//   ① 键盘 ↑↓/Enter/Esc 必须在**输入过程中**被消化，而我们的键盘是广播给所有控件的，
+//      浮层要"非聚焦也响应"就得再发明一套机制；做进 Edit 就没有焦点拉扯；
+//   ② 候选框要贴着光标画，只有 Edit 知道自己光标的屏幕坐标（换行/滚动/折叠后都会变）。
+// 应用只需要：set_completion_items(...) + on_completion_pick(...)，接受时自己替换前缀。
+export struct CompletionItem {
+    string label = ""        // 显示的名字
+    string insertText = ""   // 实际插入的文本（空 = 用 label）
+    string detail = ""       // 右侧灰色说明（类型 / 所属模块…）
+    int kind = 0             // 0 其它 / 1 函数 / 2 变量 / 3 类型 / 4 模块 / 5 关键字
+}
+
 // ==================== 行内装饰（★ 2026-12-06，为 LSP / 诊断预留）====================
 // 为什么要"带宽度"的装饰：语法高亮（HiSpan）只能给**已有字符**上色，无法表达
 //   "这段字符下面画波浪线"（诊断）和"行尾画一段灰色提示文字"（inlay hint）。
@@ -180,6 +193,19 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int mMatchAt = -2               // 上次计算时的 cursorPos（-2 = 需重算）
     pri Array[int] brDepth = []         // 每行行首的括号深度（着色用）
     Array[EditDecoration] decorations = []   // 行内装饰（诊断下划线 / 背景 / inlay 提示）
+
+    // ===== 补全候选弹层（★ 2026-12-06）=====
+    //   `compItems` 非空 ⇒ 弹层显示；键盘 ↑↓ 选择、Enter/Tab 接受、Esc 关闭，
+    //   全由 Edit 自己消化（键盘是广播的，不能指望"焦点切换"）。
+    pri Array[CompletionItem] compItems = []
+    pri int compSel = 0
+    pri func(CompletionItem):void compPick = null
+    // 弹层本帧的几何（渲染时写入，点击命中用）：x/y/w/h + 第一行的下标（滚动后不为 0）
+    pri float compX = 0.0
+    pri float compY = 0.0
+    pri float compW = 0.0
+    pri float compH = 0.0
+    pri int compFirst = 0
     // 鼠标当前停在**哪一条装饰**上（-1 = 没有）：同一装饰内移动用 tipKeep，不重置延迟
     pri int hovDeco = -1
 
@@ -634,6 +660,13 @@ _drawBorder = opts.get("border", true)
     func get_cursor_line(): int { return cursorLine }
     func get_cursor_col(): int  { return cursorCol }
 
+    // 取某逻辑行的文本（越界返回 ""）—— 补全要"光标前正在输入的词"，不该为此拆全文
+    func get_line(int li): string {
+        rebuild_lines()
+        if li < 0 or li >= lines.len() { return "" }
+        return lines[li]
+    }
+
     // 设置光标（行列都按 0 起；越界自动夹取）
     func set_cursor(int line, int col) {
         rebuild_lines()
@@ -1075,6 +1108,60 @@ _drawBorder = opts.get("border", true)
     }
     func get_decoration_count(): int { return decorations.len() }
 
+    // ---- 补全候选弹层（★ 2026-12-06）----
+    //   items 为空 = 关闭。选中项的插入/替换前缀由应用在 `on_completion_pick` 里做
+    //   （编辑器不知道"该替换光标前几个字符"，那是语言相关的）。
+    func set_completion_items(Array[CompletionItem] items) {
+        compItems = items
+        if compSel >= compItems.len() { compSel = 0 }
+        core.markFrameRedraw()
+    }
+    func close_completion() {
+        if compItems.len() == 0 { return }
+        compItems = []
+        core.markFrameRedraw()
+    }
+    func is_completion_open(): bool { return compItems.len() > 0 }
+    func completion_count(): int { return compItems.len() }
+    func on_completion_pick(func(CompletionItem):void cb) { compPick = cb }
+
+    // 接受当前选中项：**先关弹层再回调**（回调里会改文本，别让状态打架）
+    pri func comp_accept() {
+        if compItems.len() == 0 { return }
+        int idx = compSel
+        if idx < 0 or idx >= compItems.len() { idx = 0 }
+        var it = compItems[idx]
+        var cb = compPick
+        compItems = []
+        core.markFrameRedraw()
+        if cb != null { cb(it) }
+    }
+
+    // 补全弹层的按键：true = 已消费（调用方直接 return，别再走光标移动/输入逻辑）
+    //   ⚠ 不含修饰键判断：弹层打开时 ↑↓ 就是选候选，不是移光标
+    pri func comp_key(int sc): bool {
+        if compItems.len() == 0 { return false }
+        int n = compItems.len()
+        if sc == Scancode.DOWN {
+            compSel = compSel + 1
+            if compSel >= n { compSel = 0 }
+            core.markFrameRedraw()
+            return true
+        }
+        if sc == Scancode.UP {
+            compSel = compSel - 1
+            if compSel < 0 { compSel = n - 1 }
+            core.markFrameRedraw()
+            return true
+        }
+        if sc == Scancode.ESCAPE { close_completion(); return true }
+        if sc == Scancode.RETURN or sc == Scancode.KP_ENTER or sc == Scancode.TAB {
+            comp_accept()
+            return true
+        }
+        return false
+    }
+
     // 第 i 条装饰在 `line` 行上要画的列区间 [c0, c1)（该行不相交 ⇒ 空数组）。
     //   · 首行从 startCol 起、末行到 endCol 止、中间行整行
     //   · endCol <= startCol（或 < 0）⇒ **到行尾**
@@ -1353,6 +1440,33 @@ _drawBorder = opts.get("border", true)
     // 公开：某行当前的着色片段（自测 / 应用核对高亮结果用）
     func get_line_spans(int li): Array[HiSpan] { return hi_state_spans(li) }
 
+    // 光标在**屏幕**上的 [x, y, 行高]：补全弹层贴它画。
+    //   不依赖 focused / showCursor —— 光标闪烁的隐藏相位时，弹层也得贴在同一处。
+    pri func caret_rect_screen(): Array[float] {
+        var gw0 = gutter_w()
+        float cx = x + padX + gw0
+        float cy = y + padX
+        float ch = lineHeight - 2.0
+        if lines.len() == 0 or drCount == 0 { return [cx, cy, ch] }
+        int cl = cursorLine
+        if cl < 0 { cl = 0 }
+        if cl >= lines.len() { cl = lines.len() - 1 }
+        var cdi = disp_row_of(cl, cursorCol)
+        cy = y + padX + _float(cdi) * lineHeight - scrollY
+        if wordWrap {
+            var cm0 = 0
+            if cdi >= 0 and cdi < drC0.len() { cm0 = drC0[cdi] }
+            if cursorCol < cm0 { cm0 = cursorCol }
+            var ln2 = lines[cl]
+            var seg = ln2.slice(cm0, cursorCol - 1)
+            var[float, float](segw, _segh) = _font.measureString(seg)
+            cx = cx + segw - scrollX
+        } else {
+            cx = cx + line_width_to(cl, cursorCol) - scrollX
+        }
+        return [cx, cy, ch]
+    }
+
     // 行号栏宽度：按**当前行数**的位数算（1~5 位都不跳），关掉时为 0
     pri func gutter_w(): float {
         if not showLineNumbers { return 0.0 }
@@ -1392,6 +1506,8 @@ _drawBorder = opts.get("border", true)
         //   单输入框界面（app_text）不会触发，所以这个问题一直没暴露。
         bool was = focused
         focused = false; blinkTimer?.stop()
+        // 失焦 ⇒ 候选弹层也收掉（切走焦点还挂着候选框很奇怪）
+        if compItems.len() > 0 { compItems = []; core.markFrameRedraw() }
         if was and _os() == "android" and hwnd != null { core.stopTextInput(hwnd) }
     }
 
@@ -1622,7 +1738,12 @@ _drawBorder = opts.get("border", true)
     func is_focusable(): bool { return focusable }
     func set_focusable(bool b) { focusable = b; if not b { focused = false } }
     // 窗口层 Enter / Space"激活"当前焦点控件时调到这里 ⇒ 等价于提交（onEnter 那条回调）
-    func activate() { if onEnter != null { onEnter() } }
+    func activate() {
+        // 补全弹层打开时，Enter/Space 是"接受候选"而不是"提交输入"
+        //   （窗口层的 _activateFocused 会先吃这个键并调到这里 —— 不在这里拦就永远选不中）
+        if compItems.len() > 0 { comp_accept(); return }
+        if onEnter != null { onEnter() }
+    }
 
     // ==================== 交互 ====================
     func contains(float mx, float my): bool {
@@ -2102,6 +2223,21 @@ _drawBorder = opts.get("border", true)
                     core.markFrameRedraw()
                 }
             }
+        }
+
+        // ---- 补全弹层的点击（★ 2026-12-06）----
+        //   点弹层里的某一行 ⇒ 直接选中它；点别处 ⇒ **关掉弹层**再走正常的定位/聚焦。
+        //   没有这一段时，弹层只能靠 Enter/Esc 收掉，用户点编辑器任何地方它都杵在那儿。
+        if ev.isMouseButtonDown() and compItems.len() > 0 {
+            if emx >= compX and emx <= compX + compW and emy >= compY and emy <= compY + compH {
+                int row = _int((emy - compY - 3.0) / 22.0) + compFirst
+                if row < 0 { row = 0 }
+                if row >= compItems.len() { row = compItems.len() - 1 }
+                compSel = row
+                comp_accept()
+                return                      // 点弹层不穿透到文本（否则光标会跟着跳）
+            }
+            close_completion()
         }
 
         // ---- 选区 + 聚焦 ----
@@ -2880,6 +3016,7 @@ _drawBorder = opts.get("border", true)
     pri func process_sl(Event ev) {
         if ev.isKeyDown() {
             int sc = ev.scancode()
+            if comp_key(sc) { return }
             bool changed = false
 
             // Ctrl / Shift 组合键（SDL_KMOD_LSHIFT=1, RSHIFT=2, LCTRL=64, RCTRL=128）
@@ -3016,6 +3153,8 @@ _drawBorder = opts.get("border", true)
     pri func process_ml(Event ev) {
         if ev.isKeyDown() {
             int sc = ev.scancode()
+            // 补全弹层打开时，↑↓/Enter/Tab/Esc 归它（别去移光标、别换行）
+            if comp_key(sc) { return }
             bool moved = false; bool changed = false
 
             rebuild_lines()
@@ -3966,6 +4105,53 @@ _drawBorder = opts.get("border", true)
             for firstLine : lastLineV - 1 to dci {
                 if dci >= drCount { break }
                 draw_swatch_line(r, drLi[dci], y + pad + dci * lineHeight - scrollY, gw)
+            }
+        }
+
+        // ---- 补全候选弹层（★ 2026-12-06）：贴着光标画，下方空间不够就翻到上方 ----
+        //   画在编辑区裁剪内：超出会被裁掉，比"盖到别的控件上却被别的控件覆盖"更好预测
+        if compItems.len() > 0 and lines.len() > 0 and drCount > 0 and _font != null and _font.ok {
+            var cr = caret_rect_screen()
+            float cax = cr[0]
+            float cay = cr[1]
+            float cah = cr[2]
+            float pw = 300.0
+            int showN = compItems.len()
+            if showN > 8 { showN = 8 }
+            float ph = _float(showN) * 22.0 + 6.0
+            float px = cax
+            float py = cay + cah + 4.0
+            if py + ph > y + pad + visH { py = cay - ph - 4.0 }
+            if py < y + pad { py = y + pad }
+            if px + pw > x + w - pad { px = x + w - pad - pw }
+            if px < x + pad { px = x + pad }
+            r.setColor(#FFFFFFFF)
+            r.fillRoundedRect(px, py, pw, ph, 4.0)
+            r.setColor(theme.withAlpha(txtColor, 70))
+            r.drawRoundedRect(px, py, pw, ph, 4.0)
+            int i0 = 0
+            if compSel >= showN { i0 = compSel - showN + 1 }
+            // 记下几何供点击命中（见 process 里的弹层点击分支）
+            compX = px; compY = py; compW = pw; compH = ph; compFirst = i0
+            for 0 : showN - 1 to k {
+                int idx = i0 + k
+                if idx >= compItems.len() { break }
+                float ry = py + 3.0 + _float(k) * 22.0
+                if idx == compSel {
+                    r.setColor(theme.withAlpha(txtColor, 26))
+                    r.fillRect(px + 1.0, ry, pw - 2.0, 21.0)
+                }
+                var it = compItems[idx]
+                r.drawText(_font, it.label, r.snapX(px + 10.0), r.snapY(ry + 2.0), txtColor)
+                if it.detail != "" {
+                    var[float, float](dw, _dh) = _font.measureString(it.detail)
+                    float dx = px + pw - 10.0 - dw
+                    var[float, float](lw, _lh) = _font.measureString(it.label)
+                    if dx > px + 10.0 + lw + 12.0 {
+                        r.drawText(_font, it.detail, r.snapX(dx), r.snapY(ry + 2.0),
+                                   theme.withAlpha(txtColor, 120))
+                    }
+                }
             }
         }
 
