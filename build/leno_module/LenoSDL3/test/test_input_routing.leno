@@ -99,6 +99,17 @@ main() {
     row3.add(comp, {basis: 200, shrink: 0})
     root.add(row3, {basis: 60, shrink: 0})
 
+    // ⑦⑧ 顶层命中 / 捕获：root 里的 pRoot 与 win.add 的 t1 **故意重叠**
+    //   （修复前窗口把按下广播给 root + t1 ⇒ 重叠处两边都收到 ✗）
+    var row4 = SDL3.createHBox({w: 700, h: 60, pad_x: 0, pad_y: 0, spacing: 0})
+    var pRoot = new ProbeBox(x = 0.0, y = 0.0, w = 200.0, h = 60.0)
+    row4.add(pRoot, {basis: 200, shrink: 0})
+    root.add(row4, {basis: 60, shrink: 0})
+    var t1 = new ProbeBox(x = 0.0, y = 200.0, w = 120.0, h = 60.0)
+    var t2 = new ProbeBox(x = 400.0, y = 200.0, w = 120.0, h = 60.0)
+    win.add(t1)
+    win.add(t2)
+
     win.setRoot(root)     // 根布局 ⇒ 窗口会调 root.process（容器在这里做命中路由）
     int wid = win.getID()
 
@@ -170,6 +181,50 @@ main() {
     win.addTimerOnce(2650, func() {
         check(comp.inner.is_focused(), "Focusable：自定义复合控件把焦点交给内嵌 Edit")
         check(not ed1.is_focused(), "Focusable：原 ed1 已 blur")
+    })
+
+    // ⑦ 顶层命中：t1（win.add）盖住 root 的 pRoot ⇒ 只有 t1 收到按下
+    win.addTimerOnce(2700, func() {
+        t1.downs = 0; t2.downs = 0; pRoot.downs = 0
+        SDL3.testMouseAt(wid, 50.0, 225.0, true)
+    })
+    win.addTimerOnce(2900, func() {
+        check(t1.downs == 1, "顶层：命中的 t1 收到按下（" + _str(t1.downs) + "）")
+        check(pRoot.downs == 0, "顶层：被盖住的 root 子树不再穿透（实际 " + _str(pRoot.downs) + "）")
+        check(t2.downs == 0, "顶层：未命中的 t2 不收按下")
+        SDL3.testMouseAt(wid, 50.0, 225.0, false)
+    })
+
+    // ⑧ 顶层捕获：t1 按下 ⇒ 拖到 t2 上松开仍归 t1（motion 仍广播给 t2 做悬停淡出）
+    win.addTimerOnce(2950, func() {
+        t1.moves = 0; t2.moves = 0; t1.ups = 0; t2.ups = 0
+        SDL3.testMouseAt(wid, 50.0, 225.0, true)
+    })
+    win.addTimerOnce(3050, func() { SDL3.testMoveAt(wid, 450.0, 225.0, 1) })
+    win.addTimerOnce(3150, func() { SDL3.testMouseAt(wid, 450.0, 225.0, false) })
+    win.addTimerOnce(3350, func() {
+        check(t1.ups == 1, "顶层捕获：松开归按下者 t1（" + _str(t1.ups) + "）")
+        check(t2.ups == 0, "顶层捕获：t2 没收到别人拖来的松开（" + _str(t2.ups) + "）")
+        check(t1.moves >= 1, "顶层捕获：拖出后仍收到移动")
+        check(t2.moves >= 1, "顶层捕获：非捕获者仍收移动（悬停淡出）")
+    })
+
+    // ⑨ 焦点身份：聚焦 ed1 后往链首插一个顶层按钮（列表下标整体后移），
+    //    键盘仍必须投给 ed1 —— 旧的下标实现会投给新按钮（← 不生效）
+    win.addTimerOnce(3400, func() {
+        ed1.set_text("ABCDEFGHIJ")
+        SDL3.testMouseAt(wid, 100.0, 120.0, true)
+    })
+    win.addTimerOnce(3450, func() { SDL3.testKeyDown(wid, Scancode.END) })   // 光标到末尾
+    win.addTimerOnce(3550, func() {
+        win.addButton({x: 500, y: 280, w: 80, h: 30, text: "x"})
+    })
+    win.addTimerOnce(3600, func() { SDL3.testKeyDown(wid, Scancode.BACKSPACE) })
+    win.addTimerOnce(3800, func() {
+        string txt = ed1.get_text()
+        check(ed1.is_focused(), "焦点身份：链首插入新控件后 ed1 仍是焦点")
+        check(txt == "ABCDEFGHI",
+              "焦点身份：按键仍投给 ed1（末尾退格 ⇒ " + txt + "）")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })

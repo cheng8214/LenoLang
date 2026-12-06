@@ -75,7 +75,8 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
 
     // ---- 按下 / 滚轮：命中测试 ----
     if ev.isMouseButtonDown() or ev.isMouseWheel() {
-        if core.hasPopupCapture() {
+        // 弹层展开 / 行内编辑中 ⇒ 退回广播：这两种状态都要求"主人能收到点在外面" ✓
+        if core.hasPopupCapture() or core.hasInlineEdit() {
             cap.put(null)
             var h3 = head; if h3 is Widget { h3.process(ev) }
             for kids to c { c.process(ev) }

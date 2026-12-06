@@ -363,6 +363,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable {
         core.markFrameRedraw()
     }
     func contains(float mx, float my): bool {
+        // ★ 2026-12-06：关闭/隐藏时**不参与命中** —— 命中路由会让"没显示的浮层"盖住底下
+        //   的按钮（叠放顺序在 root 之后）⇒ 点哪儿都被它吞掉 ✗（实测 overlay 测试 ⑨）
+        if not visible { return false }
         return mx >= x and mx <= x + _w and my >= y and my <= y + _h
     }
     // hover 语义：指针在面板内或 ✕ 上（遮罩上不算 —— "停在空白处"没有交互 ✓）

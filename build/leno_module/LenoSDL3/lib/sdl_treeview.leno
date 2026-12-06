@@ -785,6 +785,7 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
         TreeViewNode n = find(id)
         if n.id < 0 { return false }
         _select(id, false)              // 高亮 + 滚入视野
+        if not editing { core.beginInlineEdit() }   // 行内编辑中 ⇒ 命中路由退回广播（点外面能提交）
         editing = true
         editId = id
         _edit.set_font_size(_fontSize)
@@ -808,6 +809,7 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
         if _edit != null { t = _edit.get_text() }
         int id = editId
         editing = false; editId = -1
+        core.endInlineEdit()
         if _edit != null { _edit.blur() }   // 停光标闪烁定时器（否则每 500ms 空跑重绘）
         if id >= 0 { set_text_r(roots, id, t); flatDirty = true }
         focus()                             // 编辑结束：键盘交还树（方向键继续可用）
@@ -818,6 +820,7 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
         if not editing { return }
         int id = editId
         editing = false; editId = -1
+        core.endInlineEdit()
         if _edit != null { _edit.blur() }
         focus()
         core.markFrameRedraw()
@@ -827,6 +830,7 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable {
     pri func stop_edit() {
         if not editing { return }
         editing = false; editId = -1
+        core.endInlineEdit()
         if _edit != null { _edit.blur() }
         core.markFrameRedraw()
     }

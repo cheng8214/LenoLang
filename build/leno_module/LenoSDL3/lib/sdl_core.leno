@@ -1117,6 +1117,16 @@ export func hasPopupCapture(): bool {
     return false
 }
 
+// ★ 2026-12-06：**行内编辑态**（Table / TreeView 的内嵌 Edit 正在编辑）。
+//   为什么需要：这两个控件靠"收到控件外面的 mouse-down"提交编辑（点外面提交 ✓）。
+//   命中路由会把那条 down 只投给命中的别的控件 ⇒ 行内编辑永远收不到 ⇒ 一直停在编辑态 ✗。
+//   编辑中让路由退回广播（与弹层捕获同口径）⇒ 编辑控件能收到"点外面"，其余控件也与旧行为一致。
+//   用计数而不是 bool：多个控件（甚至多个窗口）同时编辑也不会互相清掉；都是短生命周期状态。
+int _inlineEdits = 0
+export func beginInlineEdit() { _inlineEdits = _inlineEdits + 1 }
+export func endInlineEdit() { if _inlineEdits > 0 { _inlineEdits = _inlineEdits - 1 } }
+export func hasInlineEdit(): bool { return _inlineEdits > 0 }
+
 // 弹出消息框
 export func showMessageBox(string title, string msg, int flags = 0) {
     sdl3 l = lib()

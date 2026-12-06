@@ -66,6 +66,7 @@ import "sdl_table.leno" as tbl
 use tbl.Table
 import "sdl_layout.leno" as lay
 use lay.(HBox, VBox, AnchorBox)
+import "sdl_route.leno" as route     // ★ 2026-12-06：顶层（root + _widgets）也走命中路由 + 捕获
 import "sdl_menu.leno" as menu
 use menu.MenuBar
 import "sdl_scrollview.leno" as scv
@@ -1608,9 +1609,31 @@ export struct Window {
         od._bind_host(func(int op) {
             if op == 0 {
                 clear_modal_of(d)      // 按控件撤：嵌套时别把下面那层的模态也弹掉 ✗
+                // ★ 2026-12-06：**最外层**浮层关闭 ⇒ 焦点恢复到打开前的控件（它还在链里才恢复）。
+                //   嵌套时内层关闭不恢复（外层还开着，焦点应留在浮层里）。
+                if _moTopIdx(getID()) < 0 and _focusSaved {
+                    var prev = _focusBeforeModal
+                    _focusBeforeModal = null
+                    _focusSaved = false
+                    if prev != null {
+                        Array[Widget] fs = _focusables()
+                        if _inList(fs, prev) {
+                            focusRef = prev
+                            _applyFocus(fs)
+                            core.requestRedraw()
+                        }
+                    }
+                }
                 return
             }
-            if op == 1 { clear_focus() }
+            if op == 1 {
+                // 打开浮层：先记住原来的焦点（只记最外层那次），再统一清空背景焦点
+                if not _focusSaved {
+                    _focusBeforeModal = focusRef
+                    _focusSaved = true
+                }
+                clear_focus()
+            }
             // ★ 2026-11-29：必须用 `getSize()` **实时查**，不能用 `_w/_h` 字段 ——
             //   那两个只在 init / registerOnly 时赋值，窗口 resize 后仍是旧值 ✗
             //   （症状：先全屏再点「设置」，遮罩只盖住旧尺寸那一块、卡片也不居中）
@@ -1667,7 +1690,16 @@ export struct Window {
     //       方向键**留给控件自己**（ListBox/Table/TreeView/ComboBox 的内部导航不归窗口管 ✓）
     //     · "谁能聚焦"用一张**类型表**（全库唯一一处 ✓，与主题点名表同款口径 ✓）
     //     · ring 由控件**自绘**（`draw_focus_ring` ✓），窗口只在渲染后统一叫一下 ✓
-    pri int focusIdx = -1                      // 当前焦点在"可聚焦列表"里的序号（-1 = 无焦点 ✓）
+    //   ★ 2026-12-06：焦点改存**控件身份**（原 `focusIdx` 下标）。
+    //     为什么：`_focusables()` 每次现算 —— 控件增删 / 切页 / 浮层开关都会让长度与顺序变，
+    //     旧下标会静默指向**另一个控件**（键盘投错，而且没有报错可查 ✗）。
+    //     现在身份对不上 = 当作"焦点已失效"（不截胡、不投递），绝不错投 ✓
+    pri Widget? focusRef = null
+    // 打开浮层对话框前的焦点（关闭时恢复；见 addOverlayDialog 的钩子）
+    pri Widget? _focusBeforeModal = null
+    pri bool _focusSaved = false
+    // ★ 2026-12-06：顶层指针捕获（root + _widgets 也走命中路由；与容器的 KidCapture 同构）
+    pri route.KidCapture topCap
 
     // 懒收集当前所有可聚焦控件（按注册顺序 ✓）—— 不维护注册表 ⇒ 不会与 widgets 失同步 ✓
     //   ★ 2026-10-13（第八批）：**递归进容器** —— 原来**只扫 `widgets`** ✗
@@ -1805,18 +1837,32 @@ export struct Window {
                 if h.contains(mx, my) { hit = i }   // 后出现的（更深 / 更上层）优先
             }
         }
-        if hit < 0 or hit == focusIdx { return }
-        focusIdx = hit
+        var cur = focusRef
+        if hit < 0 {
+            // 点在非可聚焦区域：保持现有焦点（桌面惯例）；但焦点控件已经不在链里 ⇒ 清掉
+            if cur != null and not _inList(fs, cur) {
+                focusRef = null
+                _applyFocus(fs)
+                core.requestRedraw()
+            }
+            return
+        }
+        var target = fs[hit]
+        if cur != null and cur == target { return }
+        focusRef = target
         _applyFocus(fs)
         core.requestRedraw()
     }
 
-    // 把焦点状态**一次性**刷到列表上（只让 `focusIdx` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
-    pri func _applyFocus(Array[Widget] fs) {        for fs.len() to i {
+    // 把焦点状态**一次性**刷到列表上（只让 `focusRef` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
+    pri func _applyFocus(Array[Widget] fs) {
+        var target = focusRef
+        for fs.len() to i {
             var w = fs[i]
+            bool f = target != null and w == target
             switch w {
-                case is Edit { if i == focusIdx { w.focus() } else { w.blur() } }
-                case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if i == focusIdx { w.focus() } else { w.blur() } }
+                case is Edit { if f { w.focus() } else { w.blur() } }
+                case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if f { w.focus() } else { w.blur() } }
             }
         }
     }
@@ -1825,7 +1871,7 @@ export struct Window {
     func focus_prev() { _moveFocus(-1) }
     func clear_focus() {
         Array[Widget] fs = _focusables()
-        focusIdx = -1
+        focusRef = null
         _applyFocus(fs)
         core.requestRedraw()
     }
@@ -1833,39 +1879,46 @@ export struct Window {
     func focus_widget(Widget w) {
         Array[Widget] fs = _focusables()
         for fs.len() to i {
-            if fs[i] == w { focusIdx = i; _applyFocus(fs); core.requestRedraw(); return }
+            if fs[i] == w { focusRef = w; _applyFocus(fs); core.requestRedraw(); return }
         }
     }
     // 激活当前焦点控件（Enter / Space ⇒ 与鼠标点击同一条回调 ✓）
     pri func _activateFocused() {
+        var fw = focusRef
+        if fw == null { return }
         Array[Widget] fs = _focusables()
-        if focusIdx < 0 or focusIdx >= fs.len() { return }
-        var w = fs[focusIdx]
-        switch w {
+        if not _inList(fs, fw) { return }
+        switch fw {
             // ⚠ `Table` **刻意不在激活表里** ✓ —— 它自己那套键盘导航（已有）管 Enter ✓
             //   放进来就会"窗口 + 控件"各处理一次 ⇒ 与 ListBox/ComboBox 踩过的双触发同源 ✗
             // ★ 2026-11-04：Edit 也在这里 —— 输入框上的 Enter 走 `activate()`（= onEnter 回调），
             //   否则窗口层把 RETURN 消费掉后什么都不做 ⇒ "密码输完按回车不登录" ✗
             //   （同样单独一条 case，理由同上一条注释 ✓）
-            case is Edit { w.activate() }
-            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView { w.activate() }
+            case is Edit { fw.activate() }
+            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView { fw.activate() }
         }
     }
     pri func _moveFocus(int dir) {
         Array[Widget] fs = _focusables()
         if fs.len() == 0 { return }
-        int n = focusIdx
+        // 焦点用**身份**比对：控件增删 / 切页后下标会漂移，按身份找当前位置才不错位 ✓
+        var curW = focusRef
+        int cur = -1
+        if curW != null {
+            for fs.len() to i { if fs[i] == curW { cur = i; break } }
+        }
+        int n = cur
         if dir > 0 {
-            n = n + 1
+            n = cur + 1
             if n >= fs.len() { n = 0 }                    // 末尾回卷到首个 ✓
         } else {
-            if n < 0 { n = fs.len() - 1 }
+            if cur < 0 { n = fs.len() - 1 }
             else {
-                n = n - 1
+                n = cur - 1
                 if n < 0 { n = fs.len() - 1 }
             }
         }
-        focusIdx = n
+        focusRef = fs[n]
         _applyFocus(fs)
         core.requestRedraw()
     }
@@ -1875,13 +1928,14 @@ export struct Window {
         int sc = ev.scancode()
         if sc != core.Scancode.TAB and sc != core.Scancode.RETURN
            and sc != core.Scancode.SPACE and sc != core.Scancode.KP_ENTER { return false }
-        if focusIdx < 0 { return false }
+        var fw = focusRef
+        if fw == null { return false }
         // ★ 2026-11-04：**焦点不是链给的就不消费**。应用里最常见的路径是"鼠标点进输入框
-        //   直接打字、再按 Tab 换下一个框"—— 焦点序号没同步时照样吃掉 TAB ⇒ 输入框换不动 ✗。
+        //   直接打字、再按 Tab 换下一个框"—— 焦点没同步时照样吃掉 TAB ⇒ 输入框换不动 ✗。
         //   放行后事件继续派发 ⇒ 应用可在自己的 onEvent 里按输入框顺序换焦点 ✓
+        // ★ 2026-12-06：焦点控件必须**仍在当前链里**（切页/浮层分层后可能不在）⇒ 否则不截胡
         Array[Widget] fs = _focusables()
-        if focusIdx >= fs.len() { return false }
-        var fw = fs[focusIdx]
+        if not _inList(fs, fw) { return false }
         // ★ 2026-12-06：复合控件**内嵌编辑中**（Table/TreeView 的行内 Edit）⇒ 不截胡
         //   Tab/Enter/Space，让事件落到控件自己的 editing 分支（回车提交 / 空格输入）
         if fw is KeyNav => gk { if not gk.key_nav_enabled() { return false } }
@@ -3245,19 +3299,33 @@ pri func _tickDt(int wid): float {
                             for ws.len() to i2 { wsSnap.add(ws[i2]) }
                             // ★ 2026-12-06：**键盘/文本只投焦点控件** —— 不再广播。
                             //   弹层（菜单/下拉/输入框右键菜单）开着时保持广播：它们要收方向键与 Esc。
-                            //   没有焦点（focusIdx < 0）时也保持广播，兼容不点任何可聚焦控件的应用。
+                            //   没有焦点（focusRef == null）或焦点控件已不在当前链里时也保持广播，
+                            //   兼容不点任何可聚焦控件的应用。
                             bool _keyEv = ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput()
                             bool _routed = false
                             if _keyEv and not core.hasPopupCapture() {
-                                Array[Widget] kfs = _focusables()
-                                if focusIdx >= 0 and focusIdx < kfs.len() {
-                                    kfs[focusIdx].process(ev)
-                                    _routed = true
+                                var fw = focusRef
+                                if fw != null {
+                                    Array[Widget] kfs = _focusables()
+                                    if _inList(kfs, fw) {
+                                        fw.process(ev)
+                                        _routed = true
+                                    }
                                 }
                             }
                             if not _routed {
-                                rootWid?.process(ev)
-                                for wsSnap to w { w.process(ev) }
+                                // ★ 2026-12-06：顶层不再无脑广播 —— root 与 _widgets 也按**命中最上层**
+                                //   投递并捕获（拖动出控件/被别的顶层控件盖住时，移动与松开仍归按下者）。
+                                //   动作用 `fan_cap` 与容器同一套：motion 仍广播（悬停淡出），
+                                //   没实现 HitTest 的老控件照旧收到（兼容）。
+                                bool _ptrEv = ev.isMouseMotion() or ev.isMouseButtonDown()
+                                              or ev.isMouseButtonUp() or ev.isMouseWheel()
+                                if _ptrEv {
+                                    route.fan_cap(rootWid, wsSnap, ev, topCap)
+                                } else {
+                                    rootWid?.process(ev)
+                                    for wsSnap to w { w.process(ev) }
+                                }
                             }
                         }
                         // ★ 2026-10-13：**失焦即收起"浮层"**（右键上下文菜单 + 顶部菜单下拉）——

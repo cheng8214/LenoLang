@@ -42,6 +42,8 @@ main() {
         gCancelCount = gCancelCount + 1
         gCancelId = id
     })
+    // 另一个控件（不实现任何"点外面"逻辑）：④ 验证点它也会让树提交
+    win.addButton({x: 420, y: 300, w: 120, h: 30, text: "其它"})
     int wid = win.getID()
 
     // ① 进入编辑
@@ -67,9 +69,9 @@ main() {
         check(gCancelCount == 1 and gCancelId == 2, "Esc ⇒ 取消回调收到节点 id")
         check(tv.get_node(2).text == "b.leno", "取消不改节点文字")
     })
-    // ④ 点编辑框外面 ⇒ 提交
+    // ④ 点编辑框外面（**另一个控件上**）⇒ 提交
     win.addTimerOnce(900, func() { tv.begin_rename(1) })
-    win.addTimerOnce(1000, func() { SDL3.testMouseAt(wid, 500.0, 300.0, true) })
+    win.addTimerOnce(1000, func() { SDL3.testMouseAt(wid, 480.0, 315.0, true) })
     win.addTimerOnce(1200, func() {
         check(not tv.is_editing(), "点外面后退出编辑态")
         check(gCommitCount == 2, "点外面 ⇒ 提交回调（实际次数 " + _str(gCommitCount) + "）")

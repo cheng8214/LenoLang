@@ -598,6 +598,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
         clamp_scroll()
         // 编辑框（朴素写法：在 sdl_table 内部经模块别名 edt 创建，触发传递加载别名 bug）
         _edit = edt.createEdit({x:0, y:0, w:w, h:rowH, font_size:_fontSize, border:false, draw_bg:true, radius:2})
+        if editing { core.endInlineEdit() }     // set() 可能把正在编辑的表格重建 ⇒ 别让计数卡住
         editing = false
         editRow = -1; editCol = -1
         // 菜单样式透传（0 = 保持 MenuBar 默认）：先读进字段，创建/复用时都统一应用 ✓
@@ -1528,6 +1529,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
         _edit.set_font_size(_fontSize)
         _edit.set_text(cell(row, col))
         _edit.focus()
+        if not editing { core.beginInlineEdit() }   // 行内编辑中 ⇒ 命中路由退回广播（点外面能提交）
         editing = true
     }
 
@@ -1605,6 +1607,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
         _edit.set_font_size(_fontSize)
         _edit.set_text(cell(row, col))
         _edit.focus()
+        if not editing { core.beginInlineEdit() }   // 行内编辑中 ⇒ 命中路由退回广播（点外面能提交）
         editing = true
     }
     pri func commit_edit() {
@@ -1613,6 +1616,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
             set_cell(editRow, editCol, newText)
             if onEditCommit != null { onEditCommit(editRow, editCol, newText) }
         }
+        if editing { core.endInlineEdit() }
         editing = false
         editRow = -1; editCol = -1
         _lastClickTime = -100000
@@ -1765,6 +1769,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
             if ev.isKeyDown() and ev.scancode() == core.Scancode.RETURN { commit_edit() }
             eif ev.isDismissKey() {
                 // Esc / Android 返回键：取消编辑（不提交）
+                if editing { core.endInlineEdit() }
                 editing = false
                 editRow = -1; editCol = -1
                 _lastClickTime = -100000
@@ -2995,6 +3000,8 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable {
     }
 
     func dispose() {
+        if editing { core.endInlineEdit() }
+        editing = false
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         _edit?.dispose(); _edit = null
         ctxMenu?.dispose(); ctxMenu = null
