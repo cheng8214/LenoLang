@@ -190,6 +190,9 @@ export struct HBox impl Widget, HitTest, Tickable {
         for _c to c { _layout_pass_window(c, hwnd) }
     }
 
+    // ★ 2026-12-06：与 Panel/Button/Card 同一套取坐标接口（设计器/预览要回读子控件矩形）
+    func get_x(): float { return x }
+    func get_y(): float { return y }
     // 布局容器自身也实现尺寸接口，从而可被嵌套进其它布局
     func get_w(): float { return w }
     func get_h(): float { return h }
@@ -224,7 +227,10 @@ export struct HBox impl Widget, HitTest, Tickable {
         return pt + pb + maxH
     }
 
-    pri func relayout() {
+    // ★ 2026-12-06：改成公开 —— 布局数学是**纯几何**，设计器/预览需要在没有 Renderer
+    //   的情况下拿真实子控件矩形（不公开就只能在应用层再抄一遍排布算法，必然漂移）。
+    //   调用方：先 set_pos/set_size 容器本身，再 relayout()，然后读子控件的 get_x/get_y/get_w/get_h。
+    func relayout() {
         if not _loaded { return }
         int n = _c.len()
         if n == 0 { return }
@@ -448,6 +454,9 @@ export struct VBox impl Widget, HitTest, Tickable {
         for _c to c { _layout_pass_window(c, hwnd) }
     }
 
+    // ★ 2026-12-06：与 Panel/Button/Card 同一套取坐标接口（设计器/预览要回读子控件矩形）
+    func get_x(): float { return x }
+    func get_y(): float { return y }
     // 布局容器自身也实现尺寸接口，从而可被嵌套进其它布局
     func get_w(): float { return w }
     func get_h(): float { return h }
@@ -482,7 +491,8 @@ export struct VBox impl Widget, HitTest, Tickable {
         return pl + pr + maxW
     }
 
-    pri func relayout() {
+    // ★ 2026-12-06：公开（同 HBox，供设计器取真实矩形）
+    func relayout() {
         if not _loaded { return }
         int n = _c.len()
         if n == 0 { return }
@@ -686,6 +696,9 @@ export struct AnchorBox impl Widget, HitTest, Tickable {
         for _c to c { _layout_pass_window(c, hwnd) }
     }
 
+    // ★ 2026-12-06：与 Panel/Button/Card 同一套取坐标接口（设计器/预览要回读子控件矩形）
+    func get_x(): float { return x }
+    func get_y(): float { return y }
     // 布局容器自身也实现尺寸接口，从而可被嵌套进其它布局
     func get_w(): float { return w }
     func get_h(): float { return h }
@@ -773,8 +786,6 @@ export struct AnchorBox impl Widget, HitTest, Tickable {
     // 通用控件状态（2026-10-29 反哺：与 Button/Card/Panel 保持同一套叫法 ✓）
     func set_visible(bool v) { visible = v }
     func set_enabled(bool v) { enabled = v }
-    func get_x(): float { return x }
-    func get_y(): float { return y }
     func is_hover(): bool { return hover }
 
     // ★ 2026-12-06：HitTest —— 容器把指针按键/滚轮只投给命中的子控件（见 sdl_widget.HitTest）

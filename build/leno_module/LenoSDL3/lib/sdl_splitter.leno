@@ -165,7 +165,14 @@ export struct Splitter impl Widget, HitTest, Themeable, Tickable {
         ratio = maths.clamp(ratio, lo, hi)
     }
 
-    func set_ratio(float r) { ratio = r }
+    // ★ 2026-12-06：运行时改比例要顺手作废 relayout 去重缓存并请求重绘，
+    //   否则调用方设了比例得等下一次鼠标事件才看见变化（设计器切页拉高面板时很明显）。
+    func set_ratio(float r) {
+        if ratio == r { return }
+        ratio = r
+        lastX = -1.0
+        core.markFrameRedraw()
+    }
     func get_ratio(): float { return ratio }
 
     // ==================== 面板显隐（2026-12-06）====================
