@@ -654,6 +654,21 @@ _drawBorder = opts.get("border", true)
     func set_auto_pairs(bool v)    { autoPairs = v }
     func is_auto_pairs(): bool     { return autoPairs }
 
+    // ★ 2026-12-06：强制重建行 / 显示行 / 折叠缓存并请求重绘。
+    //   实测 LenoIDE 恢复会话后首帧缩进参考线画错，用户点一下触发重绘才正常；
+    //   根因是 set_text 只置 dirty，某些缓存（drDirty/foldDirty）在首帧前没走到全量重建。
+    //   应用恢复完标签后显式调一次，保证第一帧就是最终几何。
+    func invalidate_layout() {
+        dirty = true
+        rebuild_lines()
+        ensure_fold()
+        drDirty = true
+        foldDirty = true
+        lwDirty = true
+        invalidate_sb()
+        core.markFrameRedraw()
+    }
+
     // 行数（多行）/ 字符数（单行）
     func get_line_count(): int {
         if not multiline { return 1 }
