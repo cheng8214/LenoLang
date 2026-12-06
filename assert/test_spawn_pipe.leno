@@ -1,0 +1,198 @@
+// _spawn_pipe / _pipe_write / _pipe_read / _pipe_alive —— 双向管道回归（2026-12-06）
+//
+// 背景：LSP / REPL / CDP 这类长驻子进程要"父亲说一句、孩子回一句"。此前只有 `_spawn`
+//   （拿句柄但没有任何 IO）和 `_exec`（阻塞等结束）⇒ 应用层只能用"请求文件 + 轮询结果文件"
+//   的一次性会话（LenoIDE 的 LSP 客户端就是这么绕的）。本文件守的就是补上来的这条能力。
+//
+// 判据：
+//   ① 输出：子进程 print 的中文能**按字符完整**读到（不因分块切在 UTF-8 中间而花掉）
+//   ② 大块：> 64 KB 的多段读取不丢、不乱（分块边界处的行仍完整）
+//   ③ 双向：写进 stdin 的内容能被子进程读出来再写回 stdout
+//   ④ stderr 不进同一条流（父子约定的是"帧格式的 stdout"，混流会让上层拆帧失败）
+//   ⑤ 守卫：无效句柄（0 / 负数 / 超范围）读 ""、写 -1、alive false；不存在的 exe ⇒ -1
+//   ⑥ `_kill` 之后管道一起关掉：alive false、read ""
+//
+// ⚠ 子进程模式（`child`）用**本脚本自己 + leno.exe**：输出内容完全可控（中文 / 大块），
+//   不依赖 cmd / powershell 的代码页。
+
+import strings
+import times
+import dirs
+import files
+
+func isWin(): bool { return _os() == "windows" }
+
+// ⑦ 用：拿标记去进程表里找"我们的"那个长驻子进程（不会误伤同名的其它进程）
+const PIPE_TOKEN = "leno_pipe_probe_5c1e"
+
+func probePath(): string {
+    if isWin() { return dirs.join(_tmpdir(), "leno_pipe_probe.ps1") }
+    return dirs.join(_tmpdir(), "leno_pipe_probe.sh")
+}
+
+// ⚠ 标记只经环境变量传给探针脚本：探针自己的命令行不能带标记，否则恒判"还在跑"
+func writeProbe() {
+    if isWin() {
+        var s = "$t = $env:LENO_PIPE_TOKEN\n" +
+                "$n = @(Get-CimInstance Win32_Process -Filter \"CommandLine like '%$t%'\" -ErrorAction SilentlyContinue).Count\n" +
+                "if ($n -gt 0) { exit 1 } else { exit 0 }\n"
+        files.write(probePath(), s)
+        return
+    }
+    // POSIX：ps 的 args 列里找标记；`[g]rep` 排掉 grep 自己那行
+    var s2 = "#!/bin/sh\n" +
+             "ps ax -o args= 2>/dev/null | grep -F \"$LENO_PIPE_TOKEN\" | grep -v '[g]rep' >/dev/null && exit 1\n" +
+             "exit 0\n"
+    files.write(probePath(), s2)
+}
+
+func markedRunning(): bool {
+    if isWin() {
+        var r = _exec("powershell -NoProfile -ExecutionPolicy Bypass -File \"" + probePath() + "\"", 30000)
+        if r is ExecResult { return r.code != 0 }
+        return false
+    }
+    var r2 = _exec("sh " + probePath(), 20000)
+    if r2 is ExecResult { return r2.code != 0 }
+    return false
+}
+
+func selfPath(): string {
+    var s = _script()
+    var abs = dirs.abspath(s)
+    if abs != null { s = abs }
+    return s
+}
+
+// 读到 EOF（或超时）：先读数据，读空且进程已退出再确认一次（进程刚退出时管道里可能还有一包）
+func drain(int h, int chunkMax, float timeoutMs): string {
+    string all = ""
+    float t0 = times.ms()
+    while times.ms() - t0 < timeoutMs {
+        string chunk = _pipe_read(h, chunkMax)
+        if chunk != "" { all = all + chunk; continue }
+        if not _pipe_alive(h) {
+            string last = _pipe_read(h, chunkMax)
+            if last == "" { break }
+            all = all + last
+        }
+    }
+    return all
+}
+
+main() {
+    var argv = _args()
+
+    // ---- 子进程模式 ----
+    if argv.len() > 0 and argv[0] == "child" {
+        string mode = ""
+        if argv.len() > 1 { mode = argv[1] }
+        if mode == "say" {
+            print("你好，管道\n")
+            _exit(0)
+        }
+        if mode == "big" {
+            // ⚠ print 自己会补换行 ⇒ 行内容里别再带 \n（否则每行两个换行）
+            for 0:2999 to i { print("中文行 " + _str(i) + " 结束") }
+            _exit(0)
+        }
+        if mode == "echo" {
+            // 子进程用 io.input 从 stdin 读一行再回写（stdin 已接在父进程写端上）
+            import io
+            string got = io.input()
+            print("echo:" + got + "\n")
+            _exit(0)
+        }
+        if mode == "sleep" {
+            // 长驻（⑦ 用）：父进程退出时应被"随父死"的内核保证收掉
+            float t0 = times.ms()
+            while times.ms() - t0 < 60000.0 { }
+            _exit(0)
+        }
+        _exit(0)
+    }
+
+    // ---- ⑦ 的"拉起者"模式：拉一个长驻管道子进程后**立刻退出**，故意不 _kill ----
+    if argv.len() > 0 and argv[0] == "spawnkeep" {
+        string tok = ""
+        if argv.len() > 1 { tok = argv[1] }
+        var hs = _spawn_pipe(_executable(), "\"" + selfPath() + "\" child sleep " + tok)
+        print("keep spawned h=" + _str(hs))
+        _exit(0)
+    }
+
+    // ---- ① 中文输出（UTF-8 边界）----
+    var h1 = _spawn_pipe(_executable(), "\"" + selfPath() + "\" child say")
+    assert_true(h1 > 0, "①_spawn_pipe 应返回 > 0 的句柄；实际=" + _str(h1))
+    var out1 = drain(h1, 8, 5000.0)        // 小 buffer ⇒ 强制切在 UTF-8 中间
+    assert_true(strings.has(out1, "你好，管道"), "①中文输出被切坏了；实际=" + out1)
+    assert_eq(_kill(h1), true, "①_kill 有效句柄应返回 true")
+
+    // ---- ② 大块数据分块读取 ----
+    var h2 = _spawn_pipe(_executable(), "\"" + selfPath() + "\" child big")
+    assert_true(h2 > 0, "②_spawn_pipe 应返回 > 0 的句柄；实际=" + _str(h2))
+    var out2 = drain(h2, 4096, 20000.0)
+    // ⚠ Windows 上子进程的 stdout 是文本模式 ⇒ \n 变成 \r\n，而 lines() 把 \r 也当分隔符
+    var clean = strings.trim_end(out2.replace("\r", ""))
+    assert_eq(clean.lines().len(), 3000, "②3000 行应一行不少；实际行数=" + _str(clean.lines().len()))
+    assert_true(strings.has(clean, "中文行 2999 结束"), "②最后一行应完整")
+    _kill(h2)
+
+    // ---- ③ 双向：写入 stdin → 子进程读出来写回 ----
+    var h3 = _spawn_pipe(_executable(), "\"" + selfPath() + "\" child echo")
+    assert_true(h3 > 0, "③_spawn_pipe 应返回 > 0 的句柄；实际=" + _str(h3))
+    var nw = _pipe_write(h3, "pipe-ok\r\n")
+    assert_true(nw > 0, "③_pipe_write 应返回写入字节数；实际=" + _str(nw))
+    var out3 = drain(h3, 4096, 5000.0)
+    assert_true(strings.has(out3, "echo:pipe-ok"), "③双向回显失败；实际=" + out3)
+    _kill(h3)
+
+    // ---- ④ stderr 不混进 stdout ----
+    var h4 = 0
+    if isWin() {
+        h4 = _spawn_pipe("cmd.exe", "/c echo out-only & echo err-noise 1>&2")
+    } else {
+        h4 = _spawn_pipe("/bin/sh", "-c \"echo out-only; echo err-noise 1>&2\"")
+    }
+    assert_true(h4 > 0, "④_spawn_pipe 应返回 > 0 的句柄；实际=" + _str(h4))
+    var out4 = drain(h4, 4096, 5000.0)
+    assert_true(strings.has(out4, "out-only"), "④stdout 内容丢了；实际=" + out4)
+    assert_eq(strings.has(out4, "err-noise"), false, "④stderr 不该混进 stdout；实际=" + out4)
+    _kill(h4)
+
+    // ---- ⑤ 守卫 ----
+    assert_eq(_pipe_read(0), "", "⑤_pipe_read(0) 应为空串")
+    assert_eq(_pipe_read(-1), "", "⑤_pipe_read(-1) 应为空串")
+    assert_eq(_pipe_write(0, "x"), -1, "⑤_pipe_write(0) 应为 -1")
+    assert_eq(_pipe_alive(0), false, "⑤_pipe_alive(0) 应为 false")
+    assert_eq(_pipe_alive(999999), false, "⑤_pipe_alive(超范围) 应为 false")
+    assert_eq(_spawn_pipe("no_such_exe_leno_pipe_zzz", ""), -1, "⑤不存在的 exe 应返回 -1")
+
+    // ---- ⑥ _kill 之后管道一起关掉 ----
+    var h6 = _spawn_pipe(_executable(), "\"" + selfPath() + "\" child big")
+    assert_true(h6 > 0, "⑥_spawn_pipe 应返回 > 0 的句柄；实际=" + _str(h6))
+    assert_eq(_pipe_alive(h6), true, "⑥刚拉起时应 alive")
+    assert_eq(_kill(h6), true, "⑥_kill 应返回 true")
+    assert_eq(_pipe_alive(h6), false, "⑥_kill 之后应 alive=false")
+    assert_eq(_pipe_read(h6), "", "⑥_kill 之后应读不到东西")
+
+    // ---- ⑦ 拉起者退出 ⇒ 管道子进程一并消失（job 的 KILL_ON_JOB_CLOSE）----
+    //   ★ 守的是真实踩过的坑：`_spawn_pipe` 用 bInheritHandles=TRUE 传管道，job 句柄
+    //     若被子进程继承，父进程退出后引用计数不归零 ⇒ KILL_ON_JOB_CLOSE 不触发
+    //     （实测：父进程早就没了，`leno_lsp.exe` 还在跑）。
+    _env("LENO_PIPE_TOKEN", PIPE_TOKEN)
+    writeProbe()
+    assert_eq(markedRunning(), false, "⑦前置：本机已有带标记的进程在跑（重跑一次即可）")
+    var rk = _exec(_executable() + " \"" + selfPath() + "\" spawnkeep " + PIPE_TOKEN, 30000)
+    assert_true(rk is ExecResult, "⑦拉起者执行失败（起不来？）")
+    var o = _str(rk.output)
+    assert_true(strings.has(o, "keep spawned h="), "⑦拉起者里没打印句柄；输出=" + o)
+    assert_eq(strings.has(o, "keep spawned h=-1"), false, "⑦拉起者里 _spawn_pipe 失败（h=-1）")
+    var gone = false
+    for 0:4 to i {
+        if not markedRunning() { gone = true; break }
+    }
+    assert_eq(gone, true, "⑦拉起者退出后管道子进程必须消失（job 的 KILL_ON_JOB_CLOSE）")
+
+    print("test_spawn_pipe passed")
+}

@@ -1017,9 +1017,18 @@ typedef struct {
 #ifdef _WIN32
     HANDLE job;       // 可空：建 job/入 job 失败时退化成"只有显式 _kill 才收"
     HANDLE proc;      // 必须：关它就等于交还句柄
+    HANDLE pin;       // 可空：父进程写端（→ 子进程 stdin）；_spawn 时为 NULL
+    HANDLE pout;      // 可空：父进程读端（← 子进程 stdout）；_spawn 时为 NULL
 #else
     int pgid;         // 子进程组（setsid 后 = 子进程 pid）
+    int pin_fd;       // 可空：父进程写端；-1 = 没有（**不能**用 0：0 是合法 fd）
+    int pout_fd;      // 可空：父进程读端；-1 = 没有
 #endif
+    // ★ 2026-12-06 `_spawn_pipe`：读到的**半个 UTF-8 字符**先攒在这里，下次读取时拼到前面。
+    //   没有它，管道按字节切包时会把中文从中间切开 ⇒ 脚本侧拿到半个字符，
+    //   jsons.decode / 长度判断全部失真（一次性会话版本就踩过同类的"按字节 vs 按字符"坑）。
+    char tail[4];
+    int tail_len;
 } LenoSpawnSlot;
 
 static LenoSpawnSlot s_spawn_slots[LENO_SPAWN_MAX];
@@ -1059,11 +1068,20 @@ static void spawn_slot_clear_locked(int i) {
 #ifdef _WIN32
     if (s_spawn_slots[i].proc) CloseHandle(s_spawn_slots[i].proc);
     if (s_spawn_slots[i].job)  CloseHandle(s_spawn_slots[i].job);
+    if (s_spawn_slots[i].pin)  CloseHandle(s_spawn_slots[i].pin);   // 管道两端一起交还
+    if (s_spawn_slots[i].pout) CloseHandle(s_spawn_slots[i].pout);
 #else
     int st = 0;
     waitpid((pid_t)s_spawn_slots[i].pid, &st, WNOHANG);   // 已退出的顺手 reap，别积僵尸
+    if (s_spawn_slots[i].pin_fd  >= 0) close(s_spawn_slots[i].pin_fd);
+    if (s_spawn_slots[i].pout_fd >= 0) close(s_spawn_slots[i].pout_fd);
 #endif
     memset(&s_spawn_slots[i], 0, sizeof(s_spawn_slots[i]));
+#ifndef _WIN32
+    // memset 后是 0，而 0 是**合法 fd**（stdin）⇒ 必须显式写回"没有管道"
+    s_spawn_slots[i].pin_fd  = -1;
+    s_spawn_slots[i].pout_fd = -1;
+#endif
 }
 
 // 取一个空槽位；顺便回收**已退出**的（否则长跑的爬虫会把 256 个槽位用光）。调用方持锁。
@@ -1176,6 +1194,7 @@ static Value native_spawn(int argCount, Value* args) {
         if (job) CloseHandle(job);
         return val_int(-1);
     }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
     s_spawn_slots[idx].used = 1;
     s_spawn_slots[idx].pid  = (int)pi.dwProcessId;
     s_spawn_slots[idx].job  = job;
@@ -1212,9 +1231,12 @@ static Value native_spawn(int argCount, Value* args) {
         kill(pid, SIGKILL);
         return val_int(-1);
     }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
     s_spawn_slots[idx].used = 1;
     s_spawn_slots[idx].pid  = (int)pid;
     s_spawn_slots[idx].pgid = (int)pid;
+    s_spawn_slots[idx].pin_fd  = -1;
+    s_spawn_slots[idx].pout_fd = -1;
     spawn_unlock();
     return val_int(idx + 1);
 #endif
@@ -1236,6 +1258,8 @@ static Value native_kill(int argCount, Value* args) {
 #ifdef _WIN32
     HANDLE job  = s_spawn_slots[idx].job;
     HANDLE proc = s_spawn_slots[idx].proc;
+    HANDLE pin  = s_spawn_slots[idx].pin;
+    HANDLE pout = s_spawn_slots[idx].pout;
     memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
     spawn_unlock();
 
@@ -1243,14 +1267,22 @@ static Value native_kill(int argCount, Value* args) {
     if (job) ok = TerminateJobObject(job, 137) != 0;     // 整棵树一起收
     else if (proc) ok = TerminateProcess(proc, 137) != 0;
     if (proc) WaitForSingleObject(proc, 3000);           // 有界等待：别把调用方拖住
+    if (pin)  CloseHandle(pin);                          // 管道两端一起交还（子进程已没了）
+    if (pout) CloseHandle(pout);
     if (proc) CloseHandle(proc);
     if (job) CloseHandle(job);                           // 关 job ⇒ 万一还有子孙，一并收掉
     return val_bool(ok);
 #else
     int pid  = s_spawn_slots[idx].pid;
     int pgid = s_spawn_slots[idx].pgid;
+    int pin_fd  = s_spawn_slots[idx].pin_fd;
+    int pout_fd = s_spawn_slots[idx].pout_fd;
     memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
+    s_spawn_slots[idx].pin_fd  = -1;
+    s_spawn_slots[idx].pout_fd = -1;
     spawn_unlock();
+    if (pin_fd  >= 0) close(pin_fd);
+    if (pout_fd >= 0) close(pout_fd);
 
     int ok = 0;
     int r1 = kill(-pgid, SIGKILL);                       // 整个进程组
@@ -1265,6 +1297,352 @@ static Value native_kill(int argCount, Value* args) {
     }
     return val_bool(ok);
 #endif
+}
+
+// ==================== 双向管道：_spawn_pipe / _pipe_write / _pipe_read / _pipe_alive（2026-12-06） ====================
+//
+// 由来：LSP / REPL / CDP 这类**长驻子进程**要的是"父亲说一句、孩子回一句"的持续对话。
+//   此前 Sys 只有 `_spawn`（拿句柄但**没有任何 IO 通道**）+ `_exec`（阻塞等结束、一次性取全部输出）
+//   ⇒ 应用层只能退化成"写请求文件 → cmd 重定向 → 轮询结果文件"的一次性会话：每次检查都重启
+//   一个进程、每次重新编译一遍模块，还要靠临时文件传话（LenoIDE 的 LSP 客户端就是这么绕过来的）。
+//   补上双向管道后，常驻会话才是自然写法：
+//       int h = _spawn_pipe(exe, args)
+//       _pipe_write(h, frame)
+//       string s = _pipe_read(h)          // 非阻塞：没数据就是 ""
+//       if not _pipe_alive(h) { ... }      // 读完残量后据此判 EOF
+//       _kill(h)
+//
+// 语义（与 `_spawn` 相同的部分不再重复）：
+//   `_spawn_pipe(exe, args)` → 句柄（> 0）/ -1。子进程 stdin/stdout 接管道；
+//      **stderr 丢弃**（→ NUL / /dev/null）：父子约定的是"帧格式的 stdout"，
+//      子进程的诊断日志混进同一条流，上层就分不清哪段是协议数据（LSP 服务端往 stderr 打得
+//      很多，混流后按 Content-Length 拆帧会被日志打断）。
+//   `_pipe_write(h, s)`   → 写入字节数；-1 = 句柄无效/没管道/写失败。**阻塞写**：
+//      管道缓冲满就等子进程读走（LSP 请求都很小，实测无感）；POSIX 端循环写到写完。
+//   `_pipe_read(h[, max])` → 读到的文本；暂时没数据 = ""。**非阻塞**
+//      （Windows PeekNamedPipe / POSIX O_NONBLOCK）。默认上限 64 KB，夹在 1..1 MB。
+//      ★ 按 **UTF-8 字符边界**裁剪：一次读取把汉字从中间切开时，残字节暂存进槽位，
+//        下次读取拼回去 —— 否则脚本侧拿到半个字符，byte/char 口径必然失真
+//        （一次性会话版本踩过同类的"按字节 vs 按字符"坑）。
+//   `_pipe_alive(h)` → 子进程是否仍在运行（不 reap、不阻塞）。
+//   `_kill(h)` 会连管道两端一起关掉（槽位清空时统一释放）。
+//
+// ⚠ 一个槽位同时只能有一套管道；重复 `_spawn_pipe` 得到各自独立的槽位，互不干扰。
+// ⚠ POSIX 侧子进程会关掉**父进程所有**已开管道的父端 fd（见 pipe_child_close_parent_fds）：
+//   不关的话，新子进程继承着旧管道的读端 ⇒ 旧管道永远等不到 EOF（症状：_pipe_read 永远不结束）。
+
+// 句柄 → 槽位下标（与 native_kill 同一套口径：0/负数/超范围一律无效）
+static int pipe_slot_of(int argCount, Value* args) {
+    if (argCount < 1) return -1;
+    long h = 0;
+    if (val_is_int(args[0])) h = (long)val_as_int(args[0]);
+    else if (val_is_num(args[0])) h = (long)val_as_num(args[0]);
+    if (h <= 0 || h > LENO_SPAWN_MAX) return -1;
+    return (int)h - 1;
+}
+
+// buf[0..n) 里"完整 UTF-8 字符序列"能占到多长（末尾半个字符不计入）
+static int utf8_safe_prefix_len(const char* buf, int n) {
+    if (n <= 0) return 0;
+    int i = n - 1;
+    int back = 0;
+    while (i >= 0 && back < 3 && (((unsigned char)buf[i]) & 0xC0) == 0x80) { i--; back++; }
+    if (i < 0) return 0;                       // 全是续字节（不该发生）
+    unsigned char c = (unsigned char)buf[i];
+    int need = 1;
+    if ((c & 0xE0) == 0xC0) need = 2;
+    else if ((c & 0xF0) == 0xE0) need = 3;
+    else if ((c & 0xF8) == 0xF0) need = 4;
+    if (n - i < need) return i;                // 末尾字符不完整 ⇒ 截到它前面
+    return n;
+}
+
+// _spawn_pipe(exe, args) —— 双向管道拉起（stdin/stdout），返回句柄 > 0；失败 -1
+static Value native_spawn_pipe(int argCount, Value* args) {
+    if (argCount < 1 || !val_is_string(args[0])) return val_int(-1);
+    const char* exe = ((ObjString*)val_as_obj(args[0]))->chars;
+    const char* extra = "";
+    if (argCount >= 2 && val_is_string(args[1])) extra = ((ObjString*)val_as_obj(args[1]))->chars;
+    if (exe[0] == '\0') return val_int(-1);
+
+    size_t need = strlen(exe) + strlen(extra) + 8;
+    char* cmd = (char*)malloc(need);
+    if (!cmd) return val_int(-1);
+    snprintf(cmd, need, "\"%s\" %s", exe, extra);
+
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd, -1, NULL, 0);
+    if (wlen <= 0) { free(cmd); return val_int(-1); }
+    wchar_t* wcmd = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wcmd) { free(cmd); return val_int(-1); }
+    MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, wlen);
+    free(cmd);
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;                 // 子端必须可继承（父端在下面单独关掉继承）
+
+    HANDLE cIn = NULL, pIn = NULL, pOut = NULL, cOut = NULL;
+    if (!CreatePipe(&cIn, &pIn, &sa, 0)) { free(wcmd); return val_int(-1); }
+    if (!CreatePipe(&pOut, &cOut, &sa, 0)) {
+        CloseHandle(cIn); CloseHandle(pIn);
+        free(wcmd);
+        return val_int(-1);
+    }
+    // 父进程这一侧**不许**被继承：被别的子进程拿走的话，本管道永远等不到 EOF
+    SetHandleInformation(pIn,  HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(pOut, HANDLE_FLAG_INHERIT, 0);
+    HANDLE hNul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &sa, OPEN_EXISTING, 0, NULL);
+
+    // Job Object + KILL_ON_JOB_CLOSE —— 与 `_spawn` 同一套"随父进程死"的内核保证
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+    // ★ job 句柄**绝不能**被子进程继承：本函数用 bInheritHandles=TRUE 建进程（要传管道），
+    //   而 CreateJobObjectW 的默认安全属性是**可继承**的 ⇒ 子进程拿着 job 句柄，
+    //   父进程退出后引用计数不归零，KILL_ON_JOB_CLOSE 不触发 ⇒ 留下孤儿进程
+    //   （实测：父进程已退出，`leno_lsp.exe` 还在跑）。`_spawn` 那边 bInheritHandles=FALSE
+    //   所以从没暴露这个问题 ✗
+    if (job) SetHandleInformation(job, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput  = cIn;
+    si.hStdOutput = cOut;
+    si.hStdError  = hNul ? hNul : cOut;       // stderr 丢弃（见函数头说明）
+    BOOL started = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE,
+                                  CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                                  NULL, NULL, &si, &pi);
+    free(wcmd);
+    CloseHandle(cIn);                          // 子端交出去后父进程不再持有
+    CloseHandle(cOut);
+    if (hNul) CloseHandle(hNul);
+    if (!started) {
+        CloseHandle(pIn); CloseHandle(pOut);
+        if (job) CloseHandle(job);
+        return val_int(-1);
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    spawn_lock();
+    int idx = spawn_alloc_slot_locked();
+    if (idx < 0) {
+        spawn_unlock();
+        if (job) TerminateJobObject(job, 137);
+        else TerminateProcess(pi.hProcess, 137);
+        CloseHandle(pi.hProcess);
+        if (job) CloseHandle(job);
+        CloseHandle(pIn); CloseHandle(pOut);
+        return val_int(-1);
+    }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
+    s_spawn_slots[idx].used = 1;
+    s_spawn_slots[idx].pid  = (int)pi.dwProcessId;
+    s_spawn_slots[idx].job  = job;
+    s_spawn_slots[idx].proc = pi.hProcess;
+    s_spawn_slots[idx].pin  = pIn;
+    s_spawn_slots[idx].pout = pOut;
+    spawn_unlock();
+    return val_int(idx + 1);
+#else
+    // 程序不存在/不可执行 ⇒ 直接失败（与 Windows 同口径，见 spawn_exe_runnable 的说明）
+    if (!spawn_exe_runnable(exe)) { free(cmd); return val_int(-1); }
+
+    int in_pipe[2]  = { -1, -1 };
+    int out_pipe[2] = { -1, -1 };
+    if (pipe(in_pipe) != 0) { free(cmd); return val_int(-1); }
+    if (pipe(out_pipe) != 0) {
+        close(in_pipe[0]); close(in_pipe[1]);
+        free(cmd);
+        return val_int(-1);
+    }
+
+    pid_t parent_pid = getpid();
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_pipe[0]);  close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        free(cmd);
+        return val_int(-1);
+    }
+    if (pid == 0) {
+        // 子进程：只保留"自己的"两端，其余全部关掉（fork 后只允许异步信号安全的调用）
+        setsid();
+#ifdef __linux__
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+        if (getppid() != parent_pid) _exit(127);
+        // 关掉父进程所有既有管道的父端 —— 否则它们被继承 ⇒ 旧管道永远等不到 EOF
+        for (int i = 0; i < LENO_SPAWN_MAX; i++) {
+            if (!s_spawn_slots[i].used) continue;
+            if (s_spawn_slots[i].pin_fd  >= 0) close(s_spawn_slots[i].pin_fd);
+            if (s_spawn_slots[i].pout_fd >= 0) close(s_spawn_slots[i].pout_fd);
+        }
+        dup2(in_pipe[0], 0);
+        dup2(out_pipe[1], 1);
+        int nul = open("/dev/null", O_WRONLY);
+        if (nul >= 0) { dup2(nul, 2); close(nul); }   // stderr 丢弃
+        close(in_pipe[0]); close(in_pipe[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    free(cmd);
+    close(in_pipe[0]);
+    close(out_pipe[1]);
+    // 读端非阻塞（_pipe_read 绝不卡界面）；写端保持阻塞语义，由 native_pipe_write 循环写满
+    fcntl(out_pipe[0], F_SETFL, fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+
+    spawn_lock();
+    int idx = spawn_alloc_slot_locked();
+    if (idx < 0) {
+        spawn_unlock();
+        close(in_pipe[1]); close(out_pipe[0]);
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        return val_int(-1);
+    }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
+    s_spawn_slots[idx].used    = 1;
+    s_spawn_slots[idx].pid     = (int)pid;
+    s_spawn_slots[idx].pgid    = (int)pid;
+    s_spawn_slots[idx].pin_fd  = in_pipe[1];
+    s_spawn_slots[idx].pout_fd = out_pipe[0];
+    spawn_unlock();
+    return val_int(idx + 1);
+#endif
+}
+
+// _pipe_write(handle, s) —— 写进子进程 stdin；返回写入字节数，-1 = 失败
+static Value native_pipe_write(int argCount, Value* args) {
+    int idx = pipe_slot_of(argCount, args);
+    if (idx < 0) return val_int(-1);
+    if (argCount < 2 || !val_is_string(args[1])) return val_int(-1);
+    ObjString* s = (ObjString*)val_as_obj(args[1]);
+    if (s->len <= 0) return val_int(0);
+
+    spawn_lock();
+    int used = s_spawn_slots[idx].used;
+#ifdef _WIN32
+    HANDLE wr = used ? s_spawn_slots[idx].pin : NULL;
+#else
+    int wr = used ? s_spawn_slots[idx].pin_fd : -1;
+#endif
+    spawn_unlock();
+#ifdef _WIN32
+    if (!wr) return val_int(-1);
+    DWORD wrote = 0;
+    if (!WriteFile(wr, s->chars, (DWORD)s->len, &wrote, NULL)) return val_int(-1);
+    return val_int((int)wrote);
+#else
+    if (wr < 0) return val_int(-1);
+    int total = 0;
+    while (total < s->len) {
+        ssize_t w = write(wr, s->chars + total, (size_t)(s->len - total));
+        if (w > 0) { total += (int)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) { platform_sleep_ms(1); continue; }
+        break;                                  // 管道断了（子进程已退出）
+    }
+    return val_int(total);
+#endif
+}
+
+// _pipe_read(handle[, max_bytes]) —— 非阻塞读子进程 stdout；暂无数据返回 ""
+static Value native_pipe_read(int argCount, Value* args) {
+    int idx = pipe_slot_of(argCount, args);
+    if (idx < 0) return val_obj((Object*)str_copy("", 0));
+
+    int maxRead = 65536;
+    if (argCount >= 2) {
+        if (val_is_int(args[1])) maxRead = (int)val_as_int(args[1]);
+        else if (val_is_num(args[1])) maxRead = (int)val_as_num(args[1]);
+    }
+    if (maxRead < 1) maxRead = 1;
+    if (maxRead > (1 << 20)) maxRead = 1 << 20;
+
+    // +8：给上次残留的半个字符（最多 3 字节）留位置
+    char* buf = (char*)malloc((size_t)maxRead + 8);
+    if (!buf) return val_obj((Object*)str_copy("", 0));
+
+    int n = 0;
+    spawn_lock();
+    int used = s_spawn_slots[idx].used;
+    if (used) {
+        int tl = s_spawn_slots[idx].tail_len;
+        if (tl > 0 && tl <= 3) {
+            memcpy(buf, s_spawn_slots[idx].tail, (size_t)tl);
+            n = tl;
+        }
+        s_spawn_slots[idx].tail_len = 0;
+    }
+#ifdef _WIN32
+    HANDLE rd = used ? s_spawn_slots[idx].pout : NULL;
+#else
+    int rd = used ? s_spawn_slots[idx].pout_fd : -1;
+#endif
+    spawn_unlock();
+
+#ifdef _WIN32
+    if (rd) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            DWORD want = (DWORD)maxRead;
+            DWORD got  = 0;
+            if (ReadFile(rd, buf + n, want, &got, NULL)) n += (int)got;
+        }
+    }
+#else
+    if (rd >= 0) {
+        ssize_t got = read(rd, buf + n, (size_t)maxRead);
+        if (got > 0) n += (int)got;
+    }
+#endif
+
+    int cut  = utf8_safe_prefix_len(buf, n);
+    int rest = n - cut;
+    if (rest > 3) cut = n;                      // 兜底：不该发生，宁可整段交出去也不丢数据
+    else if (rest > 0) {
+        spawn_lock();
+        if (s_spawn_slots[idx].used) {
+            memcpy(s_spawn_slots[idx].tail, buf + cut, (size_t)rest);
+            s_spawn_slots[idx].tail_len = rest;
+        }
+        spawn_unlock();
+    }
+    buf[cut] = '\0';
+    ObjString* out = str_copy(buf, cut);
+    free(buf);
+    return val_obj((Object*)out);
+}
+
+// _pipe_alive(handle) —— 子进程是否仍在运行
+static Value native_pipe_alive(int argCount, Value* args) {
+    int idx = pipe_slot_of(argCount, args);
+    if (idx < 0) return val_bool(0);
+    spawn_lock();
+    int alive = 0;
+    if (s_spawn_slots[idx].used && !spawn_slot_exited_locked(idx)) alive = 1;
+    spawn_unlock();
+    return val_bool(alive);
 }
 
 // ==================== 单实例互斥：_single_instance([name])（2026-10-15） ====================
@@ -1826,6 +2204,24 @@ void sys_init_globals(void) {
     vm_register_native("_spawn", native_spawn, TYPE_INT, TYPE_UNKNOWN, NATIVE_FIXED(spawn_params));
     TypeKind kill_params[] = { TYPE_INT };
     vm_register_native("_kill", native_kill, TYPE_BOOL, TYPE_UNKNOWN, NATIVE_FIXED(kill_params));
+
+    // 注册全局 _spawn_pipe / _pipe_write / _pipe_read / _pipe_alive —— **双向管道**（2026-12-06）
+    //   为什么要它：长驻子进程（LSP / REPL / CDP）需要持续对话，而此前只有"拿句柄没有 IO"的
+    //   `_spawn` 和"阻塞等结束"的 `_exec` ⇒ 应用层只能写请求文件 + 轮询结果文件（详见函数头注释）。
+    //   `_kill` 会连管道两端一起关掉，句柄口径与 `_spawn` 完全一致。
+    TypeKind spawn_pipe_params[] = { TYPE_STRING, TYPE_STRING };
+    vm_register_native("_spawn_pipe", native_spawn_pipe, TYPE_INT, TYPE_UNKNOWN,
+                       NATIVE_FIXED(spawn_pipe_params));
+    TypeKind pipe_write_params[] = { TYPE_INT, TYPE_STRING };
+    vm_register_native("_pipe_write", native_pipe_write, TYPE_INT, TYPE_UNKNOWN,
+                       NATIVE_FIXED(pipe_write_params));
+    // `_pipe_read(h[, max_bytes])`：1..2 个实参（第二个是读取上限，int）
+    TypeKind pipe_read_params[] = { TYPE_INT, TYPE_INT };
+    vm_register_native("_pipe_read", native_pipe_read, TYPE_STRING, TYPE_UNKNOWN,
+                       NATIVE_VARARG(1, 2, 2, pipe_read_params, TYPE_ANY));
+    TypeKind pipe_alive_params[] = { TYPE_INT };
+    vm_register_native("_pipe_alive", native_pipe_alive, TYPE_BOOL, TYPE_UNKNOWN,
+                       NATIVE_FIXED(pipe_alive_params));
     spawn_init_once();
 
     // 注册全局 _single_instance([name]) —— **单实例互斥**（2026-10-15，见函数头注释）
