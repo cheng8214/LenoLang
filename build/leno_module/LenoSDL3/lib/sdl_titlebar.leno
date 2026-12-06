@@ -771,6 +771,35 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
     }
 
     // 开始缩放：记录起始状态
+    // ★ 2026-12-06：无边框窗口的**边缘缩放**入口，由 Window 在路由"按下"之前调用。
+    //   为什么不能只靠 process：指针事件按"命中最上层"投递，窗口边缘那几像素落在内容控件上
+    //   ⇒ 标题栏收不到"按下"，结果只能悬停变光标、拖不动边（用户实测）。
+    //   返回 true = 这条事件已被缩放消费，窗口不要再往下派发。
+    func handle_edge_event(Event ev): bool {
+        if not allowResize or maximized or winHandle == null { return false }
+        if resizeEdge != EDGE_NONE {
+            if ev.isMouseMotion() { doResize(); return true }
+            if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
+                resizeEdge = EDGE_NONE
+                winSizeDirty = true
+                core.forceFrameCursor(SystemCursor.DEFAULT)
+                core.markFrameRedraw()
+                return true
+            }
+            return true
+        }
+        if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+            var[float, float](mx, my) = ev.mousePos()
+            var[int, int](ww, hh) = core.getWindowSize(winHandle)
+            int edge = detectEdge(mx, my, ww, hh)
+            if edge != 0 {
+                startResize(edge)
+                return true
+            }
+        }
+        return false
+    }
+
     pri func startResize(int edge) {
         resizeEdge = edge
         var[int, int](_rsgx, _rsgy) = core.getGlobalMouse(); resizeStartGX = _rsgx; resizeStartGY = _rsgy

@@ -3321,7 +3321,17 @@ pri func _tickDt(int wid): float {
                                 bool _ptrEv = ev.isMouseMotion() or ev.isMouseButtonDown()
                                               or ev.isMouseButtonUp() or ev.isMouseWheel()
                                 if _ptrEv {
-                                    route.fan_cap(rootWid, wsSnap, ev, topCap)
+                                    // ★ 2026-12-06 无边框窗口的边缘缩放：先给标题栏一次机会。
+                                    //   按下事件是按"命中最上层"投递的，边缘 6px 落在内容控件上，
+                                    //   标题栏收不到按下 ⇒ 只能悬停变光标、拖不动边（用户实测）。
+                                    bool _edgeDone = false
+                                    for wsSnap to w2 {
+                                        if w2 is TitleBar => tb2 {
+                                            if tb2.handle_edge_event(ev) { _edgeDone = true }
+                                            break
+                                        }
+                                    }
+                                    if not _edgeDone { route.fan_cap(rootWid, wsSnap, ev, topCap) }
                                 } else {
                                     rootWid?.process(ev)
                                     for wsSnap to w { w.process(ev) }
