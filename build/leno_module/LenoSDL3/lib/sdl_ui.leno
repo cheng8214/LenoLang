@@ -72,6 +72,15 @@ import "sdl_ring.leno" as ring
 import "sdl_groupbox.leno" as gbx
 import "sdl_card.leno" as crd
 import "sdl_tab.leno" as tab
+use tgl.Toggle
+use lnk.LinkButton
+use lb.ListBox
+use spb.SpinBox
+use sep.Separator
+use ring.RingProgress
+use gbx.GroupBox
+use crd.Card
+use tab.TabControl
 
 // ==================== 工具 ====================
 
@@ -136,11 +145,13 @@ func _widget_opts(Dict d): Dict[string, any] {
     // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"，
     //   这里再映射回 createButton 的 type（否则 JSON 里出现两个 type，后者会把控件类型吃掉）
     if d.has("style") { o.set("type", _str(d.get("style", ""))) }
+    // ⚠ 这里**故意不收 "on"**：它在 .ui 里是 Dict（事件 → handler 名），不是控件布尔属性；
+    //   真要混进来，createXxx 会拿一个 Dict 当 bool 用。绑定统一走 UiWindow.bind。
     for ["checked", "wrap", "clip", "readonly", "multiline", "password",
          "soft_tabs", "border", "visible", "enabled", "shadow", "underline",
          "underline_hover", "visited", "closable", "tab_fill", "show_text",
          "show_value", "vertical", "int_mode", "fit_w", "fit_h", "bar_auto_hide",
-         "on", "anim", "upscale", "truncate", "scroll_always", "editable"] to k {
+         "anim", "upscale", "truncate", "scroll_always", "editable"] to k {
         if d.has(k) and d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
     }
     // 数组键：ComboBox / ListBox 的 items、TabControl 的 tabs
@@ -170,6 +181,22 @@ func _widget_opts(Dict d): Dict[string, any] {
 
 // 对外：`.ui` 节点 dict → createXxx 的 opts（LenoIDE 设计器预览复用同一份键表 ⇒ 不再漂移）
 export func opts_of(Dict d): Dict[string, any] { return _widget_opts(d) }
+
+// ★ 2026-12-06：控件类型 → 可绑定事件名。
+//   为什么放在框架：LenoIDE 双击弹窗要列"这个控件支持什么事件"，运行时 bind 要按事件派发。
+//   两边各写一份必然漂移（弹窗列了 change、运行时却不绑 ⇒ 选完没反应），所以共用这一张表。
+//   事件名统一小写短名：click / text / change；带参控件在 bind 里适配成零参回调。
+export func ui_events(string typ): Array[string] {
+    if typ == "Button" or typ == "LinkButton" or typ == "ImageView" or typ == "RingProgress" {
+        return ["click"]
+    }
+    if typ == "Edit" { return ["click", "text"] }
+    if typ == "ComboBox" or typ == "TabControl" { return ["change"] }
+    if typ == "Slider" or typ == "SpinBox" { return ["change"] }
+    if typ == "CheckBox" or typ == "RadioButton" or typ == "Toggle" { return ["change"] }
+    if typ == "ListBox" { return ["change"] }
+    return []
+}
 
 // 布局参数（给 add() 用，不能塞进 createXxx 的 opts）
 func _add_opts(Dict d): Dict[string, any] {
@@ -213,12 +240,22 @@ func _create(string typ, Dict o): Widget? {
     return pnl.createPanel(o)
 }
 
+// 去重追加（同一个 handler 名被多个节点用到时只报一次）
+func _add_once(Array[string] arr, string s) {
+    for arr to x { if x == s { return } }
+    arr.add(s)
+}
+
 // ==================== UiWindow ====================
 export struct UiWindow {
     Window win
     Dict[string, any] byId = {}
     Color bg = #FFFFFFFF
     string path = ""
+    // .ui 节点里 "on": {"事件": "handler名"} 的待绑定清单：[id, 事件名, handler 名]
+    // load 时只收集不执行 —— 回调要等代码的 w.bind({...}) 注册进来才能兑现。
+    Array[Array[string]] pending = []
+    Dict[string, bool] boundNames = {}   // bind() 成功兑现过的 handler 名
 
     func find(string id): any { return byId.get(id, null) }
 
@@ -296,6 +333,63 @@ export struct UiWindow {
         var v = byId.get(id, null)
         if v is Edit => e { e.on_change(cb) }
     }
+
+    // ★ 2026-12-06：兑现 .ui 里的 "on" 绑定表。
+    //   为什么回调统一是零参 func():void：设计器生成的闭包骨架就是零参；带参事件
+    //   （combo/slider/check/list/tab）在这里包一层丢弃实参的适配器。
+    //   ★ 不再静默跳过：名字拼错 / 签名不符 / 事件不被该控件支持，都会打印明确错误并返回，
+    //     这是 Qt4 字符串 SIGNAL/SLOT 最坑的地方（拼错没反应），这里必须能查。
+    func bind(Dict[string, any] handlers): Array[string] {
+        Array[string] missing = []
+        for self.pending to b {
+            string id = b[0]
+            string ev = b[1]
+            string hname = b[2]
+            var raw = handlers.get(hname, null)
+            var f = raw as func():void
+            if f == null {
+                _add_once(missing, hname)
+                continue
+            }
+            bool applied = false
+            var v = self.byId.get(id, null)
+            if ev == "click" {
+                if v is Button => w { w.on_click(f); applied = true }
+                eif v is LinkButton => w { w.on_click(f); applied = true }
+                eif v is ImageView => w { w.on_click(f); applied = true }
+                eif v is RingProgress => w { w.on_click(f); applied = true }
+                eif v is Edit => w { w.on_click(f); applied = true }
+            } eif ev == "text" {
+                if v is Edit => w { w.on_change(f); applied = true }
+            } eif ev == "change" {
+                if v is ComboBox => w { w.on_change(func(int n) { f() }); applied = true }
+                eif v is TabControl => w { w.on_change(func(int n) { f() }); applied = true }
+                eif v is Slider => w { w.on_change(func(float n) { f() }); applied = true }
+                eif v is SpinBox => w { w.on_change(func(float n) { f() }); applied = true }
+                eif v is CheckBox => w { w.on_change(func(bool n) { f() }); applied = true }
+                eif v is RadioButton => w { w.on_change(func(bool n) { f() }); applied = true }
+                eif v is Toggle => w { w.on_change(func(bool n) { f() }); applied = true }
+                eif v is ListBox => w { w.on_change(func(Array[int] n) { f() }); applied = true }
+            }
+            if applied { self.boundNames.set(hname, true) }
+            else { _add_once(missing, hname) }
+        }
+        if missing.len() > 0 {
+            print("[LenoSDL3] 错误：.ui 里声明的 handler 没有成功绑定：")
+            for missing to m { print("  " + m + "\n") }
+            print("  原因：代码里 w.bind({...}) 没注册这个名字，或签名不是零参 func()，或事件名不被该控件支持。\n")
+        }
+        return missing
+    }
+
+    // .ui 里声明了但还没被 bind 兑现的名字（IDE 可拿来显示问题）
+    func unbound(): Array[string] {
+        Array[string] out = []
+        for self.pending to b {
+            if not self.boundNames.has(b[2]) { _add_once(out, b[2]) }
+        }
+        return out
+    }
 }
 
 // 挂到父容器（Widget 接口没有 add，必须按具体类型分派）
@@ -325,6 +419,16 @@ func _build_children(Array children, any parent, UiWindow ui) {
         _attach(parent, w, _add_opts(d), ui.win)
         string id = _str(d.get("id", ""))
         if id != "" { ui.byId.set(id, w) }
+        // .ui 里的绑定声明只登记，不去找 handler —— handler 由代码的 w.bind({...}) 提供。
+        // 注意：on 是 Dict（事件名 → handler 名），不会流进 createXxx 的 opts 布尔键表。
+        var onv = d.get("on", null)
+        if id != "" and onv is Dict {
+            Dict ond = onv as Dict
+            for ond.keys() to ev {
+                string hname = _str(ond.get(ev, ""))
+                if hname != "" { ui.pending.add([id, ev, hname]) }
+            }
+        }
         var kids = d.get("children", null)
         if kids is Array {
             _build_children(kids as Array, w, ui)

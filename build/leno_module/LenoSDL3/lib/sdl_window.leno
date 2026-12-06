@@ -1811,7 +1811,15 @@ export struct Window {
                 if cw is Widget { _collectFocus(cw, out) }
             }
             case is TabControl {
-                for w._pageLayouts.len() to i { _collectFocus(w._pageLayouts[i], out) }
+                // ★ 2026-12-06：**只收当前活动页**。
+                //   原来把所有页签都收进焦点链 ⇒ 不活动页里的控件还带着上次渲染的旧坐标，
+                //   `_syncFocusAt` 按坐标命中时会把隐藏的那个当成"更上层"抢走焦点。
+                //   现场：LenoIDE 开着「main.ui（设计）」页时切回 main.leno，键盘一个字
+                //   都进不去；关掉重开 main.leno（新页排在画布之后）才恢复正常。
+                int ai = w.get_active()
+                if ai >= 0 and ai < w._pageLayouts.len() {
+                    _collectFocus(w._pageLayouts[ai], out)
+                }
             }
             // ★ 2026-11-29：浮层对话框的内容（body + add_at 的绝对坐标子控件）都进焦点链
             //   —— 配合 `_focusables()` 的分层，Tab 才只在浮层里转
