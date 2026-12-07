@@ -152,6 +152,12 @@ static JsonValue* parse_array(JsonParser* p) {
         return NULL;
     }
     
+    // ★ 2026-12-07：**必须真的读到 ']'** 才算解析成功。
+    //   此前这里 `while (p->pos < p->len)` 到输入末尾就直接返回 ⇒ 报文被截断时
+    //   会**静默返回一个"半个数组"**，上层拿到的是残缺结构却毫不知情。
+    //   实测症状：LSP 里 didChange 的 params.contentChanges 偶发变成 NULL（诊断再也不更新），
+    //   而报文本身并没有错——正是这类"截断被当成合法"的路径把问题藏住了。
+    int closed = 0;
     while (p->pos < p->len) {
         JsonValue* item = parse_value(p);
         if (!item) {
@@ -178,6 +184,7 @@ static JsonValue* parse_array(JsonParser* p) {
             skip_whitespace(p);
         } else if (p->pos < p->len && p->text[p->pos] == ']') {
             p->pos++;
+            closed = 1;
             break;
         } else {
             json_free(val);
@@ -185,6 +192,10 @@ static JsonValue* parse_array(JsonParser* p) {
         }
     }
     
+    if (!closed) {              // 输入提前结束 ⇒ 视为语法错（不返回半截数据）
+        json_free(val);
+        return NULL;
+    }
     return val;
 }
 
@@ -212,6 +223,8 @@ static JsonValue* parse_object(JsonParser* p) {
         return NULL;
     }
     
+    // ★ 2026-12-07：同 parse_array —— 没读到 '}' 就是截断，返回 NULL 而不是半截对象
+    int closed = 0;
     while (p->pos < p->len) {
         skip_whitespace(p);
         
@@ -261,6 +274,7 @@ static JsonValue* parse_object(JsonParser* p) {
             skip_whitespace(p);
         } else if (p->pos < p->len && p->text[p->pos] == '}') {
             p->pos++;
+            closed = 1;
             break;
         } else {
             json_free(val);
@@ -268,6 +282,10 @@ static JsonValue* parse_object(JsonParser* p) {
         }
     }
     
+    if (!closed) {              // 输入提前结束 ⇒ 语法错
+        json_free(val);
+        return NULL;
+    }
     return val;
 }
 
@@ -343,7 +361,17 @@ JsonValue* json_parse(const char* text) {
         .len = strlen(text)
     };
     
-    return parse_value(&parser);
+    JsonValue* v = parse_value(&parser);
+    if (!v) return NULL;
+    // ★ 2026-12-07：顶层值之后只允许空白。有残留字节说明这一帧是错位的
+    //   （Content-Length 与实际正文不一致 / 上一帧读多了）⇒ 宁可判错，也不要用一份
+    //   "看起来能解析"的数据继续往下走（`while (p->pos < p->len)` 那种半截返回就是坑）。
+    skip_whitespace(&parser);
+    if (parser.pos < parser.len) {
+        json_free(v);
+        return NULL;
+    }
+    return v;
 }
 
 // 深拷贝 JSON 值

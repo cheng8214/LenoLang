@@ -120,6 +120,85 @@ static void lsp_reader_start(void) {
     }
 }
 
+// ==================== 请求取消（★ 2026-12-07）====================
+// 专业 LSP 在"请求排队"时用的不是"多开线程硬算"，而是**丢弃过期请求**（clangd / rust-analyzer
+// 都靠这个；协议里的 `$/cancelRequest` / 结果错误码 -32800 RequestCancelled 就是配套语义）。
+// 这里做的是"不用客户端开口的取消"：队列里已经躺着**同一种**只读请求（补全/悬停/跳转/引用…）
+// 的更新版本 ⇒ 刚取出来的这条必然已经过期，直接回 -32800 丢掉，连 33ms 都不必花。
+//
+// ⚠ 只丢**只读请求**（有 id、幂等）。`didChange` / `didOpen` / `didClose` 这类**通知绝不丢** ——
+//   它们是状态更新，丢了就是丢用户编辑（LSP 也要求按序应用）。所以"并行"的收益放在请求侧，
+//   状态侧保持严格串行。
+static int s_cancelled_total = 0;
+
+// 从报文里取 "method"（协议里 method 一定在 params 之前，所以第一次出现就是它）
+static int msg_method(const char* m, char* out, int cap) {
+    if (!m || cap <= 1) return -1;
+    const char* p = strstr(m, "\"method\"");
+    if (!p) return -1;
+    p += 8;
+    while (*p && *p != ':') p++;
+    if (!*p) return -1;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return -1;
+    p++;
+    int i = 0;
+    while (*p && *p != '"' && i < cap - 1) out[i++] = *p++;
+    out[i] = '\0';
+    return 0;
+}
+
+// 从报文里取 "id"（数字）；没有 id（= 通知）返回 -1
+static int msg_id(const char* m) {
+    if (!m) return -1;
+    const char* p = strstr(m, "\"id\"");
+    if (!p) return -1;
+    p += 4;
+    while (*p && *p != ':') p++;
+    if (!*p) return -1;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '-' && (*p < '0' || *p > '9')) return -1;
+    return atoi(p);
+}
+
+// 这些方法都是"只读、幂等"，被更新版本覆盖后可以安全丢弃
+static int method_is_cancelable(const char* meth) {
+    static const char* names[] = {
+        "textDocument/completion", "textDocument/hover", "textDocument/definition",
+        "textDocument/references", "textDocument/signatureHelp", "textDocument/documentSymbol",
+        "textDocument/foldingRange", "textDocument/codeAction", "textDocument/diagnostic",
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(meth, names[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+// 队列里是否还有**同一个方法的请求**（说明手上这条已被覆盖）
+static int inbox_has_newer_locked(const char* meth) {
+    for (int i = 0; i < s_inbox_count; i++) {
+        char om[64];
+        char* m = s_inbox[(s_inbox_head + i) % LSP_INBOX_MAX];
+        if (msg_method(m, om, sizeof om) != 0) continue;
+        if (strcmp(om, meth) == 0 && msg_id(m) >= 0) return 1;
+    }
+    return 0;
+}
+
+// true = 这条请求已被队列里的更新版本覆盖
+static int inbox_superseded(const char* message) {
+    char meth[64];
+    if (msg_method(message, meth, sizeof meth) != 0) return 0;
+    if (!method_is_cancelable(meth)) return 0;
+    if (msg_id(message) < 0) return 0;
+    platform_mutex_lock(&s_inbox_mu);
+    int dup = inbox_has_newer_locked(meth);
+    platform_mutex_unlock(&s_inbox_mu);
+    return dup;
+}
+
 // 信号处理
 static void signal_handler(int sig) {
     (void)sig;  // 抑制未使用参数警告
@@ -251,6 +330,27 @@ int lsp_server_run(LspServer* server) {
                 break;
             }
             if (!running) break;            // 收到的退出信号（Ctrl+C 等）
+            continue;
+        }
+
+        // ★ 2026-12-07：过期请求直接取消（见"请求取消"的说明）。通知类（didChange 等）永不丢。
+        while (message && inbox_superseded(message)) {
+            int cid = msg_id(message);
+            s_cancelled_total++;
+            fprintf(stderr, "[LSP] 丢弃过期请求 id=%d（队列里已有更新版本，累计 %d）\n",
+                    cid, s_cancelled_total);
+            fflush(stderr);
+            if (cid >= 0) {
+                char* cancel = lsp_create_error(cid, -32800, "Request cancelled");
+                if (cancel) { lsp_write_message(stdout, cancel); free(cancel); }
+            }
+            free(message);
+            message = s_reader_started ? inbox_pop() : lsp_read_message(stdin);
+            if (!message) break;
+        }
+        if (!message) {
+            int at_eof2 = s_reader_started ? s_reader_eof : feof(stdin);
+            if (at_eof2 || !running) break;
             continue;
         }
         

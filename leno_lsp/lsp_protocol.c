@@ -135,6 +135,11 @@ char* lsp_read_message(FILE* stream) {
     }
     
     if (total_read != (size_t)content_length) {
+        // ★ 2026-12-07：这里原来**静默**返回 NULL，出问题时完全看不到线索。
+        //   "声明长度 ≠ 实际读到"意味着这一帧已经和后面的字节错位了，必须留痕。
+        fprintf(stderr, "[LSP] 帧不完整: Content-Length=%d 实际读到 %d 字节\n",
+                content_length, (int)total_read);
+        fflush(stderr);
         free(content);
         return NULL;
     }
@@ -788,8 +793,22 @@ char* lsp_handle_did_open(LspServer* server, JsonValue* params) {
 char* lsp_handle_did_change(LspServer* server, JsonValue* params) {
     JsonValue* text_doc = json_object_get(params, "textDocument");
     JsonValue* content_changes = json_object_get(params, "contentChanges");
-    
-    if (!text_doc || !content_changes) return NULL;
+
+    if (!text_doc || !content_changes) {
+        // ★ 2026-12-07：实测出现过"报文里明明有 contentChanges、这里却拿到 NULL"（偶发，
+        //   只发生在旧版"每请求重置进程内缓存 + 0.9s 全量分析"之后）。若直接 return，
+        //   客户端就再也等不到 publishDiagnostics ⇒ 症状是"诊断不动了"，而且无从查起。
+        //   ⇒ 记现场（指针 + params 成员数），并**照常发布一次诊断**，让客户端知道这条处理完了。
+        fprintf(stderr, "[DID-CHANGE] 缺字段: textDocument=%p contentChanges=%p members=%d\n",
+                (void*)text_doc, (void*)content_changes,
+                params ? (int)params->data.object_val.count : -1);
+        fflush(stderr);
+        JsonValue* u0 = text_doc ? json_object_get(text_doc, "uri") : NULL;
+        if (u0 && server && server->diagnostic_provider) {
+            lsp_publish_diagnostics(server, json_string_value(u0));
+        }
+        return NULL;
+    }
     
     JsonValue* uri = json_object_get(text_doc, "uri");
     JsonValue* version = json_object_get(text_doc, "version");

@@ -83,6 +83,20 @@ void compiler_context_cleanup(CompilerContext* ctx) {
 }
 
 // 分析源代码，构建符号表
+// ★ 2026-12-07：复现开关 —— `LENO_LSP_RESET_MEMO=1` 时恢复"每请求重置进程内缓存"的旧行为。
+//   留着它是因为：旧行为下出现过"didChange 的 params.contentChanges 偶发解析成 NULL"
+//   （只在带 `import "SDL3"` 的 0.9s 全量分析之后出现），怀疑就是 reset_memo 把**仍被上游
+//   引用**的旧表释放掉（sym_table_entry.inc 里 retired 机制正是为这种情况准备的）⇒ 踩堆。
+//   要复现/验证这个假设，编个带开关的版本、把它打开跑压测即可。默认关（= 现在的行为）。
+static int lsp_reset_memo_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("LENO_LSP_RESET_MEMO");
+        v = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return v;
+}
+
 bool compiler_analyze_with_filename(CompilerContext* ctx, const char* source, const char* filename) {
     if (!ctx || !source) return false;
     
@@ -113,6 +127,10 @@ bool compiler_analyze_with_filename(CompilerContext* ctx, const char* source, co
     //     下一次分析自然就重新加载 ⇒ "改完依赖立刻生效"依然成立；只有"同一秒内、同样大小"
     //     的极端改写会漏判（memo 的既有取舍，与 .lenosymc 同一口径）。
     //   会话级清理仍然保留在 ensure_session / 进程退出（切工程 = 换进程，天然干净）。
+    if (lsp_reset_memo_mode()) {
+        module_symbol_table_reset_memo();
+        module_ast_exports_cache_clear();
+    }
 
     // 设置文件名（用于模块路径解析，read_module_file 依赖此值解析相对路径）
     if (filename) {
