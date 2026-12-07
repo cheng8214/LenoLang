@@ -116,8 +116,12 @@ main() {
 
     // 前置：浮层**未**打开时，键盘照常广播给背景 Canvas
     //   ⚠ 用 A 而不是 SPACE：SPACE 会激活焦点控件（窗口焦点链）⇒ 干扰后面"body 按钮点一次"的断言
+    // ★ 2026-12-07：整条时间线**整体后移 400ms**。原因：首帧有字体/布局/纹理初始化，
+    //   实测本机 100~300ms 才轮到下一批 poll ⇒ 40ms 注入的按键要到 300ms 左右才真正派发；
+    //   原来 120ms 就断言会稳定读到 0（假失败 ✗，与路由无关，单跑连挂 3 次复现）。
+    //   注入仍然放在 40ms（越早越接近"刚起窗口就有键盘"），只把断言/后续操作留出余量。
     win.addTimerOnce(40, func() { SDL3.testKeyDown(wid, Scancode.A) })
-    win.addTimerOnce(120, func() {
+    win.addTimerOnce(520, func() {
         check(gKeyHits == 1, "前置：未开浮层时背景能收到按键（" + _str(gKeyHits) + "）")
         bgEdit.focus()
         check(bgEdit.is_focused(), "前置：背景输入框已聚焦")
@@ -130,10 +134,10 @@ main() {
     })
 
     // ③ 浮层打开时按键 ⇒ 背景 Canvas 不该收到
-    win.addTimerOnce(200, func() { SDL3.testKeyDown(wid, Scancode.A) })
+    win.addTimerOnce(620, func() { SDL3.testKeyDown(wid, Scancode.A) })
     // ④ 点面板外（主按钮 10,10~110,40 ⇒ 点 50,25）⇒ 模态吞掉
-    win.addTimerOnce(260, func() { SDL3.testClickAt(wid, 50.0, 25.0) })
-    win.addTimerOnce(360, func() {
+    win.addTimerOnce(700, func() { SDL3.testClickAt(wid, 50.0, 25.0) })
+    win.addTimerOnce(800, func() {
         check(gKeyHits == 1, "浮层打开时键盘不发给背景（Canvas 仍是 " + _str(gKeyHits) + " 次）")
         check(gMainClicks == 0, "面板外点击被模态吞掉（主按钮 " + _str(gMainClicks) + " 次）")
         check(d.is_open(), "dismiss_on_scrim=false ⇒ 点外部不关闭")
@@ -142,7 +146,7 @@ main() {
         // ⑤ 点 body 里的按钮：面板(230,180) + 标题 40 + pad 8 ⇒ 按钮中心 ≈ (298, 246)
         SDL3.testClickAt(wid, 298.0, 246.0)
     })
-    win.addTimerOnce(480, func() {
+    win.addTimerOnce(880, func() {
         check(gBodyClicks == 1, "面板内 body 按钮收到点击（" + _str(gBodyClicks) + " 次）")
         // ⑦ 窗口尺寸变了 ⇒ 卡片重新居中，add_at 的子控件跟着走
         d.on_window_resize(1000, 700)
@@ -155,47 +159,47 @@ main() {
         // ★ 嵌套：外层开着时再开一层（设置页 → 确认框）。栈顶应是内层
         dl2.show()
     })
-    win.addTimerOnce(560, func() {
+    win.addTimerOnce(960, func() {
         check(dl2.is_open(), "内层浮层已打开")
         // 点背景主按钮（内层挡）+ 点内层 ✕：300×160 在 900×600 里 ⇒ 面板(300,220)，✕ 在 (580,240)
         SDL3.testClickAt(wid, 50.0, 25.0)
         SDL3.testClickAt(wid, 580.0, 240.0)
     })
-    win.addTimerOnce(660, func() {
+    win.addTimerOnce(1060, func() {
         check(not dl2.is_open(), "内层 ✕ 后收起")
         check(d.is_open(), "内层关闭后外层仍在")
         check(gMainClicks == 0, "内层开着时背景点击被吞（" + _str(gMainClicks) + " 次）")
         // ★ 关键：内层关掉后，**外层必须重新拿回模态**（单例时期这里会漏 ⇒ 背景能点 ✗）
         SDL3.testClickAt(wid, 50.0, 25.0)
     })
-    win.addTimerOnce(740, func() {
+    win.addTimerOnce(1140, func() {
         check(gMainClicks == 0, "内层关掉后外层仍拦事件（栈式模态 ✓）")
         // ⑧ 点外层 ✕：(230+440-20, 180+20) = (650, 200)
         SDL3.testClickAt(wid, 650.0, 200.0)
     })
-    win.addTimerOnce(840, func() {
+    win.addTimerOnce(1240, func() {
         check(not d.is_open(), "点 ✕ 后收起")
         check(gCloseCount == 1, "onClose 回调一次（" + _str(gCloseCount) + " 次）")
         // ⚠ 这里**不能**立刻 show()：截图是在下一帧的 overlay 里做的，同一时刻重开会把
         //   "关闭后"那张图又拍成打开状态（实测踩过 ✓）。重开挪到下一档。
         gShot = 2
     })
-    win.addTimerOnce(900, func() { d.show() })          // 重新打开，测 ESC
-    win.addTimerOnce(960, func() { SDL3.testKeyDown(wid, Scancode.ESCAPE) })
-    win.addTimerOnce(1060, func() {
+    win.addTimerOnce(1300, func() { d.show() })          // 重新打开，测 ESC
+    win.addTimerOnce(1360, func() { SDL3.testKeyDown(wid, Scancode.ESCAPE) })
+    win.addTimerOnce(1460, func() {
         check(not d.is_open(), "ESC 后收起")
         check(gCloseCount == 2, "onClose 再回调一次（" + _str(gCloseCount) + " 次）")
         // ⑨ 点 root 子树里的按钮（它 onClick 里 show 浮层）：浮层应保持打开
         //   按钮在 root(0,0) + pad(690,520) ⇒ 中心 ≈ (765, 545)
         SDL3.testClickAt(wid, 765.0, 545.0)
     })
-    win.addTimerOnce(1200, func() {
+    win.addTimerOnce(1600, func() {
         check(gOpenClicks == 1, "按钮确实被点到了（" + _str(gOpenClicks) + " 次）")
         check(d3.is_open(), "按钮 onClick 里打开的浮层没被同一条点击关掉（⑨ 回归）")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })
-    win.addTimerOnce(8000, func() { check(false, "8 秒内没跑完 ✗"); SDL3.requestExit() })
+    win.addTimerOnce(8600, func() { check(false, "8.6 秒内没跑完 ✗"); SDL3.requestExit() })
 
     // 叠加层：一块**不透明红**，故意盖住面板中心 (450,300) —— 用来验证"浮层压在 overlay 之上"
     //   浮层开着：红块被面板盖住 ⇒ 截图中心是面板底色

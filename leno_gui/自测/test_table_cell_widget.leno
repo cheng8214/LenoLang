@@ -58,7 +58,7 @@ main() {
                                 sep_color: #E8D5DE66})
     t.set_rows([["晴天", "本地"], ["青衣", "本地"], ["兰亭序", "本地"]])
     // 第 0 列交给"行控件"（自己拼的 HBox），第 1 列留空 ⇒ 走内建文本 ✓
-    t.set_cell_builder(func(int row, int col, float cw, float ch): Widget? {
+    t.set_cell_builder(func(int row, int col, float cw, float ch, bool hov): Widget? {
         if col == 0 and row >= 0 and row < rowViews.len() { return rowViews[row] }
         // 第 2 列**故意返回 null** ⇒ 用来验证"返回 null 的格仍走内建文本" ✓
         return null

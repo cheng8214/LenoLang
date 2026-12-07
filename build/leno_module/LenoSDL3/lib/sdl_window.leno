@@ -1707,11 +1707,23 @@ export struct Window {
     //     旧下标会静默指向**另一个控件**（键盘投错，而且没有报错可查 ✗）。
     //     现在身份对不上 = 当作"焦点已失效"（不截胡、不投递），绝不错投 ✓
     pri Widget? focusRef = null
+    // ★ 2026-12-07：上一轮真正持有焦点的控件 —— 用于"它掉出焦点链（被隐藏/销毁）时补 blur"
+    pri Widget? _prevFocus = null
     // 打开浮层对话框前的焦点（关闭时恢复；见 addOverlayDialog 的钩子）
     pri Widget? _focusBeforeModal = null
     pri bool _focusSaved = false
     // ★ 2026-12-06：顶层指针捕获（root + _widgets 也走命中路由；与容器的 KidCapture 同构）
     pri route.KidCapture topCap
+
+    // ★ 2026-12-07：可见性闸门（与 `sdl_route._visible` 同一口径）——
+    //   隐藏控件（含子树）不能进焦点链、也不能被"点谁聚焦谁"选中。
+    //   为什么：`win.add(浮层)` + `set_visible(false)` 是应用里最常见的浮层写法，
+    //   浮层里的按钮若还在链里，点内容区就会把焦点送给看不见的控件，之后键盘全喂给它 ✗
+    //   （未实现 `Visible` 的第三方控件按可见处理 ⇒ 老控件/老应用零改动 ✓）
+    pri func _isShown(Widget w): bool {
+        if w is wgt.Visible => v { return v.is_visible() }
+        return true
+    }
 
     // 懒收集当前所有可聚焦控件（按注册顺序 ✓）—— 不维护注册表 ⇒ 不会与 widgets 失同步 ✓
     //   ★ 2026-10-13（第八批）：**递归进容器** —— 原来**只扫 `widgets`** ✗
@@ -1731,13 +1743,14 @@ export struct Window {
             _collectFocus(mw, r)
             return r
         }
-        for widgets.len() to i { _collectFocus(widgets[i], r) }
+        for widgets.len() to i { _collectFocus(widgets[i], r) }   // ★ 隐藏控件在 _collectFocus 内部跳过
         if root != null { _collectFocus(root, r) }
         return r
     }
 
     // 收一棵子树里的可聚焦控件：自己可聚焦就收，然后**继续下钻容器的子控件** ✓
     pri func _collectFocus(Widget w, Array[Widget] out) {
+        if not _isShown(w) { return }
         if _inList(out, w) { return }        // 已收过 ⇒ 跳过（防重复停靠 ✓）
         switch w {
             // ★ 2026-10-13 第二批：开关类也进链条（各自 `activate()` = 切一下 ✓）
@@ -1877,6 +1890,8 @@ export struct Window {
     // 把焦点状态**一次性**刷到列表上（只让 `focusRef` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
     pri func _applyFocus(Array[Widget] fs) {
         var target = focusRef
+        var prev = _prevFocus
+        _prevFocus = target
         for fs.len() to i {
             var w = fs[i]
             bool f = target != null and w == target
@@ -1885,10 +1900,32 @@ export struct Window {
                 case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { if f { w.focus() } else { w.blur() } }
             }
         }
+        // ★ 2026-12-07：上一轮的焦点若已**不在链里**（被隐藏 / 已销毁 / 切页），它收不到上面
+        //   这轮的 blur ⇒ 会一直保持 focused=true：再显示出来时焦点环"自己亮着"，
+        //   而窗口以为焦点在别处。这里补一次显式 blur（最多一个控件，开销可忽略）✓
+        if prev != null and prev != target and not _inList(fs, prev) { _blur_one(prev) }
+    }
+
+    // 单控件 blur（类型表与 `_applyFocus` 同一份；只调方法 ⇒ 可以合并写 ✓）
+    pri func _blur_one(Widget w) {
+        switch w {
+            case is Edit { w.blur() }
+            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, Table, TreeView, LinkButton, ScrollView, Canvas { w.blur() }
+        }
     }
 
     func focus_next() { _moveFocus(1) }
     func focus_prev() { _moveFocus(-1) }
+    // ★ 2026-12-07：当前是否有**有效**焦点控件。给"键盘优先"的应用用：
+    //   Tab 进来时若 `not has_focus()` ⇒ 应用自己决定落到哪儿（如 Aria 落到搜索框），
+    //   而不是让框架替它把焦点丢给链首那颗看不见的小图标按钮 ✓
+    //   ⚠ 判据要连"还在不在链里"一起查：控件被隐藏/销毁后 focusRef 会短暂残留，
+    //     只判 `!= null` 会让应用误以为焦点还在（Tab 于是被白白吃掉）✗
+    func has_focus(): bool {
+        var fw = focusRef
+        if fw == null { return false }
+        return _inList(_focusables(), fw)
+    }
     func clear_focus() {
         Array[Widget] fs = _focusables()
         focusRef = null

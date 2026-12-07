@@ -1,0 +1,90 @@
+// test_hidden_focus.leno — **隐藏控件不进焦点链 / 不会被"点谁聚焦谁"选中**（2026-12-07 修）
+//
+// 症状（Aria 实测）：`win.add(浮层)` + `set_visible(false)` 之后（歌词层 / 播放列表 / 音量条），
+//   点内容区会把焦点送给**浮层里那个看不见的按钮**；而键盘只投焦点控件 ⇒
+//   之后所有按键都喂给隐藏控件，用户看到的就是"按键没反应"。
+//   它和 2026-12-07 修的"隐藏控件抢 mouse-down"是同一类漏口（命中/焦点都没看 visible）。
+//
+// 断言（带阳性对照，避免"测了个空"）：
+//   ⓪ 隐藏层里的按钮**不在**焦点链：focus_next() 之后可见按钮 A 聚焦、隐藏按钮 H 不聚焦 ✓
+//   ① 点 A ⇒ A 聚焦、H 不聚焦（点谁聚焦谁不能落到隐藏控件上）✓
+//   ② 把隐藏层显示出来（set_visible(true)）⇒ focus_next() 能走到 H（证明没修窄）✓
+//   ③ 再隐藏回去 ⇒ focus_next() 只回到 A（隐藏即出链）✓
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, VBox, Button)
+
+int steps = 0
+int fails = 0
+Button a
+Button h
+VBox layer
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { fails = fails + 1; print("[FAIL] " + what + "\n") }
+}
+
+func run() {
+    SDL3.ttfInit()
+    SDL3.setTheme(SDL3.darkTheme())
+    Window w = SDL3.createWindow({title: "test_hidden_focus", w: 500, h: 300})
+    if not w.ok { SDL3.ttfQuit(); return }
+
+    VBox rootV = SDL3.createVBox({x: 0, y: 0, w: 500, h: 300, pad_x: 0, pad_y: 0, spacing: 0})
+    w.setRootAt(rootV, 0, 0)
+    a = SDL3.createButton({text: "A（可见）", w: 200, h: 40})
+    rootV.add(a, {grow: 0, shrink: 0, align: 1})
+
+    // 隐藏浮层：窗口级（与 Aria 的歌词层同一套写法），里面放一颗可聚焦按钮
+    layer = SDL3.createVBox({x: 0, y: 0, w: 500, h: 300, pad_x: 0, pad_y: 0, spacing: 0})
+    h = SDL3.createButton({text: "H（隐藏层里）", w: 200, h: 40})
+    layer.add(h, {grow: 0, shrink: 0, align: 1})
+    w.add(layer)
+    layer.set_visible(false)
+
+    w.addTimerOnce(150, func() {
+        // ⓪ 焦点链不带隐藏控件
+        steps = steps + 1
+        w.focus_next()
+        print("[probe] 链里 A=" + _str(a.is_focused()) + " H=" + _str(h.is_focused()))
+        check(a.is_focused() and not h.is_focused(), "⓪ 隐藏层按钮不在焦点链（焦点落在 A）")
+        w.clear_focus()
+    })
+    w.addTimerOnce(350, func() {
+        // 点 A（A 在 root 顶部，居中 ⇒ 中心 = (250, 20)）
+        float ax = a.get_x() + a.get_w() / 2.0
+        float ay = a.get_y() + a.get_h() / 2.0
+        print("[probe] A 矩形 " + _str(a.get_x()) + "," + _str(a.get_y()) + " " + _str(a.get_w()) + "x" + _str(a.get_h()))
+        SDL3.testMoveAt(w.getID(), ax, ay)
+        SDL3.testClickAt(w.getID(), ax, ay)
+    })
+    w.addTimerOnce(500, func() {
+        steps = steps + 1
+        print("[probe] 点 A 后 A=" + _str(a.is_focused()) + " H=" + _str(h.is_focused()))
+        check(a.is_focused() and not h.is_focused(), "① 点可见按钮只聚焦它自己")
+        layer.set_visible(true)
+        SDL3.markFrameRedraw()
+        w.clear_focus()
+        w.focus_next()
+    })
+    w.addTimerOnce(650, func() {
+        steps = steps + 1
+        print("[probe] 显示后 next：A=" + _str(a.is_focused()) + " H=" + _str(h.is_focused()))
+        check(h.is_focused(), "② 显示后隐藏层按钮能进链（对照：别修窄了）")
+        layer.set_visible(false)
+        SDL3.markFrameRedraw()
+        w.clear_focus()
+        w.focus_next()
+    })
+    w.addTimerOnce(800, func() {
+        steps = steps + 1
+        print("[probe] 再隐藏后 next：A=" + _str(a.is_focused()) + " H=" + _str(h.is_focused()))
+        check(a.is_focused() and not h.is_focused(), "③ 再隐藏 ⇒ 立即出链")
+        print(if fails == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(fails) + " 项 ✗\n")
+        _exit(0)
+    })
+    w.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#141821FF) })
+    SDL3.ttfQuit()
+}
+
+main() { run() }

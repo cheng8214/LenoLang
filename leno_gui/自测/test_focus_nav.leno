@@ -125,14 +125,19 @@ func run() {
     w.addTimer(100, func() {
         steps = steps + 1
         if steps == 1 { snap(a, b, c, "初始（应全 false）") }
-        if steps == 2 { SDL3.testKeyDown(wid, Scancode.TAB, 0) }
-        if steps == 3 { snap(a, b, c, "Tab×1（应 A）") }
+        // ★ 2026-12-07：**显式给焦点**再开始 Tab 序列。
+        //   为什么：2026-11-04 定过"焦点不是链给的就不消费"（空焦点时 Tab 放行给应用自己处理），
+        //   所以这一步原来注入 Tab 想"自动落到 A"已经不成立了 —— 后面每一步都依赖上一步，
+        //   一开头错位会让整串断言全失真（实测全读成 false ✗，不是焦点链坏了）。
+        //   本脚本要验的是**前进/回卷/激活**，前置焦点本就该显式给 ✓
+        if steps == 2 { w.focus_widget(a) }
+        if steps == 3 { snap(a, b, c, "显式聚焦 A（应 A=true）") }
         if steps == 4 { SDL3.testKeyDown(wid, Scancode.TAB, 0) }
-        if steps == 5 { snap(a, b, c, "Tab×2（应 C —— 跳过 B ✓）") }
+        if steps == 5 { snap(a, b, c, "Tab×1（应 C —— 跳过不可聚焦的 B ✓）") }
         if steps == 6 { SDL3.testKeyDown(wid, Scancode.TAB, 0) }
-        // ⚠ 焦点链现在是 **A→C→ck→tg→rd 五个**（B 被排除 ✓）⇒ Tab×3 应走到**复选框** ✓
+        // ⚠ 焦点链是 **A→C→ck→tg→rd …**（B 被排除 ✓）⇒ 从 A 起 Tab 两次走到**复选框** ✓
         //   （按钮行三个全 false 是**正确**的 ✓ —— 第一批只有三个按钮时这里才是"回卷到 A" ✓）
-        if steps == 7 { snap(a, b, c, "Tab×3（按钮行应全 false ⇒ 焦点已交给第四项 ✓）"); snapSw(ck, tg, rd, "Tab×3（应轮到复选框 ck ✓）") }
+        if steps == 7 { snap(a, b, c, "Tab×2（按钮行应全 false ⇒ 焦点已交给第四项 ✓）"); snapSw(ck, tg, rd, "Tab×2（应轮到复选框 ck ✓）") }
         if steps == 8 { SDL3.testKeyDown(wid, Scancode.TAB, 3) }        // 3 = Shift 位掩码 ✓
         if steps == 9 { snap(a, b, c, "Shift+Tab（应反向到 C ✓）") }
         if steps == 10 { SDL3.testKeyDown(wid, Scancode.RETURN, 0) }    // Enter ⇒ 激活 C

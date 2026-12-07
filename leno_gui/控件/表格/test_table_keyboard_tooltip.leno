@@ -69,7 +69,7 @@ main() {
     })
     win.addButton({x: 280, y: 374, w: 120, h: 32, text: "添加长名行"}).on_click(func() {
         int n = tbl.row_count()
-        tbl.add_row(["a_very_long_filename_that_will_be_truncated_and_should_show_tooltip_" + n + ".txt", "1.0 KB", "2026-08-01", "Text"])
+        tbl.add_row(["a_very_long_filename_that_will_be_truncated_and_should_show_tooltip_" + n + ".txt", "1.0 KB", "2026-08-01", "Text"], "")
         print("已添加行，总数: " + tbl.row_count())
     })
     win.addButton({x: 410, y: 374, w: 140, h: 32, text: "跳到末行"}).on_click(func() {

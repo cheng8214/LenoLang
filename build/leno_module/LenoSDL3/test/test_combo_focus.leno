@@ -1,0 +1,54 @@
+// test_combo_focus.leno — 可编辑 ComboBox 的 `focus()` 必须把光标送进**内嵌 Edit**（2026-12-07）
+//
+// 症状（用例形状来自 Aria 的搜索框）：窗口焦点链只认 ComboBox 本身（内嵌 Edit 不在链里），
+//   而"能不能打字"的判据是 `edit.is_focused()` ⇒ 只设 `focused` 的话，
+//   Tab/`focus_widget` 把焦点给了它、字符却进不去：表现为"Tab 到搜索框还是打不了字" ✗
+//
+// 断言：
+//   ⓪ 初始 `win.has_focus()` 为 false（空焦点）✓
+//   ① `focus_widget(cb)` ⇒ `cb.is_focused()` 为 true（= 内嵌 Edit 已聚焦）且 `has_focus()` 为 true ✓
+//   ② `clear_focus()` ⇒ `cb.is_focused()` 回到 false（内嵌 Edit 也失焦）✓
+//   ③ 焦点链前进能落到它（`focus_next()` 从空焦点 ⇒ 链首 = cb）✓
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, ComboBox, Button)
+
+int steps = 0
+int fails = 0
+ComboBox cb
+Button b
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { fails = fails + 1; print("[FAIL] " + what + "\n") }
+}
+
+func run() {
+    SDL3.ttfInit()
+    SDL3.setTheme(SDL3.darkTheme())
+    Window w = SDL3.createWindow({title: "test_combo_focus", w: 520, h: 300})
+    if not w.ok { SDL3.ttfQuit(); return }
+
+    cb = SDL3.createComboBox({x: 20, y: 20, w: 300, h: 36, editable: true,
+                              items: ["北京", "上海"], placeholder: "搜索歌曲、歌手"})
+    w.add(cb)
+    b = SDL3.createButton({x: 20, y: 80, w: 120, h: 34, text: "B"})
+    w.add(b)
+
+    w.addTimerOnce(200, func() {
+        steps = steps + 1
+        check(not w.has_focus(), "⓪ 初始空焦点（has_focus=false）")
+        w.focus_widget(cb)
+        check(cb.is_focused(), "① focus_widget(cb) ⇒ 内嵌 Edit 真正聚焦")
+        check(w.has_focus(), "① has_focus() 认它（在链里）")
+        w.clear_focus()
+        check(not cb.is_focused(), "② clear_focus ⇒ 内嵌 Edit 也失焦")
+        w.focus_next()
+        check(cb.is_focused(), "③ focus_next 从空焦点落到链首（cb）")
+        print(if fails == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(fails) + " 项 ✗\n")
+        _exit(0)
+    })
+    w.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#141821FF) })
+    SDL3.ttfQuit()
+}
+
+main() { run() }

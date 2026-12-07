@@ -292,9 +292,21 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     bool focused = false
     func set_focusable(bool b) { focusable = b; if not b { focused = false } }
     func is_focusable(): bool { return focusable }
-    func focus() { if focusable and not focused { focused = true; core.markFrameRedraw() } }
-    func blur() { if focused { focused = false; core.markFrameRedraw() } }
-    func is_focused(): bool { return focused }
+    // ★ 2026-12-07：可编辑模式下 `focus()` 要把光标送进**内嵌 Edit**。
+    //   为什么：窗口的焦点链只认这个 ComboBox（内嵌 Edit 不在链里，也不该在 —— 否则 Tab 停两次），
+    //   而"能否打字"的判据是 `edit.is_focused()`（见 process 的可编辑分支）⇒
+    //   只设 `focused` 的话，键盘焦点给了它、字符却进不去，表现为"Tab 到搜索框还是打不了字" ✗
+    //   ⚠ 刻意**不**置 `focused`：那会让方向键同时走"移动光标"和"换选中项"两条路（双触发 ✓ 实测踩过同源问题）
+    func focus() {
+        if not focusable { return }
+        if editable and edit != null { edit.focus(); return }
+        if not focused { focused = true; core.markFrameRedraw() }
+    }
+    func blur() {
+        if focused { focused = false; core.markFrameRedraw() }
+        if edit != null and edit.is_focused() { edit.blur() }
+    }
+    func is_focused(): bool { return focused or (edit != null and edit.is_focused()) }
 
     // ==================== 可输入模式（autocomplete 用）====================
     // ★ 2026-10-27：`editable: true` 时输入的文字原来**取不出来** ⇒ 没法做"边输边给建议" ✗

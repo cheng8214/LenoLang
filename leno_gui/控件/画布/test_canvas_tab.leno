@@ -103,7 +103,7 @@ main() {
     })
 
     // 画布内点击/移动 → 局部坐标（应始终在 0..520 / 0..380 内）
-    cv0.on_click(func(float lx, float ly) {
+    cv0.on_click(func(float lx, float ly, int btn) {
         status.set_text("状态：页0 点击 (" + (_int(lx) as string) + ", " + (_int(ly) as string) + ")")
         print("页0 画布点击 局部坐标: (" + (_int(lx) as string) + ", " + (_int(ly) as string) + ")")
     })
@@ -130,7 +130,7 @@ main() {
     // 涂鸦：画布局部坐标 → 像素层坐标（520x380 → 260x190，缩放 0.5），落 5x5 色块
     //   ★ 2026-11-13：原来是 5x5 双层循环逐点 setPixel（25 次方法调用 + 100 次边界判断）；
     //     改成一条 fillRect —— 同色块一次调完，越界裁剪也由 fillRect 内部做
-    cv1.on_click(func(float lx, float ly) {
+    cv1.on_click(func(float lx, float ly, int btn) {
         int px = _int(lx * 0.5); int py = _int(ly * 0.5)
         _cvBuf.fillRect(px - 2, py - 2, 5, 5, 255, 170, 80, 255)
         SDL3.markFrameRedraw()
