@@ -32,12 +32,12 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SDL_Rect; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Canvas impl Widget, HitTest, Themeable {
+export struct Canvas impl Widget, HitTest, Themeable, Visible {
     float x = 0.0, y = 0.0, w = 400.0, h = 300.0
     pri Color bgColor = #1E1E26FF         // 画布背景色（深色，适合绘图）
     pri Color borderColor = #5A5F6EFF     // 边框色

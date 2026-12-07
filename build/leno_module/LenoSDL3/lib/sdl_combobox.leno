@@ -5,7 +5,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, SDL_Rect, sdl3)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav, Visible)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
@@ -21,7 +21,7 @@ func cbTexEvict(string path, Ptr[u8] t) {
 }
 
 
-export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable {
+export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     float x = 0.0, y = 0.0, w = 200.0, h = 30.0
     Array[string] items = []
     pri int sel = -1              // 选中索引（-1 无）

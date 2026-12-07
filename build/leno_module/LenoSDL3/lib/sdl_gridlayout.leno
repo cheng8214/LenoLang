@@ -25,7 +25,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import maths          // 内边界负值归零（2026-11-01：maths.max 取代手写 if）
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
@@ -35,7 +35,7 @@ import "sdl_panel.leno" as pnl; use pnl.Panel
 import "sdl_theme.leno" as theme; use theme.Theme
 
 
-export struct GridLayout impl Widget, HitTest, Tickable {
+export struct GridLayout impl Widget, HitTest, Tickable, Visible {
     // ★ 2026-12-04：转发 tick（同 Splitter）—— 否则格子里的 Table/TreeView 滚轮不动
     func tick(float dt): bool {
         bool m = false

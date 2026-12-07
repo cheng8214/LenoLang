@@ -24,7 +24,7 @@ import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核�
 import "sdl_animator.leno" as ani; use ani.Tween         // 滚动条折叠/展开渐变 ✓
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_core.leno" as core
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_opts.leno" as dochk
 import "sdl_theme.leno" as theme; use theme.Color
 import maths          // 滚动夹取 / 行列号夹取（2026-11-01 起统一走 maths.clamp(i)）
@@ -35,7 +35,7 @@ func _vg_opts_keys(): Array[string] {
             "bar_auto_hide", "bar_hover_color"]
 }
 
-export struct VirtualGrid impl Widget, HitTest, Tickable {
+export struct VirtualGrid impl Widget, HitTest, Tickable, Visible {
     pri float x = 0, y = 0, w = 300, h = 200
     pri float itemW = 200, itemH = 90
     pri float gapX = 16, gapY = 16

@@ -6,7 +6,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SDL_Rect
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.HBox; use lay.VBox; use lay.AnchorBox
@@ -16,7 +16,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct GroupBox impl Widget, HitTest, Themeable, Tickable {
+export struct GroupBox impl Widget, HitTest, Themeable, Tickable, Visible {
     // ★ 2026-12-04：转发 tick（同 Splitter）—— 组里的列表/表格滚轮才动
     func tick(float dt): bool {
         bool m = false

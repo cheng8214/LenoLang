@@ -4,7 +4,7 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno"   as evt; use evt.Event
-import "sdl_widget.leno"  as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno"  as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_font.leno"    as fnt; use fnt.Font
 import "sdl_core.leno"     as core; use core.SystemCursor; use core.SDL_Rect
 import "sdl_theme.leno"    as theme; use theme.(Theme, Color)
@@ -85,7 +85,7 @@ func _drawTip(Renderer r, Font? font, float mx, float my, string text) {
 
 // ===================== 柱状图 =====================
 
-export struct BarChart impl Widget, HitTest {
+export struct BarChart impl Widget, HitTest, Visible {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] cats = []
@@ -157,6 +157,8 @@ export struct BarChart impl Widget, HitTest {
     func get_x(): float { return x }
     func get_y(): float { return y }
     func set_visible(bool v) { visible = v }
+    // ★ 2026-12-07：命中路由要据此跳过隐藏图表
+    func is_visible(): bool { return visible }
     func set_enabled(bool v) { enabled = v }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
@@ -376,7 +378,7 @@ export struct BarChart impl Widget, HitTest {
 }
 
 // ===================== 折线图 =====================
-export struct LineChart impl Widget, HitTest {
+export struct LineChart impl Widget, HitTest, Visible {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] xlabels = []
@@ -456,6 +458,8 @@ export struct LineChart impl Widget, HitTest {
     func get_x(): float { return x }
     func get_y(): float { return y }
     func set_visible(bool v) { visible = v }
+    // ★ 2026-12-07：命中路由要据此跳过隐藏图表
+    func is_visible(): bool { return visible }
     func set_enabled(bool v) { enabled = v }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
@@ -678,7 +682,7 @@ export struct LineChart impl Widget, HitTest {
 }
 
 // ===================== 饼图 =====================
-export struct PieChart impl Widget, HitTest {
+export struct PieChart impl Widget, HitTest, Visible {
     float x = 0.0; float y = 0.0; float w = 300.0; float h = 200.0
     string title = ""
     Array[string] labels = []
@@ -723,6 +727,8 @@ export struct PieChart impl Widget, HitTest {
     func get_x(): float { return x }
     func get_y(): float { return y }
     func set_visible(bool v) { visible = v }
+    // ★ 2026-12-07：命中路由要据此跳过隐藏图表
+    func is_visible(): bool { return visible }
     func set_enabled(bool v) { enabled = v }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }

@@ -14,14 +14,14 @@
 // ⚠ 默认配色面向**浅色界面**（深色主题请显式传色 ✓）
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.Color
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_label.leno" as lbl; use lbl.Label
 import "sdl_opts.leno" as dochk    // 选项对账（见 sdl_opts.leno 头部的来龙去脉 ✓）
 import "sdl_core.leno" as core
 
-export struct Alert impl Widget, HitTest {
+export struct Alert impl Widget, HitTest, Visible {
     const KIND_INFO    = 0
     const KIND_WARN    = 1
     const KIND_DANGER  = 2

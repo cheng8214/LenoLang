@@ -4,12 +4,12 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Separator impl Widget, HitTest, Themeable {
+export struct Separator impl Widget, HitTest, Themeable, Visible {
     const HORIZONTAL = 0      // 水平方向
     const VERTICAL   = 1      // 垂直方向
     const DEFAULT_THICKNESS = 1   // 默认线条粗细

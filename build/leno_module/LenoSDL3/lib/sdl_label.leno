@@ -5,14 +5,14 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core
 use core.SDL_Rect
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 import "sdl_opts.leno" as dochk    // 选项对账（见 sdl_opts.leno 头部的来龙去脉 ✓）
 import strings   // 2026-10-02：逐字测宽改用 to_codepoints + from_codepoint（替代逐字符 slice ✓）
 use theme.Color
 
-export struct Label impl Widget, HitTest, Themeable {
+export struct Label impl Widget, HitTest, Themeable, Visible {
     // ==================== 关联常量 ====================
     const ALIGN_LEFT   = 0   // 左对齐
     const ALIGN_CENTER = 1   // 居中对齐

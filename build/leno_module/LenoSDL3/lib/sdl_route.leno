@@ -13,8 +13,18 @@
 //   · 其它事件（普通移动 / 键盘 / 窗口）⇒ 照旧广播（悬停淡出、键盘分发依赖广播）；
 //   · 子控件没实现 `HitTest`（第三方自定义控件）⇒ 照旧广播，与命中控件一起收到（兼容老应用）。
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_core.leno" as core
+
+// 命中测试的可见性闸门（★ 2026-12-07）：
+//   隐藏控件不能参与命中 —— 否则 `win.add(panel)` + `set_visible(false)` 的浮层会
+//   悄悄盖住整块内容区，把本该给下面卡片的 mouse-down 全吃掉（Aria 实测：卡片上的
+//   收藏/添加/下载全部没反应，而浮层矩形外的侧栏、底栏正常）。
+//   没实现 `Visible` 的第三方控件按"可见"处理（兼容老控件 ✓）。
+func _visible(Widget c): bool {
+    if c is Visible => v { return v.is_visible() }
+    return true
+}
 
 // 容器的"指针捕获"状态：鼠标按下时记住命中的子控件，直到抬起（或发现真实左键已松开）。
 // 容器只持有它并原样传给 fan_cap —— 字段/方法都是本模块私有，外面碰不到。
@@ -83,8 +93,8 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
             return
         }
         Array[Widget] all = []
-        var h4 = head; if h4 is Widget { all.add(h4) }
-        for kids to c { all.add(c) }
+        var h4 = head; if h4 is Widget { if _visible(h4) { all.add(h4) } }
+        for kids to c { if _visible(c) { all.add(c) } }
         var[float, float](mx, my) = ev.mousePos()
         if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
         int hit = _hit_index(all, mx, my)

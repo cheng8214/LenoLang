@@ -23,7 +23,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import maths          // clamp / min（分割比例夹取，2026-11-01）
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_route.leno" as route    // ★ 2026-12-06：指针事件按命中投给子控件（不再广播）
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.(HBox, VBox, AnchorBox)
@@ -35,7 +35,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Splitter impl Widget, HitTest, Themeable, Tickable {
+export struct Splitter impl Widget, HitTest, Themeable, Tickable, Visible {
     // ==================== 关联常量 ====================
     const HORIZONTAL = 0   // 左右分割（分割条竖向，左右拖拽）
     const VERTICAL   = 1   // 上下分割（分割条横向，上下拖拽）

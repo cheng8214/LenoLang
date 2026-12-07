@@ -52,7 +52,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(sdl3, SystemCursor)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_image.leno" as img
@@ -117,7 +117,7 @@ export func is_builtin_icon(string n): bool {
     if n == "download" { return true }
     return false
 }
-export struct TitleBar impl Widget, HitTest, Themeable {
+export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     // ==================== 关联常量 ====================
     const ALIGN_LEFT   = 0   // 标题左对齐
     const ALIGN_CENTER = 1   // 标题居中对齐
@@ -348,6 +348,8 @@ export struct TitleBar impl Widget, HitTest, Themeable {
     func get_x(): float { return x }
     func get_y(): float { return y }
     func set_visible(bool v) { visible = v }     // 没补 enabled：窗口标题栏"禁用"没有语义
+    // ★ 2026-12-07：命中路由要据此跳过隐藏的标题栏（visible=false 时不能再吃点击）
+    func is_visible(): bool { return visible }
     func is_hover(): bool { return hover }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; if sh > 0 { h = sh } }

@@ -37,6 +37,17 @@ export face HitTest {
     func contains(float mx, float my): bool
 }
 
+// ★ 2026-12-07：**可选**的"显隐上报" —— 命中路由据此**跳过隐藏控件**。
+//   为什么必须加（Aria 实测）：窗口/容器的命中路由只问 `contains`，不看 `visible`
+//   ⇒ 隐藏的浮层（`win.add(panel)` + `set_visible(false)`，如 Aria 的歌词层 / 播放列表浮层）
+//     照样**盖住整块内容区抢走 mouse-down**：卡片悬停正常（motion 是广播的），
+//     但点收藏/下载/添加全部没反应，而侧栏、底栏（不在浮层矩形内）一切正常 ✗
+//   ⇒ 命中测试必须把 is_visible()==false 的控件整个跳过（连同它的子树）。
+//   做成**可选** face：没实现的第三方控件按"可见"处理，老行为不变 ✓
+export face Visible {
+    func is_visible(): bool
+}
+
 // ★ 2026-12-06：**可选**的键盘导航闸门 —— 复合控件（Table / TreeView）在"内嵌 Edit 编辑中"返回 false，
 //   窗口焦点链就不截胡 Tab / Enter / Space（否则行内改名按回车提交不了、空格也打不出来）。
 export face KeyNav {

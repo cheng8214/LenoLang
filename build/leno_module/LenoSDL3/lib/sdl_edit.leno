@@ -6,7 +6,7 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.Scancode
 use core.sdl3
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav, Visible)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
@@ -97,7 +97,7 @@ export struct EditDecoration {
 var WORD_PUNCT_CP = ".,!?:;()[]\"'：。，！？（）【】；".to_codepoints()
 
 
-export struct Edit impl Widget, HitTest, KeyNav, Themeable {
+export struct Edit impl Widget, HitTest, KeyNav, Themeable, Visible {
     // 显式初值：空串（不是 null）—— 消 [字段未初始化] 警告，且与「未输入的编辑框」
     // 语义一致（读取 text 得到 "" 而不是 null）
     string text = ""
@@ -3896,11 +3896,12 @@ _drawBorder = opts.get("border", true)
         return -1
     }
 
-    // 括号配色（★ 2026-12-06）：**最外层（深度 0）保持正文颜色**，嵌套 1 级起循环取三色
-    //   （1=金 2=紫 3=蓝）。为什么不给深度 0 上色：用户实测 `rcmurl(int pn, int m): string {`
-    //   这种整行括号都被染色，看着"括号一会儿黑一会儿有颜色"，很怪 —— 最外层留黑最安静。
+    // 括号配色（★ 2026-12-06，2026-12-07 改）：**最外层（深度 0）也上色**，所有括号统一按
+    //   深度循环取三色（0=金 1=紫 2=蓝，再往后循环）。
+    //   为什么不再给深度 0 留黑：用户实测 `main() {` 这种行的括号是黑的、下面几行括号却是
+    //   彩色的，看着"颜色下面居然还有个黑色的 { ( " —— 有黑有彩比全上色更怪，一致性优先。
     pri func bracket_color_at(int d): Color {
-        int k = (d - 1) % 3
+        int k = d % 3
         if k < 0 { k = 0 }
         if k == 0 { return #B8860BFF }
         if k == 1 { return #7C3AEDFF }
@@ -3958,6 +3959,16 @@ _drawBorder = opts.get("border", true)
                 }
             }
         }
+
+        // ★ 2026-12-07：正文区单独裁剪（用户实测：横向滚动后正文滑进行号栏、把行号盖掉）。
+        //   行号栏不随 scrollX 移动，正文一旦越过 x+pad+gw 就必须被裁掉，否则会"压在行号上"。
+        r.popClipRect()
+        var tclip = core.SDL_Rect.malloc()
+        float tcw = visW - gw
+        if tcw < 0.0 { tcw = 0.0 }
+        tclip.x = _int(x + pad + gw); tclip.y = _int(y + pad)
+        tclip.w = _int(tcw) + 1; tclip.h = _int(visH) + 1
+        r.pushClipRect(tclip.to_ptr())
 
         // ---- 当前行高亮 / 缩进参考线 / 查找命中（2026-12-06，都在选区与文字之下）----
         if showCurLine and drCount > 0 {
@@ -4225,13 +4236,11 @@ _drawBorder = opts.get("border", true)
                         bool bClose = ch2 == ")" or ch2 == "]" or ch2 == "}"
                         if (bOpen or bClose) and bc < mk2.len() and mk2[bc] {
                             if bClose and d2 > 0 { d2 = d2 - 1 }
-                            // ★ 深度 0 的括号**保持正文颜色**：最外层不需要区分，涂上色反而
-                            //   显得"括号一会儿黑一会儿有颜色"（用户实测：同一行 ( ) { 颜色不一致）
-                            if d2 >= 1 {
-                                var[float, float](bw, _bh) = _font.measureString(lines[li].slice(0, bc - 1))
-                                r.drawText(_font, ch2, r.snapX(x + pad + gw + bw - scrollX),
-                                           r.snapY(ly), bracket_color_at(d2))
-                            }
+                            // ★ 2026-12-07：深度 0 也上色（原来留黑会跟下面几行的彩色括号混在
+                            //   一起，看着"颜色下面居然还有个黑色的 {"）—— 所有括号统一按深度取色。
+                            var[float, float](bw, _bh) = _font.measureString(lines[li].slice(0, bc - 1))
+                            r.drawText(_font, ch2, r.snapX(x + pad + gw + bw - scrollX),
+                                       r.snapY(ly), bracket_color_at(d2))
                             if bOpen { d2 = d2 + 1 }
                         }
                         bc = bc + 1
@@ -4252,6 +4261,9 @@ _drawBorder = opts.get("border", true)
 
         // ---- 补全候选弹层（★ 2026-12-06）：贴着光标画，下方空间不够就翻到上方 ----
         //   画在编辑区裁剪内：超出会被裁掉，比"盖到别的控件上却被别的控件覆盖"更好预测
+        //   ★ 2026-12-07：弹层允许盖到行号栏上 ⇒ 先退出正文裁剪，换回整个控件裁剪
+        r.popClipRect()
+        r.pushClipRect(clip.to_ptr())
         if compItems.len() > 0 and lines.len() > 0 and drCount > 0 and _font != null and _font.ok {
             var cr = caret_rect_screen()
             float cax = cr[0]
@@ -4297,6 +4309,10 @@ _drawBorder = opts.get("border", true)
             }
         }
 
+        // ★ 2026-12-07：光标回到正文裁剪内（横向滚动时光标列可能在视口左侧，不许画到行号栏上）
+        r.popClipRect()
+        r.pushClipRect(tclip.to_ptr())
+
         // 光标（在裁剪区域内）
         cursorPos = col_to_pos(cursorLine, cursorCol)
         if focused and showCursor {
@@ -4335,7 +4351,7 @@ _drawBorder = opts.get("border", true)
             }
         }
 
-        r.popClipRect(); clip.free()
+        r.popClipRect(); tclip.free(); clip.free()
 
         // ---- 竖向滚动条 ----
         if sbW > 0.0 {

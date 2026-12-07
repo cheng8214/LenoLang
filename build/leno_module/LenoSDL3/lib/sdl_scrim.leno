@@ -11,14 +11,14 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_theme.leno" as theme
 use theme.Color
 import "sdl_core.leno" as core
 import "sdl_animator.leno" as ani; use ani.Tween   // 打开时渐显（与 Tab/Card/Tooltip 共用 ✓）
 
 
-export struct Scrim impl Widget, HitTest, Tickable {
+export struct Scrim impl Widget, HitTest, Tickable, Visible {
     float x = 0.0, y = 0.0
     float _w = 0.0, _h = 0.0
     Color _color = #00000000     // 遮罩颜色（默认黑色）
@@ -78,6 +78,8 @@ export struct Scrim impl Widget, HitTest, Tickable {
     // ★ 2026-10-29 反哺：遮罩通常铺满全屏 ⇒ 结果基本恒 true，但按矩形算语义才准确
     //   （有人把 Scrim 只铺一半做侧边遮罩时就能用上 ✓）
     func is_hover(): bool { return hover }
+    // ★ 2026-12-07：命中路由要据此跳过隐藏遮罩（否则 visible=false 时仍会抢走 mouse-down）
+    func is_visible(): bool { return visible }
 
     // 拦截所有鼠标事件（吞掉，不传递给背景控件）
     // 仅在 visible 时拦截；隐藏时放行

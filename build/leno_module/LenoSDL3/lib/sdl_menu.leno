@@ -32,7 +32,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, Scancode, SDL_Rect, sdl3, SDL_Point)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_image.leno" as img
 import "sdl_opts.leno" as dochk    // 选项对账（见 sdl_opts.leno 头部的来龙去脉 ✓）
 import "sdl_tooltip.leno" as tip
@@ -162,7 +162,7 @@ func _itemAt(Array[MenuItem] items, float px, float py, float pw, float mx, floa
 Array[Ptr[u8]] _activeHnds = []
 Array[MenuBar] _activeMenus = []
 
-export struct MenuBar impl Widget, HitTest, Themeable, Tickable {
+export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible {
     // ★ 2026-11-27：菜单淡入由窗口统一推进（Tickable）✓
     // ★ 2026-11-29：**tick 不再推进进度**（只汇报"还在动"）——
     //   上下文菜单 / 窗口级右击菜单不在窗口控件数组里 ⇒ 根本收不到 tick ⇒

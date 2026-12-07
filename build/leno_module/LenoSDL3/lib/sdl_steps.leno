@@ -16,13 +16,13 @@
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_event.leno" as evt; use evt.Event
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.Color
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_core.leno" as core
 
 
-export struct Steps impl Widget, HitTest {
+export struct Steps impl Widget, HitTest, Visible {
     const DIR_V = 0
     const DIR_H = 1
     const STATE_PENDING = 0

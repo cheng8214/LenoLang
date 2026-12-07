@@ -10,7 +10,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme
 use theme.(Color, Theme)
 import "sdl_tooltip.leno" as tip
@@ -23,7 +23,7 @@ import "sdl_tooltip.leno" as tip
 //   信息，补掉毫无损失；而更大的余量（如 30°）依然保留轨道色，能表达"还有一类没算进来" ✓
 const float SEG_SNAP_DEG = 4.0
 
-export struct RingProgress impl Widget, HitTest, Themeable {
+export struct RingProgress impl Widget, HitTest, Themeable, Visible {
     float x = 0.0, y = 0.0
     pri float size = 220.0            // 直径
     pri float thickness = 16.0        // 环带厚度

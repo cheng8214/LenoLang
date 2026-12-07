@@ -17,7 +17,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_core.leno" as core; use core.(SystemCursor, SDL_Rect, sdl3)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_layout.leno" as lay; use lay.HBox; use lay.VBox; use lay.AnchorBox
 import "sdl_combobox.leno" as cbx; use cbx.ComboBox
@@ -31,7 +31,7 @@ import "sdl_animator.leno" as ani; use ani.Tween   // 下划线滑动的缓动�
 use theme.Color
 
 
-export struct TabControl impl Widget, HitTest, Themeable, Tickable {
+export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     // ★ 2026-11-27：把每帧推进转发给**当前页**的子控件
     //   （页里的 Table/Card 不在窗口 `_widgets` 里，不转发就永远不 tick ✗）
     //   ⚠ 两条装载路径**都要转**，和 `process` 的口径一致：

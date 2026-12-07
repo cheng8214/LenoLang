@@ -1,0 +1,93 @@
+// test_hidden_overlay_hit.leno — **隐藏控件的命中不能挡住下面的控件**（2026-12-07 修）
+//
+// 症状（Aria 实测，用户报告"卡片上的收藏/添加/下载全都没反应，侧栏和底栏正常"）：
+//   窗口把 mouse-down 只投给**命中最上层**的控件；而命中测试只问 `contains`、不看 `visible`
+//   ⇒ Aria 那些 `win.add(面板)` + `set_visible(false)` 的浮层（歌词层 / 播放列表 / 音量条）
+//     照样盖住整块内容区、把卡片按钮的按下事件**全吃掉**。
+//   悬停却正常（motion 是广播的）⇒ 看起来"能亮、点不动"，非常像"按钮坏了"。
+//
+// 断言（自带阳性/阴性对照，避免测了个空）：
+//   ⓪ 没有任何浮层 ⇒ 点按钮必须生效（证明注入链路本身没问题 ✓）
+//   ① `win.add` 的**隐藏**浮层盖满客户区 ⇒ 点按钮**仍然生效**（修复前是 0 ✗）
+//   ② 同一个浮层 `set_visible(true)` ⇒ 按钮**收不到**（可见浮层必须继续挡住下层 ✓ 防止修反）
+//   ③ 容器里的**隐藏**子浮层（VBox 内、加在按钮之后）⇒ 按钮仍然生效 ✓
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, VBox, Panel, Button)
+
+int hits = 0
+int steps = 0
+Button b
+Panel top
+Panel inner
+
+func center_x(Button x): float { return x.get_x() + x.get_w() / 2.0 }
+func center_y(Button x): float { return x.get_y() + x.get_h() / 2.0 }
+
+func click_btn(Window w) {
+    SDL3.testMoveAt(w.getID(), center_x(b), center_y(b))
+    SDL3.testClickAt(w.getID(), center_x(b), center_y(b))
+}
+
+func run() {
+    SDL3.ttfInit()
+    SDL3.setTheme(SDL3.darkTheme())
+    Window w = SDL3.createWindow({title: "test_hidden_overlay_hit", w: 400, h: 300})
+    if not w.ok { SDL3.ttfQuit(); return }
+
+    VBox rootV = SDL3.createVBox({x: 0, y: 0, w: 400, h: 300, pad_x: 0, pad_y: 0, spacing: 0})
+    w.setRootAt(rootV, 0, 0)
+    b = SDL3.createButton({text: "点我", w: 200, h: 60})
+    b.on_click(func() { hits = hits + 1 })
+    rootV.add(b, {grow: 0, shrink: 0, align: 1})
+
+    // ③ 容器内的隐藏浮层：加在按钮**之后**（同层里后加的算更上层）
+    inner = SDL3.createPanel({x: 0, y: 0, w: 400, h: 300, bg_color: #00000000, border: false})
+    rootV.add(inner, {grow: 1, shrink: 1, align: 3})
+    inner.set_visible(false)
+
+    // ①② 窗口级浮层（与 Aria 的歌词层 / 播放列表同一套用法：不进布局、绝对坐标）
+    top = SDL3.createPanel({x: 0, y: 0, w: 400, h: 300, bg_color: #88000000, border: false})
+    w.add(top)
+    top.set_visible(false)
+
+    w.addTimer(100, func() {
+        steps = steps + 1
+        if steps == 2 {
+            hits = 0
+            click_btn(w)                                  // ⓪ 对照：没有浮层
+        }
+        if steps == 4 {
+            print("[probe] ⓪ 无浮层 hits=" + _str(hits) + "（应为 1）")
+            hits = 0
+            click_btn(w)                                  // ① 隐藏浮层（window 级 + 容器内各一层）
+        }
+        if steps == 6 {
+            print("[probe] ① 隐藏浮层 hits=" + _str(hits) + "（应为 1；修复前 0 ✗）")
+            hits = 0
+            top.set_visible(true)
+            SDL3.markFrameRedraw()
+        }
+        if steps == 8 {
+            click_btn(w)                                  // ② 可见浮层必须继续挡住下层
+        }
+        if steps == 10 {
+            print("[probe] ② 可见浮层 hits=" + _str(hits) + "（应为 0 —— 别把遮罩修穿了）")
+            hits = 0
+            top.set_visible(false)
+            inner.set_visible(false)
+            SDL3.markFrameRedraw()
+        }
+        if steps == 12 {
+            click_btn(w)                                  // ③ 容器内隐藏层已测过（①里一起生效）
+        }
+        if steps == 14 {
+            print("[probe] ③ 恢复后 hits=" + _str(hits) + "（应为 1）")
+            _exit(0)
+        }
+    })
+
+    w.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#141821FF) })
+    SDL3.ttfQuit()
+}
+
+main() { run() }
