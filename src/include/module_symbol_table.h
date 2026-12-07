@@ -475,8 +475,12 @@ TypeInfo* parse_type_from_string(const char* type_str);
 void module_symbol_table_reset_scan_stack(void);
 
 // 清空进程内符号表记忆化（module_symbol_table_get_shared 的进程级缓存，含已失效换下的旧表）。
-// 每次编译前调用；LSP 这类常驻宿主应在每次请求前调用 —— 否则可能复用旧符号表。
 // 注：记忆化命中前会比对源文件 mtime/size 自动失效，此接口用于主动清空与回收内存。
+// ★ 2026-12-07：**LSP 已不再"每个请求"调用它** —— 那样等于把上面的 mtime/size 失效机制
+//   整体短路，每处理一条消息都要重扫模块（实测带 `import "SDL3"` 时单条 0.85~0.95s →
+//   改为保留缓存后 0.03s）。常驻宿主应在**会话开始/切换工程/退出**时调用一次即可；
+//   依赖文件改了靠 mtime/size 自动失效（只有"同一秒内、同样大小"的极端改写会漏判，
+//   与 .lenosymc 的既有口径一致）。
 void module_symbol_table_reset_memo(void);
 
 // 添加依赖模块路径（用于 .lenosymc 缓存失效判定）

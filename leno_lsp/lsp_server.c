@@ -6,6 +6,8 @@
 #include "leno_lsp.h"
 #include "../src/include/native.h"
 #include "../src/include/module_ast_exports.h"
+// 跨平台线程/互斥/条件变量（仓库既有抽象，见 src/platform/platform_thread.c）
+#include "../src/include/platform_thread.h"
 #include <signal.h>
 // va_list / va_start（下面的 lsp_log 用）：此前靠其它头**间接**带入，换个包含顺序就炸
 //   （实测 build_lsp.sh 里报 “unknown type name ‘va_list’”），显式包含才稳 ✓
@@ -28,6 +30,95 @@ char** g_argv = NULL;
 int g_packaged_mode = 0;
 
 static volatile int running = 1;
+
+// ==================== 收件箱：stdin 读取线程（★ 2026-12-07）====================
+// 为什么要把"读"搬走（实测，不是理论）：
+//   主线程在 analyze 一条消息期间不读 stdin。首次加载一个模块（如 SDL3）实测 1.7s；
+//   对端（LenoIDE）的 `_pipe_write` 在 Windows 上是**阻塞 WriteFile**，而且就在 UI 线程上，
+//   管道缓冲写满 ⇒ 对端界面线程当场死等。也就是说：**只要分析期间不读 stdin，就可能把客户端顶死**，
+//   和"分析快不快"没有关系（快只是让它不容易发生）。
+//   ⇒ stdin 的读取放独立线程，消息进内存队列；主线程只从队列取。队列满（64 条）才反压。
+//
+// ⚠ 只搬"读"。JSON 解析 / 编译器 / GC 仍然**单线程串行**执行 —— 编译器有大量全局状态
+//   （errors/warnings、符号表 memo、GC 堆），并发 analyze 会互相踩；顺序处理才安全。
+//   （并行分析的代价与做法见 docs 讨论：需要快照 + 线程池，先得把全局状态上下文化。）
+#define LSP_INBOX_MAX 64
+
+static char* s_inbox[LSP_INBOX_MAX];
+static int s_inbox_head = 0;
+static int s_inbox_count = 0;
+static PlatformMutex s_inbox_mu;
+static PlatformCondVar s_inbox_cv;
+static int s_reader_eof = 0;
+static int s_reader_stop = 0;
+static int s_reader_started = 0;
+
+// 读线程：只做"读一帧 → 入队"，不碰任何编译状态
+static void* lsp_reader_main(void* arg) {
+    (void)arg;
+    for (;;) {
+        platform_mutex_lock(&s_inbox_mu);
+        int stop = s_reader_stop;
+        platform_mutex_unlock(&s_inbox_mu);
+        if (stop) break;
+
+        char* msg = lsp_read_message(stdin);
+        if (!msg) {
+            if (feof(stdin)) {
+                platform_mutex_lock(&s_inbox_mu);
+                s_reader_eof = 1;
+                platform_mutex_unlock(&s_inbox_mu);
+                platform_cond_broadcast(&s_inbox_cv);
+                break;
+            }
+            continue;                       // 读失败但还没 EOF：再试
+        }
+
+        platform_mutex_lock(&s_inbox_mu);
+        // 队列满 ⇒ 等一下主线程取走（真反压；64 条 × 正常消息体，实际到不了）
+        while (s_inbox_count >= LSP_INBOX_MAX && !s_reader_stop) {
+            platform_cond_timedwait(&s_inbox_cv, &s_inbox_mu, 200);
+        }
+        if (s_reader_stop) {
+            platform_mutex_unlock(&s_inbox_mu);
+            free(msg);
+            break;
+        }
+        s_inbox[(s_inbox_head + s_inbox_count) % LSP_INBOX_MAX] = msg;
+        s_inbox_count++;
+        platform_mutex_unlock(&s_inbox_mu);
+        platform_cond_broadcast(&s_inbox_cv);
+    }
+    return NULL;
+}
+
+// 主线程取一帧；返回 NULL = 读端已 EOF 且队列空（或收到退出请求）
+static char* inbox_pop(void) {
+    char* out = NULL;
+    platform_mutex_lock(&s_inbox_mu);
+    while (s_inbox_count == 0 && !s_reader_eof && running) {
+        // 200ms 一醒：让 Ctrl+C / shutdown 这类"外部让 running=0"能被看到
+        platform_cond_timedwait(&s_inbox_cv, &s_inbox_mu, 200);
+    }
+    if (s_inbox_count > 0) {
+        out = s_inbox[s_inbox_head];
+        s_inbox_head = (s_inbox_head + 1) % LSP_INBOX_MAX;
+        s_inbox_count--;
+    }
+    platform_mutex_unlock(&s_inbox_mu);
+    if (out) platform_cond_broadcast(&s_inbox_cv);   // 唤醒可能卡在"队列满"的读线程
+    return out;
+}
+
+// 启动读线程；失败（极少见）⇒ 调用方回退到同步读，行为与旧版一致
+static void lsp_reader_start(void) {
+    platform_mutex_init(&s_inbox_mu);
+    platform_cond_init(&s_inbox_cv);
+    PlatformThread th;
+    if (platform_thread_create(&th, lsp_reader_main, NULL) == 0) {
+        s_reader_started = 1;
+    }
+}
 
 // 信号处理
 static void signal_handler(int sig) {
@@ -137,22 +228,29 @@ int lsp_server_run(LspServer* server) {
     lsp_log(server, LSP_LOG_INFO, "Server ready, waiting for connections...");
     fprintf(stderr, "[LSP] Server started, waiting for messages...\n");
     fflush(stderr);
+
+    // ★ 2026-12-07：读线程先起来 —— 之后主线程 analyze 再慢，stdin 也一直被排空
+    lsp_reader_start();
+    fprintf(stderr, "[LSP] stdin reader %s\n", s_reader_started ? "started (thread)" : "unavailable, fallback sync");
+    fflush(stderr);
     
     // 主消息循环
     while (running && server->state != LSP_STATE_SHUTDOWN) {
         fprintf(stderr, "[LSP] Waiting for message...\n");
         fflush(stderr);
         
-        char* message = lsp_read_message(stdin);
+        char* message = s_reader_started ? inbox_pop() : lsp_read_message(stdin);
         
         if (!message) {
             fprintf(stderr, "[LSP] lsp_read_message returned NULL\n");
             fflush(stderr);
-            if (feof(stdin)) {
+            int at_eof = s_reader_started ? s_reader_eof : feof(stdin);
+            if (at_eof) {
                 lsp_log(server, LSP_LOG_INFO, "EOF received, exiting...");
                 fprintf(stderr, "[LSP] EOF received, exiting...\n");
                 break;
             }
+            if (!running) break;            // 收到的退出信号（Ctrl+C 等）
             continue;
         }
         
@@ -176,7 +274,13 @@ int lsp_server_run(LspServer* server) {
             break;
         }
     }
-    
+
+    // 通知读线程退出（它可能正卡在 fgets 上 —— 进程紧接着就结束，不 join，避免等 stdin）
+    platform_mutex_lock(&s_inbox_mu);
+    s_reader_stop = 1;
+    platform_mutex_unlock(&s_inbox_mu);
+    platform_cond_broadcast(&s_inbox_cv);
+
     return 0;
 }
 

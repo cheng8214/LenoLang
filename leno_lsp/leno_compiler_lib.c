@@ -102,17 +102,17 @@ bool compiler_analyze_with_filename(CompilerContext* ctx, const char* source, co
     error_clear();
     warning_clear();
 
-    // ★ 2026-10-14：**常驻宿主必须每次分析前清空「编译期进程内缓存」** —— 否则复用旧数据 ✗
-    //   这两句与 main.c 两个编译入口处的同一对调用**口径一致**（那边一直有，LSP 这边漏了 ✗）：
-    //   · module_symbol_table_reset_memo() —— 符号表的进程内记忆化。**头文件注释本就写着
-    //     "LSP 这类常驻宿主应在每次请求前调用"，而 LSP 此前一次都没调** ✗
-    //     ⇒ 改完被 import 的模块后，诊断仍复用旧符号表 ⇒ 波浪线不更新。
-    //   · module_ast_exports_cache_clear() —— 导出名清单缓存（本次新增清理口；它此前
-    //     **连失效判据都没有** ✗，见 module_ast_exports.c 的说明）。
-    //   代价：重置后符号表扫描改走磁盘 .lenosymc —— 它的失效判据是**内容哈希**（严格 ✓）
-    //   ⇒ 依赖没变时命中缓存，只付"读文件 + 反序列化"；换回来的是"改完依赖文件立刻生效" ✓
-    module_symbol_table_reset_memo();
-    module_ast_exports_cache_clear();
+    // ★ 2026-12-07：**不再"每次分析都把进程内缓存全推倒"**（此前调
+    //   module_symbol_table_reset_memo() + module_ast_exports_cache_clear()）。原因（实测）：
+    //   LenoIDE 里带 `import "SDL3"` 的文件，每处理一条消息（didChange / completion）都要
+    //   0.85~0.95 秒，`[LSP-ANALYZE] … semantic=853ms`；而这两处缓存**本来就自带失效判据**：
+    //     · 符号表 memo：meta 里存源文件的 mtime+size，命中前逐条比对（见 sym_table_entry.inc）
+    //     · 导出名清单：存源文件**内容哈希**，不一致就当场丢条目重扫（见 module_ast_exports.c）
+    //   ⇒ 每请求清空等于把这两套失效机制全短路，只剩"全量重扫 + 反序列化"。
+    //   ⚠ 换来的是语义：被 import 的模块**改了之后**，mtime/size（秒级）或内容哈希一变，
+    //     下一次分析自然就重新加载 ⇒ "改完依赖立刻生效"依然成立；只有"同一秒内、同样大小"
+    //     的极端改写会漏判（memo 的既有取舍，与 .lenosymc 同一口径）。
+    //   会话级清理仍然保留在 ensure_session / 进程退出（切工程 = 换进程，天然干净）。
 
     // 设置文件名（用于模块路径解析，read_module_file 依赖此值解析相对路径）
     if (filename) {
