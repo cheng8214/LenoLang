@@ -577,7 +577,6 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
             // 滚轮只作用于光标当前所在的列表框，避免同一事件被所有列表框共享而一起滚动
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
             // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」（否则嵌在页面里时外层跟着滚 ✗）
-            core.noteWheelScroll()
             ev.consumeWheel()
             if snapRows {
                 // snap 模式：整行步进、无惯性（触摸板小增量先攒够一格）

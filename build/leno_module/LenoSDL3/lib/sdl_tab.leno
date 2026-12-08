@@ -672,7 +672,6 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
                 if d != 0.0 {
                     set_scroll_x(_scrollX - d * 60.0)
                     // ★ 2026-12-08：标记滚轮已用（否则把选项卡放进滚动区时，滚标签条会带动外层）
-                    core.noteWheelScroll()
             ev.consumeWheel()
                 }
                 return

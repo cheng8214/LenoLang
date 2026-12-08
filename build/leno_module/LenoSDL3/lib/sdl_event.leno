@@ -47,8 +47,7 @@ export func markDismissHandled() { _dismissHandled = true }
 // 统一的滚轮消费模型（第一步）：外层容器（ScrollView）在把自己滚起来之前，
 //   先问一句 `wheelConsumed()` —— 内层控件（下拉/列表/表格/编辑器…）真把这条滚轮
 //   用掉了就 `consumeWheel()`，外层就此打住。
-//   为什么还要保留旧的 noteWheelScroll 序号：老控件没迁完，两种机制并行跑才能零风险；
-//   迁完后序号机制可以删掉。
+//   兼容：core.noteWheelScroll() 仍可用（现在等价于置同一位，供老控件/第三方调用）。
 //   ⚠ 与 dismiss 一样按"事件"清零（主循环派发前 clear），绝不跨事件残留。
 //   状态放在 core 里（noteWheelScroll 也要置同一位 ⇒ 只能有一份）
 //   这里只做薄封装，主循环每事件 clear

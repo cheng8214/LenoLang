@@ -292,7 +292,6 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
             // ★ 2026-12-08：画布接了 onWheel（缩放/平移）⇒ 标记滚轮已用，外层滚动区别跟着滚
             if onWheel != null {
                 onWheel(lx, ly, dx, dy)
-                core.noteWheelScroll()
             ev.consumeWheel()
             }
             core.markFrameRedraw()

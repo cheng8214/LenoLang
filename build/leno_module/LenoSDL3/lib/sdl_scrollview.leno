@@ -647,7 +647,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
                 // ★ 2026-12-02（Aria 实测反哺）：**先转发给内容**，让嵌套的滚动控件先用这条滚轮。
                 //   事件是祖先先收到的（Window → 外层 ScrollView → content → 内层），不先转发的话
                 //   外层已经滚完了 ⇒ 用户看到"在列表里滚，整页跟着滚" ✗
-                //   内层滚了会给 core 的序号 +1（见 sdl_core.noteWheelScroll）⇒ 外层就此打住 ✓
+                //   内层真滚了会置 Event 的"滚轮已消费"标记（consumeWheel）⇒ 外层就此打住 ✓
                 var inner = _content
                 if inner is Widget { inner.process(ev) }
                 mouseIn = true

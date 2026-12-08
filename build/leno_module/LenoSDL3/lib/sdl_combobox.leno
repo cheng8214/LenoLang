@@ -620,7 +620,6 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if not in_popup(ev.wheelMouseX(), ev.wheelMouseY()) { return }
             // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」——
             //   下拉展开时在列表上滚，属性页/页面会跟着一起滚（用户实测 ✗，与 Table 同一修法 ✓）
-            core.noteWheelScroll()
             ev.consumeWheel()
             // ★ 2026-12-08：**整行步进，不用惯性**（用户："停下来再吸附一下感觉很怪"）——
             //   鼠标滚轮一格 = 一行、立即到位 ⇒ 永远是对齐的整行，不需要事后吸附 ✓
