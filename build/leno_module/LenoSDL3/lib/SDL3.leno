@@ -398,6 +398,9 @@ export func createVBox(Dict opts): VBox          { return lay.createVBox(opts) }
 export func createAnchorBox(Dict opts): AnchorBox { return lay.createAnchorBox(opts) }
 import "sdl_dialog.leno" as dlg
 import "sdl_colorpicker.leno" as cpk      // 颜色选择对话框（★ 2026-11-16 补，见下面的 pickColor）
+import "sdl_fontpicker.leno" as fpk      // 字体选择浮层（★ 2026-12-08）
+import "sdl_fontbox.leno" as fbx
+use fbx.FontBox
 // ★ 2026-11-29：浮层对话框 —— 画在**主窗口客户区**里的模态面板，不建 OS 窗口
 //   两种形态：`{w, h, title}` = 居中卡片 / `{fullscreen: true}` = 铺满客户区（设置页）
 //   用法：createOverlayDialog → d.setBody(VBox) → win.addOverlayDialog(d) → d.show()
@@ -491,6 +494,20 @@ export func pickColor(Dict opts, func(Color):void onPick) { cpk.pickColor(opts, 
 export func pickColorOverlay(Window win, Dict opts, func(Color):void onPick) {
     cpk.pickColorOverlay(win, opts, onPick)
 }
+
+// ==================== 字体选择（★ 2026-12-08）====================
+// 和颜色选择同一套结构：窗口内浮层（单例 OverlayDialog），点字体框弹出。
+//   字体列表 = 系统字体目录里的文件名（递归扫一次、缓存）；右侧用该字体实时预览。
+//   "" = 框架默认字体（列表第一项「（默认字体）」）。
+// 用法：
+//   pickFontOverlay(app.win, {font_path: 当前, font_size: 当前字号},
+//                   func(string path, float size) { ... })
+export func pickFontOverlay(Window win, Dict opts, func(string, float):void onPick) {
+    fpk.pickFontOverlay(win, opts, onPick)
+}
+export func font_files(): Array[string] { return fpk.font_files() }
+// 字体框：显示用选中字体渲染的样例文字，点一下由应用弹 pickFontOverlay（与颜色色块同用法）
+export func createFontBox(Dict opts): FontBox { return fbx.createFontBox(opts) }
 
 
 // ==================== 重新导出类型别名 ====================

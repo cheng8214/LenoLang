@@ -1,0 +1,235 @@
+// sdl_fontpicker.leno —— 字体选择浮层（★ 2026-12-08）
+// ----------------------------------------------------------------------------
+// 结构照 sdl_colorpicker 的「窗口内浮层」版：
+//   · 单例 OverlayDialog（close 只是 hide），每次 set_body 换内容，回调存模块变量
+//   · 锚点由调用方给（at_x / at_y，负值 = 居中），scrim:0 不打暗底
+//
+// 功能：
+//   · 搜索框按**文件名**过滤（A 方案：显示文件名，右侧用该字体实时预览）
+//   · 字体来源：系统字体目录（Windows: C:\Windows\Fonts + 用户字体目录；
+//     POSIX: /usr/share/fonts、/usr/local/share/fonts、~/.fonts、~/.local/share/fonts），
+//     递归 4 层，扫描一次缓存
+//   · 字号 SpinBox（6..96，整数），预览随选择/字号即时变化
+//   · 回调只在「确定」时触发；取消 / ESC / 点外面都不回调 ✓
+//
+// 约定：字体路径 "" = 用框架默认字体（列表第一项「（默认字体）」）
+import maths
+import dirs
+import files
+import "sdl_dialog.leno" as dlg
+import "sdl_window.leno" as wnd; use wnd.Window
+import "sdl_layout.leno" as lay; use lay.(HBox, VBox)
+import "sdl_label.leno" as lbl; use lbl.Label
+import "sdl_edit.leno" as edt; use edt.Edit
+import "sdl_listbox.leno" as lb; use lb.ListBox
+import "sdl_spinbox.leno" as spb; use spb.SpinBox
+import "sdl_button.leno" as btn; use btn.Button
+import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog
+
+const int FP_W = 560
+const int FP_H = 420
+
+Array[string] g_fpAll = []       // 全部字体文件（首次扫描后缓存）
+Array[string] g_fpShown = []     // 当前过滤结果（与 ListBox 项一一对应，不含"默认字体"）
+string g_fpSel = ""              // 当前选中路径（"" = 默认字体）
+float g_fpSize = 15.0
+ListBox? g_fpList = null
+Label? g_fpPrev = null
+Label? g_fpName = null
+SpinBox? g_fpSpin = null
+Edit? g_fpSearch = null
+OverlayDialog? g_fpDlg = null
+var g_fpCb = func(string p, float s) { }
+
+// ==================== 字体枚举 ====================
+// 扫描常见字体目录（递归 4 层）→ 缓存。返回**文件绝对路径**数组。
+export func font_files(): Array[string] {
+    if g_fpAll.len() > 0 { return g_fpAll }
+    Array[string] roots = []
+    string home = _homedir()
+    for ["C:\\Windows\\Fonts",
+         dirs.join(home, "AppData", "Local", "Microsoft", "Windows", "Fonts"),
+         "/usr/share/fonts", "/usr/local/share/fonts",
+         dirs.join(home, ".fonts"),
+         dirs.join(home, ".local", "share", "fonts")] to r {
+        if dirs.is_dir(r) { roots.add(r) }
+    }
+    for roots to r { _walk_fonts(r, 0) }
+    _sort_files()
+    return g_fpAll
+}
+
+func _walk_fonts(string dir, int depth) {
+    if depth > 4 or g_fpAll.len() > 4000 { return }
+    Array[string] names = []
+    try { names = dirs.listdir(dir) } catch e { return }
+    for names to n {
+        string p = dirs.join(dir, n)
+        if dirs.is_dir(p) { _walk_fonts(p, depth + 1); continue }
+        string e = dirs.extname(p).to_lower()
+        if e == ".ttf" or e == ".otf" or e == ".ttc" or e == ".otc" { g_fpAll.add(p) }
+    }
+}
+
+// 字符串字典序（只比字节，足够给文件名排序）
+func _str_less(string a, string b): bool {
+    int n = if a.len() < b.len() then a.len() else b.len()
+    for n to i {
+        int ca = a.byte(i); int cb = b.byte(i)
+        if ca != cb { return ca < cb }
+    }
+    return a.len() < b.len()
+}
+
+// 按文件名插入排序（几百个文件，开销可忽略）
+func _sort_files() {
+    for 1 : g_fpAll.len() - 1 to i {
+        string cur = g_fpAll[i]
+        string kcur = dirs.basename(cur).to_lower()
+        int j = i - 1
+        while j >= 0 and _str_less(kcur, dirs.basename(g_fpAll[j]).to_lower()) {
+            g_fpAll[j + 1] = g_fpAll[j]
+            j = j - 1
+        }
+        g_fpAll[j + 1] = cur
+    }
+}
+
+func _fp_match(string p, string q): bool {
+    if q == "" { return true }
+    return dirs.basename(p).to_lower().find(q) >= 0
+}
+
+// 重建列表 + 保持选中
+func _fp_refill(string q) {
+    g_fpShown = []
+    string lo = q.to_lower()
+    for font_files() to p {
+        if _fp_match(p, lo) { g_fpShown.add(p) }
+    }
+    Array[string] names = ["（默认字体）"]
+    for g_fpShown to p { names.add(dirs.basename(p)) }
+    if g_fpList is ListBox => l {
+        l.set_items(names)
+        int sel = 0
+        for g_fpShown.len() to i {
+            if g_fpShown[i] == g_fpSel { sel = i + 1; break }
+        }
+        l.set_selected(sel)
+    }
+}
+
+func _fp_preview() {
+    if g_fpPrev is Label => pv {
+        pv.set_font_path(g_fpSel)
+        pv.set_font_size(g_fpSize)
+    }
+    if g_fpName is Label => nm {
+        string which = if g_fpSel == "" then "（默认字体）" else dirs.basename(g_fpSel)
+        nm.set_text(which + "   " + _str(_int(g_fpSize)) + " px")
+    }
+}
+
+// ==================== 面板 ====================
+func _fp_body(string initPath, float initSize, string sample,
+              func():void onCancel, func():void onOk): VBox {
+    g_fpSel = initPath
+    g_fpSize = initSize
+
+    VBox body = lay.createVBox({x: 0, y: 0, w: 1, h: 1, pad_x: 14, pad_y: 12, spacing: 8})
+
+    Edit search = edt.createEdit({h: 28, font_size: 13, placeholder: "搜索字体文件（如 simhei / msyh）"})
+    body.add(search, {basis: 28, shrink: 0, align: 3})
+
+    HBox mid = lay.createHBox({x: 0, y: 0, w: 1, h: 1, pad_x: 0, pad_y: 0, spacing: 10})
+    ListBox list = lb.createListBox({item_h: 22, font_size: 12, w: 260})
+    mid.add(list, {basis: 260, shrink: 0, align: 3})
+
+    VBox right = lay.createVBox({pad_x: 0, pad_y: 0, spacing: 8})
+    Label prev = lbl.createLabel({text: sample, font_size: initSize, font_path: initPath,
+                                  wrap: false})
+    right.add(prev, {grow: 1, shrink: 1, align: 3})
+    Label name = lbl.createLabel({text: "", font_size: 12})
+    right.add(name, {basis: 20, shrink: 0, align: 3})
+    HBox sizeRow = lay.createHBox({h: 28, pad_x: 0, pad_y: 0, spacing: 8})
+    sizeRow.add(lbl.createLabel({text: "字号", font_size: 12}), {basis: 36, shrink: 0, align: 1})
+    SpinBox sp = spb.createSpinBox({min: 6, max: 96, step: 1, value: initSize,
+                                    int_mode: true, w: 100, h: 26})
+    sizeRow.add(sp, {basis: 100, shrink: 0, align: 3})
+    right.add(sizeRow, {basis: 28, shrink: 0, align: 3})
+    mid.add(right, {grow: 1, shrink: 1, align: 3})
+    body.add(mid, {grow: 1, shrink: 1, align: 3})
+
+    // 按钮行：左空 + 取消 + 确定
+    HBox foot = lay.createHBox({h: 34, pad_x: 0, pad_y: 2, spacing: 8})
+    foot.add(lbl.createLabel({text: "", font_size: 12}), {grow: 1, shrink: 1, align: 3})
+    Button cancel = btn.createButton({text: "取消", w: 78, h: 28, font_size: 13})
+    cancel.on_click(func() { onCancel() })
+    foot.add(cancel, {basis: 78, shrink: 0, align: 1})
+    Button ok = btn.createButton({text: "确定", w: 78, h: 28, font_size: 13, type: "primary"})
+    ok.on_click(func() { onOk() })
+    foot.add(ok, {basis: 78, shrink: 0, align: 1})
+    body.add(foot, {basis: 34, shrink: 0, align: 3})
+
+    g_fpList = list
+    g_fpPrev = prev
+    g_fpName = name
+    g_fpSpin = sp
+    g_fpSearch = search
+
+    _fp_refill("")
+    _fp_preview()
+
+    search.on_change(func() {
+        if g_fpSearch is Edit => s { _fp_refill(s.get_text()) }
+    })
+    list.on_change(func(Array[int] idxs) {
+        if idxs.len() == 0 { return }
+        int i = idxs[0]
+        if i <= 0 { g_fpSel = "" }
+        else if i - 1 < g_fpShown.len() { g_fpSel = g_fpShown[i - 1] }
+        _fp_preview()
+    })
+    sp.on_change(func(float v) {
+        g_fpSize = v
+        _fp_preview()
+    })
+    return body
+}
+
+// ==================== 入口：窗口内弹出式浮层 ====================
+export func pickFontOverlay(Window host, Dict opts, func(string, float):void onPick) {
+    string initPath = opts.get("font_path", "")
+    float initSize = _float(opts.get("font_size", 15))
+    string sample = opts.get("sample", "字体预览 AaBbCc 123")
+    string ttl = opts.get("title", "选择字体")
+    g_fpCb = onPick
+
+    if g_fpDlg == null {
+        g_fpDlg = ovd.createOverlayDialog({
+            w: _float(FP_W), h: _float(FP_H), title: ttl,
+            show_title: false, show_close: false, scrim: 0, pad: 8, radius: 10
+        })
+        host.addOverlayDialog(g_fpDlg)
+    }
+
+    var body = _fp_body(initPath, initSize, sample,
+        func() {
+            if g_fpDlg is OverlayDialog => d { d.close() }
+        },
+        func() {
+            string p = g_fpSel
+            float s = g_fpSize
+            var cb = g_fpCb
+            g_fpCb = func(string a, float b) { }
+            if g_fpDlg is OverlayDialog => d { d.close() }
+            if cb != null { cb(p, s) }
+        })
+
+    if g_fpDlg is OverlayDialog => d {
+        d.set_anchor(_float(opts.get("at_x", -1.0)), _float(opts.get("at_y", -1.0)))
+        d.set_title(ttl)
+        d.set_body(body)
+        d.show()
+    }
+}

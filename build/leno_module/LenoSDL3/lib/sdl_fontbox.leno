@@ -1,0 +1,108 @@
+// sdl_fontbox.leno —— 字体框（★ 2026-12-08）
+// ----------------------------------------------------------------------------
+// 就是"字体属性"那一行用的**单独一个框**：用**选中的字体**渲染一句样例文字，
+// 点一下由应用弹 `SDL3.pickFontOverlay(...)` 选字体（和颜色色块点开调色板同一套用法）。
+//
+// 为什么内部复用一个 Button 而不是自己画：
+//   Button 已经有圆角背景/边框/悬停按下反馈/文字对齐/字体渲染/手型光标/提示气泡，
+//   这里再画一遍只会和主题/交互细节漂移 ✗。FontBox 只负责"换字体"这一层语义。
+//
+// 用法（LenoIDE 设计器就是这么接的）：
+//   var fb = SDL3.createFontBox({font_path: "C:\\Windows\\Fonts\\msyh.ttc", font_size: 15, w: 200, h: 26})
+//   fb.on_click(func() {
+//       SDL3.pickFontOverlay(app.win, {font_path: fb.get_font_path(), font_size: fb.get_font_size()},
+//           func(string p, float s) { fb.set_font(p, s) })
+//   })
+import "sdl_event.leno" as evt; use evt.Event
+import "sdl_renderer.leno" as ren; use ren.Renderer
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
+import "sdl_button.leno" as btn; use btn.Button
+import "sdl_theme.leno" as theme; use theme.Theme
+import dirs
+
+export struct FontBox impl Widget, HitTest, Visible {
+    float x = 0.0, y = 0.0, w = 220.0, h = 28.0
+    pri Button? _btn = null
+    string fontPath = ""                 // "" = 框架默认字体
+    float fontSize = 15.0                // 真实字号（传给字体浮层用，字段本身不按它渲染）
+    float previewSize = 14.0             // 样例文字的**预览**字号（固定小号，免得撑爆一行高）
+    string sample = "字体预览 AaBbCc 123"
+    bool visible = true
+    bool enabled = true
+
+    func set(Dict opts) {
+        x = opts.get("x", 0)
+        y = opts.get("y", 0)
+        w = opts.get("w", 220)
+        h = opts.get("h", 28)
+        fontPath = opts.get("font_path", "")
+        fontSize = opts.get("font_size", 15)
+        // 预览字号：默认 14，且不超过"框高 - 10"（行高 26 的框里放 16px 字会顶出来 ✗）
+        previewSize = opts.get("preview_size", 14)
+        if previewSize > h - 10.0 { previewSize = h - 10.0 }
+        if previewSize < 9.0 { previewSize = 9.0 }
+        sample = opts.get("sample", "字体预览 AaBbCc 123")
+        visible = opts.get("visible", true)
+        enabled = opts.get("enabled", true)
+        // 外观键原样交给内层按钮（不传时按**输入框**的配色来，看着才像一个"框"）
+        Theme th = theme.getTheme()
+        _btn = btn.createButton({
+            text: sample, font_path: fontPath, font_size: previewSize,
+            x: x, y: y, w: w, h: h, align: 0, radius: 5, border: true, shadow: false,
+            bg_color: opts.get("bg_color", th.bgInput),
+            text_color: opts.get("text_color", th.txt),
+            border_color: opts.get("border_color", th.border)
+        })
+        _sync()
+    }
+
+    // 内层按钮跟着字段走（文字=样例、字体、提示=当前字体文件名）
+    pri func _sync() {
+        if _btn is Button => b {
+            string nm = if fontPath == "" then "（默认字体）" else dirs.basename(fontPath)
+            b.set_text(sample)
+            b.set_font_path(fontPath)
+            b.set_font_size(previewSize)
+            b.set_pos(x, y)
+            b.set_size(w, h)
+            b.set_visible(visible)
+            b.set_enabled(enabled)
+            b.set_tip("字体：" + nm + "（点击更换）")
+        }
+    }
+
+    // 运行时换字体（字体浮层的回调里调它）
+    func set_font(string path, float size) {
+        fontPath = path
+        fontSize = size
+        _sync()
+    }
+    func get_font_path(): string   { return fontPath }
+    func get_font_size(): float    { return fontSize }
+    func set_sample(string s)      { sample = s; _sync() }
+
+    func on_click(func():void cb) { _btn?.on_click(cb) }
+
+    // ==================== Widget / HitTest / Visible ====================
+    func get_x(): float { return x }
+    func get_y(): float { return y }
+    func get_w(): float { return w }
+    func get_h(): float { return h }
+    func set_pos(float px, float py) { x = px; y = py; _btn?.set_pos(px, py) }
+    func set_size(float sw, float sh) { w = sw; h = sh; _btn?.set_size(sw, sh) }
+    func contains(float mx, float my): bool {
+        return mx >= x and mx <= x + w and my >= y and my <= y + h
+    }
+    func set_visible(bool v) { visible = v; _btn?.set_visible(v) }
+    func is_visible(): bool { return visible }
+    func set_enabled(bool e) { enabled = e; _btn?.set_enabled(e) }
+    func process(Event ev) { _btn?.process(ev) }
+    func render(Renderer r) { _btn?.render(r) }
+    func dispose() { _btn?.dispose(); _btn = null }
+}
+
+export func createFontBox(Dict opts): FontBox {
+    FontBox f = new FontBox()
+    f.set(opts)
+    return f
+}
