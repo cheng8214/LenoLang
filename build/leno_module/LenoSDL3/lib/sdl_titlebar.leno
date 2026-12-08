@@ -1060,10 +1060,13 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
                 drawIcon(r, texClose, closeP)
             } else {
                 // 矢量：X 叉
+                //   ★ 2026-12-08：原来是 h*0.25（38px 高 ⇒ X 斜跨 19px），比最大化方框
+                //   （h*0.22*2≈16.7px）明显大一圈，三个按钮看着不一致 ⇒ 收到 0.19
+                //   （X 的斜线视觉上本来就比方框"重"，取同级略小一点最接近 ✓）
                 r.setColor(iconColor)
                 float cx = closeP + btnWidth * 0.5
                 float cy = y + h * 0.5
-                float sz = h * 0.25
+                float sz = h * 0.19
                 r.drawLine(cx - sz, cy - sz, cx + sz, cy + sz)
                 r.drawLine(cx + sz, cy - sz, cx - sz, cy + sz)
             }
