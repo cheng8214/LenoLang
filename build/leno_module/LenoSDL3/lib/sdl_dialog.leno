@@ -237,6 +237,8 @@ export func dialogTitleBarEx(Window dlg, string title, any style): TitleBar {
               show_minimize: false, show_maximize: false}
     // 调用方给了颜色就覆盖（没给就保持控件默认 ✓）
     if style is Dict[string, any] => st {
+        // ★ 2026-12-08：允许覆盖标题栏高度（.ui 对话框与设计器预览的 40px 标题行对齐）
+        if st.has("h") { o["h"] = st["h"] }
         Array[string] colorKeys = ["bg_color", "text_color", "hover_color",
                                    "close_hover_color", "icon_color", "sep_color"]
         for colorKeys to k {
