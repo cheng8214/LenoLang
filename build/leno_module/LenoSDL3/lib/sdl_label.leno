@@ -553,11 +553,16 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
     // 或 align:3(stretch)），顶对齐画字会让文字**飘到盒子顶部**，与同一行里其它控件
     // 不在同一条水平线上（实测：路径标签 y=10 h=30，紧邻的"输出目录：" y=16 h=18 ⇒ 差 6px ✗）。
     // 三条单行绘制路径（普通 / 截断 / 滚动）现在都用它，行为一致 ✓
+    //
+    // ★ 2026-12-08：`.ui` 框坐标（alignBox=true）下，盒子可能故意写得比行高矮
+    //   （实测 h=14、字号15 ⇒ 行高≈18）。此时旧逻辑 `lh < _h` 不成立 ⇒ 顶对齐，
+    //   字压在框下沿、看着偏下。框坐标既然给了 h，就应该按框居中（允许负偏移）✓。
+    //   手写 Label 仍然 alignBox=false ⇒ 保留老行为，老界面逐像素零变化 ✓
     pri func textDrawY(): float {
         if _font == null or not _font.ok or _h <= 0.0 { return y }
         float lh = lineH
         if lh <= 0.0 { var[float, float](_aw, _ah) = _font.measureString("Ag"); lh = _ah }
-        if lh > 0.0 and lh < _h { return y + (_h - lh) / 2.0 }
+        if lh > 0.0 and (alignBox or lh < _h) { return y + (_h - lh) / 2.0 }
         return y
     }
 

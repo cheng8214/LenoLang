@@ -744,18 +744,21 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
 
             // 点关闭按钮：回调由应用删除页（框架不擅自删，避免悬空引用）
             if ev.isMouseButtonDown() and hitClose >= 0 {
+                // ★ 2026-12-08：弹层（顶部菜单下拉等）盖住关闭柄时交给弹层自己处理，
+                //   别在这里删页 —— 事件是广播的，弹层主人随后还会收到同一条 down ✓
+                if core.inPopupCapture(mx, my) { return }
                 if onClose != null { onClose(hitClose) }
                 return
             }
 
-            // 点击标签栏：切换页。若光标落在某打开的弹层（下拉/菜单）范围内则不切换，避免误触；
-            // 同时关闭所有打开的下拉框，确保切页后弹层不残留/错位。
+            // 点击标签栏：切换页。若光标落在某打开的弹层（下拉/菜单）范围内，
+            // 这里**只吞掉自己的动作**，绝不 closePopups() —— 弹层是广播收到的，
+            // 主人（MenuBar/ComboBox）随后还会处理同一条 down；在这里关掉菜单 ⇒
+            // invokeItem 永远看不到 open ⇒ 「帮助 → 关于」点了没反应（实测）✗。
+            // 切页本身仍由 set_active 内部的 closePopups 负责，避免弹层残留/错位 ✓
             if ev.isMouseButtonDown() and hitTab >= 0 and hitClose < 0 {
-                if not core.inPopupCapture(mx, my) {
-                    set_active(hitTab)   // 内部会关闭所有已展开的下拉框
-                } else {
-                    closePopups()
-                }
+                if core.inPopupCapture(mx, my) { return }
+                set_active(hitTab)
                 return
             }
         }
