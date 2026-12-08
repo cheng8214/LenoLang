@@ -306,6 +306,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func layer_open(): bool { return open }
     func layer_draw(Renderer r) { renderPopup(r) }
     func layer_close() { if open { close() } }
+    func layer_rect(): Array[float] { if not open { return [] } return popup_rect() }
     // ★ 容器下发窗口句柄：同时传递给内嵌 Edit，使其 IME 候选框能正确定位
     func _bind_window(Ptr[u8] hwnd) {
         winHnd = hwnd
@@ -779,10 +780,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         var pr = popup_rect()
         float px = pr[0], py = pr[1], pw = pr[2], ph = pr[3]
 
-        // 把弹出矩形登记为事件捕获区，使下层控件忽略落在弹层范围内的鼠标/滚轮事件
-        //   ⚠ 捕获区用**完整** ph：展开动画那 150ms 里点到弹层下半部分也不该穿透给下层 ✗
-        core.setPopupCapture(px, py, pw, ph)
-
+        // 捕获区由统一弹层栈登记（见 layer_rect / sdl_layer.draw_layers）——不再在控件里手写
         // ★ 2026-11-27：展开动画（绘制高度 ah 从 0 长到 ph）
         float ah = ph * openA.value()   // 进度在 tick() 里推进 ✓
 

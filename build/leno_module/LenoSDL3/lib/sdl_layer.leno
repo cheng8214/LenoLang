@@ -16,6 +16,7 @@
 //
 // ⚠ 单例/去重：同一控件重复注册会被忽略；控件 dispose 时必须 remove_layer（否则悬空引用）。
 import "sdl_renderer.leno" as ren; use ren.Renderer
+import "sdl_core.leno" as core
 
 export face PopupLayer {
     // 这一层是否属于该窗口（拿到句柄的控件按句柄隔离；null = 任意窗口兜底）
@@ -24,6 +25,8 @@ export face PopupLayer {
     func layer_frame(int ww, int wh)
     func layer_prio(): int
     func layer_open(): bool
+    // 弹层矩形 [x,y,w,h]（空数组 = 不压制下层输入）。绘制时由 draw_layers 自动登记捕获区
+    func layer_rect(): Array[float]
     func layer_draw(Renderer r)
     // 强制收起（打开模态浮层 / 切窗口时用）
     func layer_close()
@@ -61,6 +64,8 @@ export func draw_layers(Renderer r, Ptr[u8] hwnd, int ww, int wh) {
         if not l.layer_match(hwnd) { continue }
         l.layer_frame(ww, wh)
         if not l.layer_open() { continue }
+        var rc = l.layer_rect()
+        if rc.len() == 4 { core.setPopupCapture(rc[0], rc[1], rc[2], rc[3]) }
         l.layer_draw(r)
     }
 }

@@ -404,6 +404,21 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     func layer_open(): bool { return isOpen() }
     func layer_draw(Renderer r) { renderPopup(r) }
     func layer_close() { close() }
+    // 捕获区 = 下拉 + 子菜单飞出 的包围盒（统一由弹层栈登记）
+    func layer_rect(): Array[float] {
+        if open < 0 or open >= menus.len() { return [] }
+        var g = panelRect(open)
+        float capX = g[0], capY = g[1], capR = g[0] + g[2], capB = g[1] + g[3]
+        var its = menus[open]
+        if openSub >= 0 and openSub < its.len() and its[openSub].submenu.len() > 0 {
+            var sg = subRect(openSub)
+            if sg[0] < capX { capX = sg[0] }
+            if sg[1] < capY { capY = sg[1] }
+            if sg[0] + sg[2] > capR { capR = sg[0] + sg[2] }
+            if sg[1] + sg[3] > capB { capB = sg[1] + sg[3] }
+        }
+        return [capX, capY, capR - capX, capB - capY]
+    }
     func set_layer_prio(int p) { _layerPrio = p }
 
     // ==================== 构建器（避免多层嵌套字面量；每项单行 Dict 即可） ====================
@@ -867,19 +882,9 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         if _menuFade.pump() { core.requestRedraw() }   // 淡入没走完就续帧 ✓
         var items = menus[open]
         var g = panelRect(open)
-        float px = g[0], py = g[1], pw = g[2], ph = g[3]
+        float px = g[0], py = g[1], pw = g[2]
 
-        // 捕获区取“下拉 + 子菜单飞出”的包围盒，抑制其范围内其它控件的事件
-        float capX = px, capY = py, capR = px + pw, capB = py + ph
-        if openSub >= 0 and openSub < items.len() and items[openSub].submenu.len() > 0 {
-            var sg = subRect(openSub)
-            if sg[0] < capX { capX = sg[0] }
-            if sg[1] < capY { capY = sg[1] }
-            if sg[0] + sg[2] > capR { capR = sg[0] + sg[2] }
-            if sg[1] + sg[3] > capB { capB = sg[1] + sg[3] }
-        }
-        core.setPopupCapture(capX, capY, capR - capX, capB - capY)
-
+        // 捕获区由统一弹层栈登记（见 layer_rect）
         drawPanel(r, items, px, py, pw, hoverItem)
         if openSub >= 0 and openSub < items.len() and items[openSub].submenu.len() > 0 {
             var sg = subRect(openSub)

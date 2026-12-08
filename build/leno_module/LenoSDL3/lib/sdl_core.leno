@@ -1074,7 +1074,8 @@ export func clearDispatchWindow() { _capWid = -1 }
 // 自测/诊断用：当前"派发/渲染上下文窗口"（-1 = 不在任何窗口上下文里）
 export func dispatchWid(): int { return _capWid }
 
-// 登记本窗口的弹层矩形（同窗口旧登记先撤 ⇒ 每窗口同时只认一块 ✓）
+// 登记本窗口的弹层矩形（★ 2026-12-08：改为**可叠加**——同窗口同时可能有下拉 + 菜单 +
+//   右键菜单，旧实现"后登记覆盖先登记"会让先开的弹层失去输入压制 ✗）
 export func setPopupCapture(float x, float y, float w, float h) {
     // ★★ 2026-10-18 修（用户实测："歌单有时右击不出菜单"）：
     //   **没有派发上下文时一律不登记** ✗ —— 应用在事件回调里"直投"浮层（`lb.process(ev)`）
@@ -1084,10 +1085,11 @@ export func setPopupCapture(float x, float y, float w, float h) {
     //   对齐文件头的设计：那一槽本来就该"查不到"（见上面的说明 ✓），**只读不写** ✓
     if _capWid < 0 { return }
     float key = _float(_capWid)
-    Array[Array[float]] keep = []
-    for _popupCaps to c { if c[0] != key { keep.add(c) } }
-    keep.add([key, x, y, w, h])
-    _popupCaps = keep
+    // 同一帧内重复登记同一块（同一个弹层被画两次）⇒ 跳过，避免表无限增长
+    for _popupCaps to c {
+        if c[0] == key and c[1] == x and c[2] == y and c[3] == w and c[4] == h { return }
+    }
+    _popupCaps.add([key, x, y, w, h])
 }
 
 // 撤掉本窗口的登记（窗口主循环每帧渲染前调 ✓）；没有上下文时保守全清 ✓
