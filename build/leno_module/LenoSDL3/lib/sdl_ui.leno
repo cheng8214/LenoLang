@@ -57,7 +57,7 @@ use cnv.Canvas
 import "sdl_panel.leno" as pnl
 use pnl.Panel
 import "sdl_layout.leno" as lay
-use lay.(HBox, VBox)
+use lay.(HBox, VBox, AnchorBox)
 import "sdl_scrollview.leno" as scv
 use scv.ScrollView
 // ★ 2026-12-06：设计器工具箱里的控件要能真的被 .ui 建出来（原来只认 13 种，
@@ -212,6 +212,14 @@ func _add_opts(Dict d): Dict[string, any] {
         if d.has(k) { o.set(k, _num(d.get(k, null), 0.0)) }
     }
     if d.has("align") { o.set("align", _int(_num(d.get("align", null), 0.0))) }
+    // ★ 2026-12-08：锚点容器（AnchorBox）的子项用 left/top/right/bottom 定位，
+    //   centerX/centerY 是"居中"开关 —— 与 sdl_layout 的 AnchorBox.relayout 同一套键 ✓
+    for ["left", "top", "right", "bottom"] to k {
+        if d.has(k) { o.set(k, _num(d.get(k, null), -1.0)) }
+    }
+    for ["centerX", "centerY"] to k {
+        if d.has(k) and d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
+    }
     if d.has("expand") and d.get("expand", false) is bool {
         o.set("expand", d.get("expand", false) as bool)
     }
@@ -233,6 +241,8 @@ func _create(string typ, Dict o): Widget? {
     if typ == "ScrollView" { return scv.createScrollView(o) }
     if typ == "HBox" { return lay.createHBox(o) }
     if typ == "VBox" { return lay.createVBox(o) }
+    // ★ 2026-12-08：锚点容器（子项按 left/top/right/bottom 贴边，窗口缩放时跟随）
+    if typ == "AnchorBox" { return lay.createAnchorBox(o) }
     // ★ 2026-12-06：工具箱里其余的控件也接上（见文件头 import 段注释）
     if typ == "Toggle" { return tgl.createToggle(o) }
     if typ == "LinkButton" { return lnk.createLinkButton(o) }
@@ -450,6 +460,7 @@ func _attach(any parent, Widget w, Dict ad, Window win) {
     if parent == null { win.add(w); return }
     if parent is HBox => h { h.add(w, ad); return }
     if parent is VBox => v { v.add(w, ad); return }
+    if parent is AnchorBox => a { a.add(w, ad); return }
     if parent is Panel => p { p.add(w); return }
     if parent is ScrollView => s { s.set_content(w); return }
     win.add(w)
