@@ -70,7 +70,7 @@ import "sdl_tooltip.leno" as tooltip    // 悬停提示复用框架那一套（�
 //   位置：系统按钮的**内侧**（btn_align="right" ⇒ 从最小化往左排；"left" ⇒ 从关闭往右排）✓
 //   图标两种给法（都不需要额外资源文件时用 ① ✓）：
 //     ① **内置矢量名**：gear(齿轮) / menu / search / star / info / refresh / sun / home / dot /
-//        download(下载) / run|play(播放三角) —— 矢量图标跟随 icon_color，浅色标题栏也清晰 ✓
+//        download(下载) —— 矢量图标跟随 icon_color，浅色标题栏也清晰 ✓
 //     ② 图片路径："images/set.png" ⇒ 按 id 缓存纹理（与 icon_minimize 那套同源 ✓）
 //
 // 用法（声明式）：
@@ -87,6 +87,10 @@ export struct TitleBarAction {
     string icon = ""
     string tip = ""
     bool enabled = true
+    // ★ 2026-12-08：图片图标也支持**着色**与**独立尺寸**（默认 false/0 = 老行为：原色 + icon_size）
+    //   tint=true ⇒ 按 icon_color 着色（深/浅标题栏都看得见）；size>0 ⇒ 单独放大
+    bool tint = false
+    float size = 0.0
 }
 
 func _makeAction(Dict d): TitleBarAction {
@@ -95,6 +99,8 @@ func _makeAction(Dict d): TitleBarAction {
     a.icon   = d.get("icon", d.get("image", ""))
     a.tip    = d.get("tip", "")
     a.enabled = d.get("enabled", true)
+    a.tint   = d.get("tint", false)
+    a.size   = d.get("size", 0.0)
     return a
 }
 
@@ -117,8 +123,7 @@ export func is_builtin_icon(string n): bool {
     // ★ "download"（2026-10-09 加 ✓）：矢量图标**跟着 `icon_color` 走** ⇒ 浅色/深色标题栏都看得见 ✓
     //   （图片图标是按原色画的、不吃 icon_color ⇒ 白 PNG 放到浅色标题栏上就"消失"了 ✗）
     if n == "download" { return true }
-    // ★ 2026-12-08：播放/运行三角（内置矢量 ⇒ 跟随 icon_color，浅色标题栏也清楚 ✓）
-    if n == "run" or n == "play" { return true }
+
     return false
 }
 export struct TitleBar impl Widget, HitTest, Themeable, Visible {
@@ -1092,7 +1097,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
                 } else {
                     r.setColor(sepColor)      // 禁用 ⇒ 用分隔线色弱化（一眼看出不可点 ✓）
                 }
-                drawActionIcon(r, a.icon, a.id, ax)
+                drawActionIcon(r, a.icon, a.id, ax, a.tint, a.size)
             }
         }
 
@@ -1106,7 +1111,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
     // ==================== 动作按钮的图标绘制 ====================
     // 内置矢量名（见 is_builtin_icon）⇒ 矢量画，**不依赖任何图片资源** ✓；
     // 其他字符串当图片路径（纹理由 ensure_images 按 id 缓存 ✓）
-    pri func drawActionIcon(Renderer r, string icon, string id, float bx) {
+    pri func drawActionIcon(Renderer r, string icon, string id, float bx, bool tint, float szOver) {
         float cx = bx + btnWidth * 0.5
         float cy = y + h * 0.5
         float sz = h * 0.26
@@ -1115,16 +1120,13 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             var texv = actionTex.get(id, null)
             if texv != null {
                 var t = texv as Ptr[u8]
-                drawIcon(r, t, bx)
+                drawIconEx(r, t, bx, szOver, tint)
             } else {
                 r.fillCircle(cx, cy, sz * 0.35)   // 还没加载出来：先点一个点，别留空白 ✗
             }
             return
         }
-        if icon == "run" or icon == "play" {
-            // 实心播放三角（右指）：drawTriangle 的角度单位是度，90° ⇒ 尖端朝右 ✓
-            r.drawTriangleC(cx + sz * 0.12, cy, sz * 0.9, 90.0, iconColor)
-        } else if icon == "gear" or icon == "settings" {
+        if icon == "gear" or icon == "settings" {
             // 齿轮：外圈 + 内孔 + 8 颗齿（四正 + 四斜 ⇒ 不用三角函数 ✓）
             float rr = sz * 0.62
             r.drawCircle(cx, cy, rr)
@@ -1273,6 +1275,22 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         }
     }
 
+    // 居中绘制图标图片（可覆写尺寸 / 是否按 icon_color 着色）
+    pri func drawIconEx(Renderer r, Ptr[u8] tex, float bx, float szOver, bool tint) {
+        float sz = if szOver > 0.0 then szOver else iconImgSize
+        if sz <= 0.0 { sz = h * 0.5 }
+        float ix = bx + (btnWidth - sz) * 0.5
+        float iy = y + (h - sz) * 0.5
+        r.setTextureAlpha(tex, 255)
+        r.setTextureColor(tex, if tint then iconColor else #FFFFFFFF)
+        var[float, float](nw, nh) = r.getTextureSize(tex)
+        float dw = sz; float dh = sz
+        if nw > 0.0 and nh > 0.0 {
+            float s = sz / nw; if sz / nh < s { s = sz / nh }
+            dw = nw * s; dh = nh * s
+        }
+        r.drawTextureAt(tex, ix + (sz - dw) * 0.5, iy + (sz - dh) * 0.5, dw, dh)
+    }
     // 居中绘制图标图片
     pri func drawIcon(Renderer r, Ptr[u8] tex, float bx) {
         float sz = iconImgSize
