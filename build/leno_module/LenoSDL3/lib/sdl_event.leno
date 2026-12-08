@@ -50,10 +50,11 @@ export func markDismissHandled() { _dismissHandled = true }
 //   为什么还要保留旧的 noteWheelScroll 序号：老控件没迁完，两种机制并行跑才能零风险；
 //   迁完后序号机制可以删掉。
 //   ⚠ 与 dismiss 一样按"事件"清零（主循环派发前 clear），绝不跨事件残留。
-var _wheelHandled = false
-export func clearWheelHandled() { _wheelHandled = false }
-export func wheelHandled(): bool { return _wheelHandled }
-export func markWheelHandled() { _wheelHandled = true }
+//   状态放在 core 里（noteWheelScroll 也要置同一位 ⇒ 只能有一份）
+//   这里只做薄封装，主循环每事件 clear
+export func clearWheelHandled() { core.clearWheelUsed() }
+export func wheelHandled(): bool { return core.wheelUsed() }
+export func markWheelHandled() { core.noteWheelScroll() }
 
 func _geoMX(float v): float {
     if _geoX == 0.0 and _geoS == 1.0 { return v }

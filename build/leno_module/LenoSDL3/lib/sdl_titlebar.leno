@@ -47,6 +47,7 @@
 //   用法：
 //     var pathEdit = SDL3.createEdit({font_size:13, placeholder:"搜索或输入路径"})
 //     titleBar.set_center_widget(pathEdit)
+import "sdl_layer.leno" as lyr
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_font.leno" as fnt; use fnt.Font
@@ -1234,6 +1235,8 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         centerWidget = bar as Widget
         embeddedMenu = bar
         centerIsMenu = true
+        // ★ 2026-12-08：嵌入菜单也进统一弹层栈（窗口不再为 TitleBar 单独补画一遍）
+        lyr.add_layer(bar)
         core.markFrameRedraw()
     }
 

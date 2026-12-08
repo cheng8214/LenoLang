@@ -194,6 +194,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     pri Array[Array[float]] ctxAnchor = []  // 上下文菜单的弹出锚点 [x, y]
 
     float _fontSize = 15.0; pri string fontPath = ""; pri int fontStyle = 0; Font? _font
+    pri int _layerPrio = 200          // 统一弹层栈里的层级（右键菜单由 registerContextMenu 调成 240）
     pri Ptr[u8]? winHnd            // 所属窗口句柄：上下文菜单按窗口隔离绘制；面板嵌套未拿到句柄则为 null
 
     // 菜单项图标配置
@@ -399,10 +400,11 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     // ---- 统一弹层栈（sdl_layer）：菜单下拉是第二层 ----
     func layer_match(Ptr[u8] hwnd): bool { return winHnd == null or winHnd == hwnd }
     func layer_frame(int ww, int wh) { setWindowSize(ww, wh) }
-    func layer_prio(): int { return 200 }
+    func layer_prio(): int { return _layerPrio }
     func layer_open(): bool { return isOpen() }
     func layer_draw(Renderer r) { renderPopup(r) }
     func layer_close() { close() }
+    func set_layer_prio(int p) { _layerPrio = p }
 
     // ==================== 构建器（避免多层嵌套字面量；每项单行 Dict 即可） ====================
     // 新增一个顶级菜单，返回其索引
@@ -1028,7 +1030,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         //   `open` 仍非 -1，万一还留在登记表里就会被下一帧照画（表现为"切页后菜单滞留"✗）
         close()
         _clearActiveMenu(self)
-        _unregisterContextMenu(self)   // 从上下文菜单登记表摘除自身，避免窗口销毁后悬空引用累积
+        // 已在 dispose 开头 lyr.remove_layer(self) 摘除
     }
 
 // ==================== 运行时主题切换 ====================
@@ -1063,23 +1065,11 @@ func _menuA(Color c, float f): Color {
 // 菜单淡入进度（0~1，1 = 完全不透明）—— 自测断言用
 export func menuFade(): float { return _menuFade.value() }
 
-Array[MenuBar] _ctxMenuRegistry = []
+// ★ 2026-12-08：右键菜单不再单独维护注册表 —— 直接进统一弹层栈（prio 240，盖住菜单下拉）
 export func registerContextMenu(MenuBar m) {
     if not (m is MenuBar) { return }
-    for _ctxMenuRegistry.len() to k { if _ctxMenuRegistry[k] == m { return } }  // 去重
-    _ctxMenuRegistry.add(m)
-}
-// 第二遍：仅绘制归属本窗口（hwnd）的上下文菜单；未登记句柄（嵌套控件）兜底画到任意窗口
-export func renderContextMenus(Renderer r, Ptr[u8] hwnd, int winW, int winH) {
-    for _ctxMenuRegistry.len() to k {
-        var cm = _ctxMenuRegistry[k]
-        if cm is MenuBar and cm.isOpen() {
-            if cm.getWindowHandle() == null or cm.getWindowHandle() == hwnd {
-                cm.setWindowSize(winW, winH)
-                cm.renderPopup(r)
-            }
-        }
-    }
+    m.set_layer_prio(240)
+    lyr.add_layer(m)
 }
 // ★ 2026-10-09 新增：**主动关闭**上下文菜单（切页 / 收起容器的调用方用，见 sdl_tab.closePopups ✓）
 //   为什么必须有它：这些菜单不归宿主控件绘制 —— 它们由上面的 `renderContextMenus` **第二遍统一画**，
@@ -1088,18 +1078,8 @@ export func renderContextMenus(Renderer r, Ptr[u8] hwnd, int winW, int winH) {
 //   切回去再点一下才好 ✗✗（用户实测报的就是它 ✓ 原话："table 右击菜单后切换 tab，菜单还在停留"）
 //   口径与 renderContextMenus 对齐：只关归属本窗口的，加上未登记句柄（嵌套控件）的兜底项 ✓
 export func closeContextMenus(Ptr[u8] hwnd) {
-    for _ctxMenuRegistry.len() to k {
-        var cm = _ctxMenuRegistry[k]
-        if cm is MenuBar and cm.isOpen() {
-            if hwnd == null or cm.getWindowHandle() == null or cm.getWindowHandle() == hwnd {
-                cm.close()
-            }
-        }
-    }
-}
-// 摘除某个上下文菜单（在 MenuBar.dispose 时调用；置于文件末尾以便引用 _ctxMenuRegistry）
-func _unregisterContextMenu(MenuBar m) {
-    for _ctxMenuRegistry.len() to k { if _ctxMenuRegistry[k] == m { _ctxMenuRegistry.remove(k); break } }
+    // 统一弹层栈：一次性收起本窗口所有弹层（下拉 / 菜单 / 右键菜单）
+    lyr.close_layers(hwnd)
 }
 
 // ==================== 窗口级活动菜单（按窗口句柄分桶） ====================

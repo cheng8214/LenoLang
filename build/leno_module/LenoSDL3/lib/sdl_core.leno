@@ -705,13 +705,15 @@ var _curMouseFrame = -1
 // （用户："我鼠标在热门下载里滚动，但是滚动时外面整体会滚动"）。
 // 根因：事件是**祖先先处理**（Window → root ScrollView → content → 内层 ScrollView），
 //   外层在收到滚轮时就先滚了自己，轮不到内层"独占"。
-// 修法（只动滚动控件，不去改全局派发顺序）：ScrollView 的滚轮分支先转发给内容；
-//   内容里若有嵌套滚动控件真的滚了，就 +1。外层看到序号变了 ⇒ 自己不再滚 ✓
-//   Table 等自己处理滚轮的控件也调 noteWheelScroll()（见 sdl_table 的滚轮分支）。
-//   ⚠ 只在"真的能滚"时记；滚不动的内层不挡外层（页面还能正常滚 ✓）
-var _wheelSeq = 0
-export func wheelSeq(): int { return _wheelSeq }
-export func noteWheelScroll() { _wheelSeq = _wheelSeq + 1 }
+// ★ 2026-12-08：序号机制已收口成**一个布尔标记**（Event.consumeWheel / wheelConsumed）：
+//   内层控件真把滚轮用掉了就置位，外层 ScrollView 见到就停手。
+//   `noteWheelScroll()/wheelSeq()` 保留为**兼容别名**（老控件/第三方还在调）：
+//   note = 置位；wheelSeq 恒 0（新代码不要再按序号判断）。
+var _wheelUsed = false
+export func wheelSeq(): int { return 0 }
+export func noteWheelScroll() { _wheelUsed = true }
+export func clearWheelUsed() { _wheelUsed = false }
+export func wheelUsed(): bool { return _wheelUsed }
 
 export func currentMousePos(): [float, float] {
     if _curMouseFrame == _frameId { return _curMouseX, _curMouseY }

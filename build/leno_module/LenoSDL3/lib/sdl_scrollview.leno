@@ -648,24 +648,23 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
                 //   事件是祖先先收到的（Window → 外层 ScrollView → content → 内层），不先转发的话
                 //   外层已经滚完了 ⇒ 用户看到"在列表里滚，整页跟着滚" ✗
                 //   内层滚了会给 core 的序号 +1（见 sdl_core.noteWheelScroll）⇒ 外层就此打住 ✓
-                int seq0 = core.wheelSeq()
                 var inner = _content
                 if inner is Widget { inner.process(ev) }
                 mouseIn = true
-                if core.wheelSeq() != seq0 or ev.wheelConsumed() {
+                if ev.wheelConsumed() {
                     // 内层已经滚了 ⇒ 自己不滚；但要把"已用掉"再标一次，
                     // 否则再上层的 ScrollView 会以为没人用而继续滚（三层嵌套时漏 ✗）
-                    core.noteWheelScroll(); ev.consumeWheel()
+                    ev.consumeWheel()
                     return
                 }
                 if showH() and maths.abs(ev.wheelX()) > maths.abs(ev.wheelY()) {
                     wheel_scroll(-ev.wheelX() * step, 0.0)
-                    core.noteWheelScroll(); ev.consumeWheel()
+                    ev.consumeWheel()
                 } else if showV() {
                     // 滚轮语义：wheelY > 0 = 向上/远离用户 ⇒ 内容往下看 ⇒ 偏移减小 ✓
                     // 走 `wheel_scroll` ⇒ 物理模式叠加速度（"飞"）、老模式精确位移 ✓
                     wheel_scroll(0.0, -ev.wheelY() * step)
-                    core.noteWheelScroll(); ev.consumeWheel()
+                    ev.consumeWheel()
                 } else if showH() and ev.wheelX() != 0.0 {
                     // ★ 2026-11-27：**纵向滚轮不再被横向条劫持**
                     //   原来（2026-10-13）这里无条件把纵向滚轮拿去横滚 —— 于是鼠标只要停在
@@ -675,10 +674,10 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
                     //   ⚠ 代价：只放了一个横滑条、周围没有纵向滚动时，普通滚轮不再横滚 ——
                     //     需要那种行为的地方显式传 `wheel_cross: true`（走下面的兜底分支）
                     wheel_scroll(-ev.wheelX() * step, 0.0)
-                    core.noteWheelScroll(); ev.consumeWheel()
+                    ev.consumeWheel()
                 } else if showH() and wheelCross {
                     wheel_scroll(-ev.wheelY() * step, 0.0)
-                    core.noteWheelScroll(); ev.consumeWheel()
+                    ev.consumeWheel()
                 }
                 // 已经转发过内容，不能再落到下面的通用转发（否则同一条滚轮喂两次 ✗）
                 return
