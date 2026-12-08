@@ -2684,7 +2684,7 @@ pri func _tickDt(int wid): float {
         for ods.len() to k3 { ws[ods[k3]].render(ren) }
 
         // 第二遍：所有展开的下拉框画在最上层（按窗口隔离；含经 panel/tab/布局添加的，由 registerComboBox 兜底）
-        cbb.renderComboBoxes(ren, _runHnds[i])
+        cbb.renderComboBoxes(ren, _runHnds[i], _runW[i], _runH[i])
         // 第二遍：所有展开的下拉菜单画在最上层
         var mns = _runMenus[i]
         for mns to mn { mn.renderPopup(ren) }

@@ -37,6 +37,10 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     pri Tween barA          // 弹层滚动条折叠/展开渐变
     pri int hover = -1
     pri float popupMax = 200.0    // 弹出列表最大高度
+    // ★ 2026-12-08：所属窗口逻辑尺寸（0 = 未知）。下拉弹层放不下时**翻到上方/压矮**，
+    //   否则贴着窗口底边的下拉框一展开，列表就被窗口裁掉 ⇒ "显示不完整"（用户实测 ✗）
+    pri int _winW = 0
+    pri int _winH = 0
     float _fontSize = 15.0; pri string fontPath = ""; pri int fontStyle = 0; Font? _font
     pri string placeholder = "请选择"
     // 占位文字色（0 = 自动：向背景混合 55% —— 同 Edit 的说明，2026-10-30）
@@ -102,8 +106,25 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     }
 
     func _ph(): float {
+        float need = _ph0()
+        if _winH > 0 {
+            float below = _float(_winH) - (y + h)
+            float avail = if popup_up() then y else below
+            if avail < need { need = avail }
+        }
+        if need < itemH { need = itemH }
+        return need
+    }
+    // 弹层的**期望高度**（只按条目数/上限算，不含窗口约束）
+    pri func _ph0(): float {
         float ph = items.len() * itemH
         return if ph > popupMax then popupMax else ph
+    }
+    // 弹层是否**向上展开**：下方放不下、且上方比下方更宽裕（窗口底边的下拉框靠这条翻上去 ✓）
+    pri func popup_up(): bool {
+        if _winH <= 0 { return false }
+        float below = _float(_winH) - (y + h)
+        return _ph0() > below and y > below
     }
     pri func max_scroll(): float {
         float m = items.len() * itemH - _ph()
@@ -255,6 +276,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     // 记录所属窗口句柄，供下拉层按窗口隔离绘制（渲染循环据 hwnd 只画本窗口下拉框）
     func setWindowHandle(Ptr[u8] hwnd) { winHnd = hwnd }
     func getWindowHandle(): Ptr[u8] { return winHnd }
+    // ★ 2026-12-08：窗口逻辑尺寸（窗口第二遍绘制时每帧下发）—— 弹层翻上/夹回窗口内要用
+    func setWindowSize(int ww, int hh) { _winW = ww; _winH = hh }
     // ★ 容器下发窗口句柄：同时传递给内嵌 Edit，使其 IME 候选框能正确定位
     func _bind_window(Ptr[u8] hwnd) {
         winHnd = hwnd
@@ -399,7 +422,17 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     }
     pri func popup_rect(): Array[float] {
         float ph = _ph()
-        return [x, y + h, w, ph]
+        float px = x
+        float py = y + h
+        // ★ 2026-12-08：放不下就翻到控件上方；再夹回窗口内（否则被窗口底边/右边裁掉 ✗）
+        if popup_up() { py = y - ph }
+        if _winH > 0 {
+            if py + ph > _float(_winH) { py = _float(_winH) - ph }
+            if py < 0.0 { py = 0.0 }
+            if _winW > 0 and px + w > _float(_winW) { px = _float(_winW) - w }
+            if px < 0.0 { px = 0.0 }
+        }
+        return [px, py, w, ph]
     }
     pri func in_popup(float mx, float my): bool {
         var pr = popup_rect()
@@ -830,9 +863,11 @@ export func registerComboBox(ComboBox c) {
     _comboPopupRegistry.add(c)
 }
 // 第二遍：仅绘制归属本窗口（hwnd）的下拉层；未登记句柄（嵌套控件）兜底画到任意窗口
-export func renderComboBoxes(Renderer r, Ptr[u8] hwnd) {
+// ww/wh = 窗口逻辑尺寸（下发给每个下拉框：弹层放不下时要翻上/夹回窗口内 ✓）
+export func renderComboBoxes(Renderer r, Ptr[u8] hwnd, int ww, int wh) {
     for _comboPopupRegistry.len() to i {
         var cb = _comboPopupRegistry[i]
+        cb.setWindowSize(ww, wh)
         if cb.isOpen() {
             if cb.getWindowHandle() == null or cb.getWindowHandle() == hwnd {
                 cb.renderPopup(r)
