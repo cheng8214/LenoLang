@@ -285,11 +285,21 @@ export struct UiWindow {
     Dict[string, any] handlers = {}      // 多次 w.bind 汇总（同名后写覆盖，便于改签名重试）
     Dict[string, bool] applied = {}      // 已兑现的 pending 项（id|事件|handler），避免重复注册同一回调
     Dict[string, bool] reported = {}     // 已报过错的名字，避免每次 bind 重复刷屏
+    bool _checked_unbound = false        // show() 里做过一次"未绑定对账"（见 show 的说明）
 
     func find(string id): any { return byId.get(id, null) }
 
     // ---- overlay / 对话框便捷入口（普通窗口调用是空操作）----
+    // ★ 2026-12-08：首次 show() 时对一次账 —— .ui 里声明了 "on"、但代码里**从没 bind 过**
+    //   这些名字（最常见：浮层只写了 load_ui_overlay + show()，忘了调 attach(...)）⇒
+    //   明确打印错误。此前这种情况是**完全静默**的：用户点按钮没有任何反应，也不知道为什么
+    //  （LenoIDE 实测踩到）。提前对账比 win.run 前的终检更早，也覆盖浮层（浮层没有 beforeRun）。
+    //   ⚠ 顺序要求：先 attach/bind，再 show()（写反了就只会在第一次 show 时报这一条）。
     func show() {
+        if not self._checked_unbound {
+            self._checked_unbound = true
+            self.report_unbound()
+        }
         if self.ov is OverlayDialog => d { d.show(); return }
         if self.isDialogWin { _dialog_show(self) }
     }
