@@ -3037,6 +3037,7 @@ pri func _tickDt(int wid): float {
                 // ★ 2026-11-21：每个事件开头清"取消/返回键已消费"标记（见 sdl_event 的说明）——
                 //   只在**同一个事件**内有效，绝不跨事件残留 ✓
                 event.clearDismissHandled()
+                event.clearWheelHandled()   // ★ 2026-12-08：滚轮"已消费"标记同样按事件清零
                 // 鼠标移动(motion)不强制整窗重绘：光标为 OS 级、hover 变化已由控件
                 // markFrameRedraw() 请求重绘；否则每次移动都触发全窗清屏+全控件重绘，
                 // 偶发呈现异常会让控件（如表）整块露出背景而“闪一下”。

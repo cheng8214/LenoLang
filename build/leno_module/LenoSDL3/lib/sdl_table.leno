@@ -2019,6 +2019,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
             // ★ 2026-12-02：告诉外层 ScrollView「这条滚轮我用了」——
             //   表格嵌在页面滚动区里时，否则外层会跟着一起滚（与 ScrollView 嵌套同一问题 ✓）
             core.noteWheelScroll()
+            ev.consumeWheel()
             // ★ 2026-11-27：物理滚动 —— **只叠加速度**，不直接改位置；
             //   真正的推进在 `render` 开头的 `pump_scroll()`（一行 = rowH 像素，×11 系数在内核里）
             if (mod & 1) != 0 { phys.kick(-ev.wheelX() * 24.0, 0.0) }

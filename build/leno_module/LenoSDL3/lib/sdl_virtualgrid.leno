@@ -397,6 +397,7 @@ export struct VirtualGrid impl Widget, HitTest, Tickable, Visible {
         if ev.isMouseWheel() and mx >= x and mx <= x + w and my >= y and my <= y + h {
             // ★ 2026-12-08：标记滚轮已用（嵌在滚动区里时外层别跟着滚，与 Table/ListBox 同一修法）
             core.noteWheelScroll()
+            ev.consumeWheel()
             // ★ 2026-11-27：物理滚动 —— 只叠加速度，推进在 render 的 pump_scroll ✓
             phys.kick(0.0, -ev.wheelY() * 60.0)
             core.markFrameRedraw()

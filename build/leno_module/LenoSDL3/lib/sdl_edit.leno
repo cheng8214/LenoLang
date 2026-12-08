@@ -2270,7 +2270,8 @@ _drawBorder = opts.get("border", true)
                 if sx < 0 { sx = 0 }
                 if sx != scrollX { scrollX = sx; moved = true }
             }
-            if moved { core.noteWheelScroll() }
+            if moved { core.noteWheelScroll()
+            ev.consumeWheel() }
             return
         }
 

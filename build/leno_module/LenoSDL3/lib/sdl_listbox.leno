@@ -578,6 +578,7 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
             // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」（否则嵌在页面里时外层跟着滚 ✗）
             core.noteWheelScroll()
+            ev.consumeWheel()
             if snapRows {
                 // snap 模式：整行步进、无惯性（触摸板小增量先攒够一格）
                 wheelAcc = wheelAcc + ev.wheelY()

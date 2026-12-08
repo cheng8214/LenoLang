@@ -43,6 +43,18 @@ export func clearDismissHandled() { _dismissHandled = false }
 export func dismissHandled(): bool { return _dismissHandled }
 export func markDismissHandled() { _dismissHandled = true }
 
+// ==================== 滚轮"已消费"标记（★ 2026-12-08）====================
+// 统一的滚轮消费模型（第一步）：外层容器（ScrollView）在把自己滚起来之前，
+//   先问一句 `wheelConsumed()` —— 内层控件（下拉/列表/表格/编辑器…）真把这条滚轮
+//   用掉了就 `consumeWheel()`，外层就此打住。
+//   为什么还要保留旧的 noteWheelScroll 序号：老控件没迁完，两种机制并行跑才能零风险；
+//   迁完后序号机制可以删掉。
+//   ⚠ 与 dismiss 一样按"事件"清零（主循环派发前 clear），绝不跨事件残留。
+var _wheelHandled = false
+export func clearWheelHandled() { _wheelHandled = false }
+export func wheelHandled(): bool { return _wheelHandled }
+export func markWheelHandled() { _wheelHandled = true }
+
 func _geoMX(float v): float {
     if _geoX == 0.0 and _geoS == 1.0 { return v }
     return (v - _geoX) / _geoS
@@ -232,6 +244,11 @@ export struct Event {
     //   ⚠ 走 export 函数而不是直接 `_dismissHandled = true`：struct 方法里写模块级 var
     //     会让编译器在**某些 import 组合**下崩（0xC0000005，实测 app_text/app_widget 触发）
     func consumeDismiss() { markDismissHandled() }
+
+    // 声明"这条滚轮已经被我用掉了"（★ 2026-12-08）——
+    //   外层 ScrollView 据此不再跟着滚（比序号机制更直白，迁移期两者并存）
+    func consumeWheel() { markWheelHandled() }
+    func wheelConsumed(): bool { return wheelHandled() }
 
     // ==================== 鼠标事件 ====================
 

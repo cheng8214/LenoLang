@@ -293,6 +293,7 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
             if onWheel != null {
                 onWheel(lx, ly, dx, dy)
                 core.noteWheelScroll()
+            ev.consumeWheel()
             }
             core.markFrameRedraw()
         }
