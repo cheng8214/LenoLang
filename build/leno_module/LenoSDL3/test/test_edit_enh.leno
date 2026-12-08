@@ -45,6 +45,12 @@ func make_blocks(int n): string {
 // ================= ① 编程式 API + ② 查找（不依赖键盘，一次做完）=================
 func step_api() {
     var ed = gEd
+    // ★ 2026-12-09：多行 Edit 的 Tab 必须归自己缩进，不能被 Window 焦点链截走
+    //   （LenoIDE 代码编辑器按 Tab 没反应的实测根因；单行 Edit 仍要能 Tab 换焦点）
+    check(not ed.key_nav_enabled(), "多行 Edit 不把 Tab/Enter 交给窗口焦点链")
+    var oneLine = SDL3.createEdit({multiline: false})
+    check(oneLine.key_nav_enabled(), "单行 Edit 仍保留 Tab 换焦点 / Enter 提交")
+
     ed.set_text("line1\nline2\nline3")
     check(ed.get_line_count() == 3, "get_line_count = 3（" + _str(ed.get_line_count()) + "）")
     check(ed.get_text() == "line1\nline2\nline3", "set_text / get_text 往返一致")

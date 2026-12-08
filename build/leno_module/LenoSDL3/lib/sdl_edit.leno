@@ -1193,8 +1193,13 @@ _drawBorder = opts.get("border", true)
         core.markFrameRedraw()
     }
     func is_completion_open(): bool { return compItems.len() > 0 }
-    // ★ 2026-12-06：补全弹层开着时 ⇒ 窗口焦点链别截胡 Enter/Tab（↑↓/Enter/Tab 归补全）
-    func key_nav_enabled(): bool { return not is_completion_open() }
+    // ★ 2026-12-09：多行 Edit 必须自己接管 Tab / Shift+Tab / Enter / Space。
+    //   根因实测（LenoIDE 代码编辑器按 Tab 没反应）：Window._focusKey 在控件收到按键**之前**
+    //   就把 TAB 吃掉去 _moveFocus（见 sdl_window.leno:2077），Edit.process_ml 里写好的
+    //   indent_sel 根本没机会执行；而 key_nav_enabled() 原来对多行 Edit 也返回 true。
+    //   多行框的 Tab 是缩进、Enter 是换行、Space 是普通文本输入，都不该变成"窗口换焦点/激活"。
+    //   单行 Edit 仍保留 TAB 换焦点、Enter 提交的原语义；补全弹层开着时同样让控件自己处理。
+    func key_nav_enabled(): bool { return not multiline and not is_completion_open() }
     func completion_count(): int { return compItems.len() }
     func on_completion_pick(func(CompletionItem):void cb) { compPick = cb }
 
