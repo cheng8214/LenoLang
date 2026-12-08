@@ -459,8 +459,8 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
         float sbW = sb_width(), sbH = sb_height(), visW = w - pad * 2.0 - sbW, visH = h - pad * 2.0 - sbH
         if visH <= 0 { return }
         float gw = gutter_w()
-        float tw = visW - gw
-        if tw <= 0.0 { tw = 1.0 }
+        float twRaw = visW - gw          // 正文真实可用宽度（未做除零兜底）
+        float tw = if twRaw <= 0.0 then 1.0 else twRaw
 
         // 构建显示行表并定位光标所在显示行
         // ★ 自动换行也必须按 tw（扣竖条 + 行号栏）重排，否则右侧被滚动条压住 ⇒ 滚不到底 ✗
@@ -479,10 +479,17 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
 
         // 水平滚动（自动换行模式不横向滚动）
         if not wordWrap {
-            float curX = line_width_to(cursorLine, cursorCol)
-            if curX - scrollX > tw { scrollX = curX - tw + 4.0 }
-            if curX - scrollX < 0 { scrollX = curX - 4.0 }
-            if scrollX < 0 { scrollX = 0 }
+            // ★ 2026-12-08：**视口还没排好**（正文宽度 twRaw ≤ 0，首帧/被挤没时就是这种）
+            //   就不要算横向滚动 —— 上面把 tw 兜底成 1.0 只是为了不除零，拿它当"可见宽度"
+            //   会让"光标不在 0 列"一律触发横滚，scrollX 直接被顶成 curX。
+            //   等真布局完再算时，`curX - scrollX < 0 ⇒ scrollX = curX - 4` 只能把它拉回一点、
+            //   **回不到 0** ⇒ 表现就是"文件一打开就已经向右滚了一段，左边内容看不见"（LenoIDE 实测）。
+            if twRaw > 8.0 {
+                float curX = line_width_to(cursorLine, cursorCol)
+                if curX - scrollX > tw { scrollX = curX - tw + 4.0 }
+                if curX - scrollX < 0 { scrollX = curX - 4.0 }
+                if scrollX < 0 { scrollX = 0 }
+            }
         } else {
             scrollX = 0.0
         }
@@ -1021,6 +1028,15 @@ _drawBorder = opts.get("border", true)
         if changed { drDirty = true; invalidate_sb() }
     }
 
+    // ★ 2026-12-08 反哺：应用需要"打开文件时不要让列号把视图推到右边" ——
+    //   恢复上次光标位置（行 + 列）后，如果只在窄编辑器里，adjust_scroll 会把整行往左推，
+    //   左边内容看不见。这里给一个显式入口：只把**横向**偏移归零（竖向保持不变）。
+    func scroll_to_left() {
+        if scrollX == 0.0 { return }
+        scrollX = 0.0
+        core.markFrameRedraw()
+    }
+    func get_scroll_x(): float { return scrollX }
     func scroll_to_line(int li) {
         rebuild_lines()
         ensure_fold()

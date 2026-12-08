@@ -269,6 +269,9 @@ export struct UiWindow {
     // ★ 2026-12-08：真对话框窗口（load_ui_dialog）——OS 级弹窗；普通窗口/浮层为 null
     Window? dlgWin = null
     bool isDialogWin = false
+    // ★ 2026-12-08：对话框是**模态**还是**非模态**（.ui 里 "modal": false 就是非模态）
+    //   模态 = 独占输入（runModal，主窗口此时不响应）；非模态 = 独立窗口、主窗口照常可用
+    bool dlgModal = true
     bool _dlgOpen = false
     func():void dlgOnClose = null
     Dict[string, any] byId = {}
@@ -715,7 +718,16 @@ func _dialog_build(UiWindow ui) {
     float h = _num(doc.get("h", null), 260.0)
     ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
 
-    var dw = dlgw.createDialogWindow({title: title, w: _int(w), h: _int(h)})
+    // ★ 2026-12-08：模态 / 非模态由 .ui 的 "modal" 决定（缺省 = 模态，老 .ui 行为不变）。
+    //   模态：createDialogWindow + runModal（独占输入，主窗口此时不响应）
+    //   非模态：createModelessDialog + run()（独立窗口、进任务栏，主窗口照常可用）
+    bool modal = true
+    var mv = doc.get("modal", null)
+    if mv is bool => mb { modal = mb }
+    ui.dlgModal = modal
+    var dw = if modal
+             then dlgw.createDialogWindow({title: title, w: _int(w), h: _int(h)})
+             else dlgw.createModelessDialog({title: title, w: _int(w), h: _int(h)})
     if not dw.ok { return }
     ui.dlgWin = dw
     ui.win = dw
@@ -750,9 +762,18 @@ func _dialog_show(UiWindow ui) {
     if dv is Window => dw {
         if not dw.ok { return }
         ui._dlgOpen = true
-        dlgw.runModal(dw,
-            func(Event e): bool { return _dialog_event(ui, e) },
-            func(Renderer r) { r.clearColor(ui.bg) })
+        if ui.dlgModal {
+            // 模态：runModal 独占输入（主窗口此时不响应）
+            dlgw.runModal(dw,
+                func(Event e): bool { return _dialog_event(ui, e) },
+                func(Renderer r) { r.clearColor(ui.bg) })
+        } else {
+            // ★ 2026-12-08：非模态 —— 用普通 run()（主循环已在跑时它只"注册"窗口就返回，
+            //   不阻塞调用方）；事件/关闭收尾与模态共用 _dialog_event ✓
+            dw.run(
+                func(Event e): bool { return _dialog_event(ui, e) },
+                func(Renderer r) { r.clearColor(ui.bg) })
+        }
     }
 }
 
