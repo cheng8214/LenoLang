@@ -400,6 +400,7 @@ import "sdl_dialog.leno" as dlg
 import "sdl_colorpicker.leno" as cpk      // 颜色选择对话框（★ 2026-11-16 补，见下面的 pickColor）
 import "sdl_fontpicker.leno" as fpk      // 字体选择浮层（★ 2026-12-08）
 import "sdl_fontbox.leno" as fbx
+import "sdl_schema.leno" as sch       // ★ 控件属性单一来源（键/类型/默认值/枚举中文/作用域）
 use fbx.FontBox
 // ★ 2026-11-29：浮层对话框 —— 画在**主窗口客户区**里的模态面板，不建 OS 窗口
 //   两种形态：`{w, h, title}` = 居中卡片 / `{fullscreen: true}` = 铺满客户区（设置页）
@@ -509,6 +510,19 @@ export func font_files(): Array[string] { return fpk.font_files() }
 // 字体框：显示用选中字体渲染的样例文字，点一下由应用弹 pickFontOverlay（与颜色色块同用法）
 export func createFontBox(Dict opts): FontBox { return fbx.createFontBox(opts) }
 
+
+// ==================== 控件属性 schema（★ 2026-12-08 单一来源）====================
+// sdl_ui 的 .ui 加载、LenoIDE 设计器的属性行/默认值/中文名、文档 都从这里派生。
+// 别在别处再抄一份键表/默认值 —— 那正是这次整治的"漂移"根源。
+export func schema_keys(string typ): Array[string] { return sch.keys_of(typ) }
+export func schema_has(string typ, string key): bool { return sch.has_key(typ, key) }
+export func schema_scope(string typ, string key): string { return sch.key_scope(typ, key) }
+export func schema_def(string typ, string key): string { return sch.key_def(typ, key) }
+export func schema_typed_kind(string typ, string key): string { return sch.typed_kind(typ, key) }
+export func schema_kind(string key): string { return sch.key_kind(key) }
+export func schema_label(string key): string { return sch.key_label(key) }
+export func schema_choices(string key): Array[string] { return sch.key_choices(key) }
+export func schema_choice_labels(string key): Array[string] { return sch.key_choice_labels(key) }
 
 // ==================== 重新导出类型别名 ====================
 

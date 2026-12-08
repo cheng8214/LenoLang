@@ -1,0 +1,730 @@
+// sdl_schema.leno —— **控件属性单一来源**（★ 2026-12-08）
+// ----------------------------------------------------------------------------
+// 为什么要有它：键表/默认值/枚举中文原来在 4 个地方各写一份（框架 set()、
+//   SDL3 的 @optkeys、sdl_ui 的加载白名单、LenoIDE 设计器的属性表），必然漂移 ⇒
+//   缺键、默认值写错、面板比手写少、truncate 类型错、align_box 语义漂移……全从这里来 ✗
+// 现在只维护这一份：.ui 加载（sdl_ui）、设计器属性行/默认值/中文名、文档 都从它派生。
+//
+// 键/默认值由 tools/gen_schema.py 从框架源码生成；改默认值先改控件源码再重跑脚本。
+export struct KeySpec {
+    string name = ""
+    string kind = "float"      // float / int / bool / string / color / array / dict
+    string def = ""            // 未写进 .ui 时的默认值（显示用；颜色由面板按主题解析）
+    string label = ""          // 属性页中文名
+    string scope = "widget"    // widget=createXxx / size=w,h / layout=add() / data / meta / both
+    Array[string] choices = []
+    Array[string] labels = []
+}
+
+export struct ControlSpec {
+    string typ = ""
+    Array[KeySpec] keys = []
+}
+
+func _k(string name, string kind, string def, string label, string scope): KeySpec {
+    KeySpec s = new KeySpec()
+    s.name = name; s.kind = kind; s.def = def; s.label = label; s.scope = scope
+    return s
+}
+func _e(string name, string def, string label, string scope, Array[string] ch, Array[string] lbs): KeySpec {
+    KeySpec s = _k(name, "int", def, label, scope)
+    s.choices = ch; s.labels = lbs
+    return s
+}
+
+Array[ControlSpec] _SPECS = [
+    new ControlSpec(typ = "Window", keys = [
+        _k("title", "string", "", "标题", "widget"),
+        _k("w", "float", "800", "宽", "size"),
+        _k("h", "float", "600", "高", "size"),
+        _k("bg", "color", "", "背景色", "widget"),
+        _k("resizable", "bool", "true", "resizable", "widget"),
+    ]),
+    new ControlSpec(typ = "CheckBox", keys = [
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("box", "int", "22", "选框尺寸", "widget"),
+        _k("checked", "bool", "false", "选中", "widget"),
+        _k("checked_color", "color", "", "checked_color", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("gap", "float", "8", "间距", "widget"),
+        _k("text", "string", "", "文本", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("unchecked_color", "color", "", "unchecked_color", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "", "宽", "size"),
+        _k("h", "float", "", "高", "size"),
+    ]),
+    new ControlSpec(typ = "Button", keys = [
+        _e("align", "1", "对齐", "both", ["0", "1", "2", "3"], ["0 起始", "1 居中", "2 末尾", "3 撑满"]),
+        _k("background", "bool", "true", "background", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("bg_image", "string", "", "bg_image", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "40", "高", "size"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("image_alpha", "int", "255", "图片透明度", "widget"),
+        _k("image_gap", "float", "6", "图片间距", "widget"),
+        _e("image_mode", "0", "图片模式", "widget", ["0", "1", "2"], ["0 完整显示", "1 拉伸填满", "2 覆盖填满"]),
+        _k("image_path", "string", "", "图片路径", "widget"),
+        _k("image_path_disabled", "string", "", "image_path_disabled", "widget"),
+        _k("image_path_hover", "string", "", "image_path_hover", "widget"),
+        _k("image_path_pressed", "string", "", "image_path_pressed", "widget"),
+        _k("image_pos", "string", "left", "image_pos", "widget"),
+        _k("image_size", "float", "0", "图标尺寸", "widget"),
+        _k("image_tint", "float", "", "image_tint", "widget"),
+        _k("padding", "float", "0", "内边距", "widget"),
+        _k("pressed_color", "color", "", "pressed_color", "widget"),
+        _k("radius", "float", "6", "圆角", "widget"),
+        _k("select_bar_color", "color", "", "select_bar_color", "widget"),
+        _k("select_bar_pad_y", "float", "6", "select_bar_pad_y", "widget"),
+        _k("select_bar_w", "float", "0", "select_bar_w", "widget"),
+        _k("selected", "bool", "", "selected", "widget"),
+        _k("shadow", "bool", "true", "阴影", "widget"),
+        _k("text", "string", "", "文本", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("text_offset_y", "float", "0", "text_offset_y", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "100", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _e("style", "", "风格", "widget", ["", "primary", "danger", "success", "warning", "dark"], ["默认（无样式）", "primary", "danger", "success", "warning", "dark"]),
+    ]),
+    new ControlSpec(typ = "Label", keys = [
+        _k("text", "string", "", "文本", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "", "宽", "size"),
+        _k("h", "float", "", "高", "size"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _e("cursor", "-1", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("hover_shift", "float", "0", "悬停位移", "widget"),
+        _e("align", "0", "对齐", "both", ["0", "1", "2", "3"], ["0 起始", "1 居中", "2 末尾", "3 撑满"]),
+        _k("align_box", "bool", "true", "对齐基准", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("max_w", "float", "0", "最大宽", "widget"),
+        _e("truncate", "0", "截断", "widget", ["0", "1", "2"], ["0 不截断", "1 省略号", "2 滚动"]),
+        _k("scroll_always", "bool", "false", "常滚动", "widget"),
+        _k("wrap", "bool", "false", "自动换行", "widget"),
+        _k("wrap_w", "float", "0", "折行宽", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+    ]),
+    new ControlSpec(typ = "Edit", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("draw_bg", "bool", "true", "draw_bg", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("focus_color", "color", "", "focus_color", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "36", "高", "size"),
+        _k("multiline", "bool", "false", "多行", "widget"),
+        _k("pad_x", "float", "8", "内边距X", "widget"),
+        _k("password", "bool", "false", "密码", "widget"),
+        _k("placeholder", "string", "", "占位", "widget"),
+        _k("placeholder_color", "color", "", "placeholder_color", "widget"),
+        _k("radius", "float", "5", "圆角", "widget"),
+        _k("readonly", "bool", "false", "只读", "widget"),
+        _k("text", "string", "", "文本", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "180", "宽", "size"),
+        _k("wordWrap", "bool", "false", "wordWrap", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("line_numbers", "bool", "false", "line_numbers", "widget"),
+        _k("gutter_text_color", "color", "", "gutter_text_color", "widget"),
+        _k("color_swatches", "bool", "false", "color_swatches", "widget"),
+        _k("tab_size", "float", "4", "tab_size", "widget"),
+        _k("soft_tabs", "bool", "true", "soft_tabs", "widget"),
+        _k("auto_indent", "bool", "false", "auto_indent", "widget"),
+        _k("auto_pairs", "bool", "false", "auto_pairs", "widget"),
+        _k("current_line", "bool", "false", "current_line", "widget"),
+        _k("indent_guides", "bool", "false", "indent_guides", "widget"),
+        _k("fold_arrows", "bool", "false", "fold_arrows", "widget"),
+        _k("comment_prefix", "string", "//", "comment_prefix", "widget"),
+        _k("bracket_color", "bool", "false", "bracket_color", "widget"),
+        _k("placeholder_always", "bool", "false", "placeholder_always", "widget"),
+    ]),
+    new ControlSpec(typ = "RadioButton", keys = [
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("box", "int", "22", "选框尺寸", "widget"),
+        _k("checked", "bool", "false", "选中", "widget"),
+        _k("checked_color", "color", "", "checked_color", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("gap", "float", "8", "间距", "widget"),
+        _k("group", "string", "default", "分组", "widget"),
+        _k("text", "string", "", "文本", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("unchecked_color", "color", "", "unchecked_color", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "", "宽", "size"),
+        _k("h", "float", "", "高", "size"),
+    ]),
+    new ControlSpec(typ = "Toggle", keys = [
+        _k("anim", "bool", "true", "anim", "widget"),
+        _k("anim_speed", "float", "12", "anim_speed", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "28", "高", "size"),
+        _k("off_color", "color", "", "off_color", "widget"),
+        _k("on", "bool", "false", "开启", "widget"),
+        _k("on_color", "color", "", "on_color", "widget"),
+        _k("text", "string", "", "文本", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "52", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "Slider", keys = [
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("fill_color", "color", "", "fill_color", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "24", "高", "size"),
+        _k("max", "float", "100", "最大值", "widget"),
+        _k("min", "float", "0", "最小值", "widget"),
+        _k("show_value", "bool", "true", "显示数值", "widget"),
+        _k("step", "float", "0", "步长", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("thumb_color", "color", "", "thumb_color", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("track_color", "color", "", "track_color", "widget"),
+        _k("value", "float", "0", "当前值", "widget"),
+        _k("vertical", "bool", "false", "垂直", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "ProgressBar", keys = [
+        _k("anim_speed", "float", "12", "anim_speed", "widget"),
+        _k("clickable", "bool", "false", "clickable", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("fill_color", "color", "", "fill_color", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "20", "高", "size"),
+        _k("hit_pad_y", "float", "0", "hit_pad_y", "widget"),
+        _k("max", "float", "100", "最大值", "widget"),
+        _k("min", "float", "0", "最小值", "widget"),
+        _k("show_text", "bool", "true", "显示文字", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("track_color", "color", "", "track_color", "widget"),
+        _k("value", "float", "0", "当前值", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "ListBox", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "200", "高", "size"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("image_gap", "float", "4", "图片间距", "widget"),
+        _k("image_pad", "float", "6", "image_pad", "widget"),
+        _k("image_path", "string", "", "图片路径", "widget"),
+        _k("image_size", "float", "0", "图标尺寸", "widget"),
+        _k("item_h", "float", "24", "行高", "widget"),
+        _k("items", "array", "", "选项", "data"),
+        _e("mode", "0", "模式", "widget", ["0", "1"], ["0 单选", "1 多选"]),
+        _k("scroll_color", "color", "", "scroll_color", "widget"),
+        _k("bar_auto_hide", "bool", "true", "滚动条自动隐藏", "widget"),
+        _k("bar_hover_color", "color", "", "bar_hover_color", "widget"),
+        _k("sel_color", "color", "", "选中色", "widget"),
+        _k("selected", "int", "", "selected", "widget"),
+        _k("snap", "bool", "false", "snap", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "ComboBox", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("editable", "bool", "false", "editable", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "30", "高", "size"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("icon", "float", "", "icon", "widget"),
+        _k("icon_gap", "float", "6", "icon_gap", "widget"),
+        _k("icon_size", "float", "16", "icon_size", "widget"),
+        _k("image_gap", "float", "6", "图片间距", "widget"),
+        _k("image_size", "float", "16", "图标尺寸", "widget"),
+        _k("item_h", "float", "24", "行高", "widget"),
+        _k("items", "array", "", "选项", "data"),
+        _k("placeholder", "string", "请选择", "占位", "widget"),
+        _k("placeholder_color", "color", "", "placeholder_color", "widget"),
+        _k("pad_x", "float", "4", "内边距X", "widget"),
+        _k("popup_h", "float", "200", "popup_h", "widget"),
+        _k("show_arrow", "bool", "true", "显示箭头", "widget"),
+        _k("radius", "float", "6", "圆角", "widget"),
+        _k("scroll_color", "color", "", "scroll_color", "widget"),
+        _k("bar_auto_hide", "bool", "false", "滚动条自动隐藏", "widget"),
+        _k("bar_hover_color", "color", "", "bar_hover_color", "widget"),
+        _k("sel_color", "color", "", "选中色", "widget"),
+        _k("selected", "int", "-1", "selected", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "Panel", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_alpha", "int", "220", "边框透明度", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("clip", "bool", "true", "clip", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("h", "float", "150", "高", "size"),
+        _k("radius", "float", "8", "圆角", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "TabControl", keys = [
+        _k("accent_color", "color", "", "accent_color", "widget"),
+        _k("active", "int", "0", "选中页", "widget"),
+        _k("active_color", "color", "", "激活色", "widget"),
+        _k("active_text_color", "color", "", "active_text_color", "widget"),
+        _k("bar_color", "color", "", "bar_color", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("clip", "bool", "true", "clip", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "300", "高", "size"),
+        _k("show_header", "bool", "true", "show_header", "widget"),
+        _k("tab_color", "color", "", "页签底色", "widget"),
+        _k("tab_h", "float", "32", "页签高", "widget"),
+        _k("tab_icon_size", "float", "16", "tab_icon_size", "widget"),
+        _k("tab_radius", "float", "8", "页签圆角", "widget"),
+        _k("tab_fill", "bool", "false", "tab_fill", "widget"),
+        _k("tabs", "array", "", "页签", "data"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("underline", "bool", "true", "下划线", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "400", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("closable", "bool", "false", "可关闭", "widget"),
+        _k("close_color", "color", "", "close_color", "widget"),
+        _k("close_hover_color", "color", "", "close_hover_color", "widget"),
+    ]),
+    new ControlSpec(typ = "SpinBox", keys = [
+        _k("arrow_color", "color", "", "arrow_color", "widget"),
+        _k("arrow_w", "float", "20", "arrow_w", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("decimals", "int", "2", "小数位", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("focus_color", "color", "", "focus_color", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _k("h", "float", "34", "高", "size"),
+        _k("int_mode", "bool", "false", "整数模式", "widget"),
+        _k("max", "float", "100", "最大值", "widget"),
+        _k("min", "float", "0", "最小值", "widget"),
+        _k("placeholder", "string", "", "占位", "widget"),
+        _k("step", "float", "1", "步长", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("value", "float", "0", "当前值", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "140", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "ScrollView", keys = [
+        _k("bar_color", "color", "", "bar_color", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_alpha", "int", "200", "边框透明度", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("content_h", "float", "-1", "content_h", "widget"),
+        _k("content_w", "float", "-1", "content_w", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("fit_h", "bool", "false", "高度跟随", "widget"),
+        _k("fit_w", "bool", "false", "宽度跟随", "widget"),
+        _k("h", "float", "200", "高", "size"),
+        _k("radius", "float", "8", "圆角", "widget"),
+        _k("step", "float", "48", "步长", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "300", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("bar_auto_hide", "bool", "true", "滚动条自动隐藏", "widget"),
+        _k("bar_hover_color", "color", "", "bar_hover_color", "widget"),
+        _k("bar_w", "float", "12", "滚动条宽", "widget"),
+        _k("friction", "float", "0.88", "friction", "widget"),
+        _k("drag_friction", "float", "0.94", "drag_friction", "widget"),
+    ]),
+    new ControlSpec(typ = "ImageView", keys = [
+        _k("alpha", "float", "255", "透明度", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "false", "边框", "widget"),
+        _k("border_alpha", "int", "200", "边框透明度", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _e("cursor", "-1", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("h", "float", "100", "高", "size"),
+        _e("image_mode", "0", "图片模式", "widget", ["0", "1", "2"], ["0 完整显示", "1 拉伸填满", "2 覆盖填满"]),
+        _k("image_path", "string", "", "图片路径", "widget"),
+        _k("image_tint", "float", "", "image_tint", "widget"),
+        _k("overlay_hover_only", "bool", "true", "overlay_hover_only", "widget"),
+        _k("overlay_path", "string", "", "overlay_path", "widget"),
+        _k("overlay_scale", "float", "0.5", "overlay_scale", "widget"),
+        _k("overlay_size", "float", "0", "overlay_size", "widget"),
+        _k("radius", "float", "0", "圆角", "widget"),
+        _k("rotation", "float", "0", "rotation", "widget"),
+        _k("spin", "float", "0", "spin", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("upscale", "bool", "true", "upscale", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "100", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "Separator", keys = [
+        _k("alpha", "float", "200", "透明度", "widget"),
+        _k("color", "color", "", "颜色", "widget"),
+        _e("dir", "Separator.HORIZONTAL", "dir", "widget", ["0", "1"], ["0 水平", "1 垂直"]),
+        _k("h", "float", "200", "高", "size"),
+        _k("margin", "float", "0", "边距", "widget"),
+        _k("thickness", "float", "1", "线宽", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "200", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "LinkButton", keys = [
+        _k("color", "color", "", "颜色", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("text", "string", "Link", "文本", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("underline", "bool", "true", "下划线", "widget"),
+        _k("underline_hover", "bool", "false", "underline_hover", "widget"),
+        _k("url", "string", "", "链接", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("visited", "bool", "false", "visited", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "", "宽", "size"),
+        _k("h", "float", "", "高", "size"),
+    ]),
+    new ControlSpec(typ = "RingProgress", keys = [
+        _k("anim_speed", "float", "6", "anim_speed", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("fill_color", "color", "", "fill_color", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "18", "字号", "widget"),
+        _e("mode", "idle", "模式", "widget", ["idle", "sweep", "value"], ["idle 静止", "sweep 扫动", "value 进度"]),
+        _k("show_text", "bool", "true", "显示文字", "widget"),
+        _k("size", "float", "220", "size", "widget"),
+        _k("sub_font_size", "float", "12", "sub_font_size", "widget"),
+        _k("sweep_speed", "float", "150", "sweep_speed", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("thickness", "float", "16", "线宽", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("track_color", "color", "", "track_color", "widget"),
+        _k("value", "float", "0", "当前值", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "", "宽", "size"),
+        _k("h", "float", "", "高", "size"),
+    ]),
+    new ControlSpec(typ = "GroupBox", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border_alpha", "int", "200", "边框透明度", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("clip", "bool", "true", "clip", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _k("font_size", "float", "14", "字号", "widget"),
+        _e("font_style", "0", "字形", "widget", ["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
+        _k("h", "float", "200", "高", "size"),
+        _k("radius", "float", "8", "圆角", "widget"),
+        _k("title", "string", "Group", "标题", "widget"),
+        _k("title_color", "color", "", "title_color", "widget"),
+        _k("title_pad", "float", "8", "标题内边距", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "300", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "Card", keys = [
+        _k("auto_h", "bool", "false", "auto_h", "widget"),
+        _k("badge", "string", "", "badge", "widget"),
+        _k("bare", "bool", "false", "bare", "widget"),
+        _k("badge_bg", "float", "", "badge_bg", "widget"),
+        _k("badge_color", "color", "", "badge_color", "widget"),
+        _k("badge_icon", "string", "", "badge_icon", "widget"),
+        _k("badge_pos", "float", "BADGE_RT", "badge_pos", "widget"),
+        _k("badge_size", "float", "12", "badge_size", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "false", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("border_selected_color", "color", "", "border_selected_color", "widget"),
+        _k("content_bg", "float", "", "content_bg", "widget"),
+        _k("content_click_through", "bool", "false", "content_click_through", "widget"),
+        _k("content_clip", "bool", "false", "content_clip", "widget"),
+        _k("content_h", "float", "0", "content_h", "widget"),
+        _k("content_pad", "float", "8", "content_pad", "widget"),
+        _e("cursor", "11", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("gap", "float", "7", "间距", "widget"),
+        _k("h", "float", "310", "高", "size"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("hover_lift", "float", "0", "hover_lift", "widget"),
+        _k("image_aspect", "float", "1.45", "image_aspect", "widget"),
+        _k("image_bg", "float", "", "image_bg", "widget"),
+        _k("image_h", "float", "0", "图片高", "widget"),
+        _e("image_mode", "2", "图片模式", "widget", ["0", "1", "2"], ["0 完整显示", "1 拉伸填满", "2 覆盖填满"]),
+        _k("image_path", "string", "", "图片路径", "widget"),
+        _k("image_radius", "float", "0", "image_radius", "widget"),
+        _k("image_tint", "float", "", "image_tint", "widget"),
+        _k("pad", "float", "0", "pad", "widget"),
+        _k("pressed_color", "color", "", "pressed_color", "widget"),
+        _k("radius", "float", "10", "圆角", "widget"),
+        _k("selected", "int", "false", "selected", "widget"),
+        _k("sel_color", "color", "", "选中色", "widget"),
+        _k("subtitle", "string", "", "副标题", "widget"),
+        _k("subtitle_color", "color", "", "subtitle_color", "widget"),
+        _k("subtitle_size", "float", "12", "副标题字号", "widget"),
+        _k("text_align", "float", "0", "text_align", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("tip", "string", "", "悬停提示", "widget"),
+        _k("title", "string", "", "标题", "widget"),
+        _k("title_bold", "bool", "true", "title_bold", "widget"),
+        _k("title_size", "float", "14", "标题字号", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "180", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "Canvas", keys = [
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("border", "bool", "true", "边框", "widget"),
+        _k("border_color", "color", "", "边框色", "widget"),
+        _k("border_w", "float", "1", "border_w", "widget"),
+        _k("clip", "bool", "true", "clip", "widget"),
+        _e("cursor", "3", "光标", "widget", ["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"], ["不改（-1）", "默认箭头", "文本 I", "等待", "十字", "进度", "左上右下缩放", "右上左下缩放", "水平缩放", "垂直缩放", "移动", "禁止", "手型"]),
+        _k("enabled", "bool", "true", "启用", "widget"),
+        _k("focus_border", "bool", "true", "focus_border", "widget"),
+        _k("focus_color", "color", "", "focus_color", "widget"),
+        _k("focusable", "bool", "true", "focusable", "widget"),
+        _k("h", "float", "300", "高", "size"),
+        _k("pad", "float", "0", "pad", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("w", "float", "400", "宽", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+    ]),
+    new ControlSpec(typ = "HBox", keys = [
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "300", "宽", "size"),
+        _k("h", "float", "40", "高", "size"),
+        _k("pad_x", "float", "8", "内边距X", "widget"),
+        _k("pad_y", "float", "8", "内边距Y", "widget"),
+        _k("padTop", "float", "-1", "padTop", "widget"),
+        _k("padBottom", "float", "-1", "padBottom", "widget"),
+        _k("padLeft", "float", "-1", "padLeft", "widget"),
+        _k("padRight", "float", "-1", "padRight", "widget"),
+        _k("spacing", "float", "6", "间距", "widget"),
+        _k("justify", "int", "0", "justify", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("bg_radius", "float", "0", "bg_radius", "widget"),
+        _k("clip", "bool", "false", "clip", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+    ]),
+    new ControlSpec(typ = "VBox", keys = [
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "300", "宽", "size"),
+        _k("h", "float", "40", "高", "size"),
+        _k("pad_x", "float", "8", "内边距X", "widget"),
+        _k("pad_y", "float", "8", "内边距Y", "widget"),
+        _k("padTop", "float", "-1", "padTop", "widget"),
+        _k("padBottom", "float", "-1", "padBottom", "widget"),
+        _k("padLeft", "float", "-1", "padLeft", "widget"),
+        _k("padRight", "float", "-1", "padRight", "widget"),
+        _k("spacing", "float", "6", "间距", "widget"),
+        _k("justify", "int", "0", "justify", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("bg_radius", "float", "0", "bg_radius", "widget"),
+        _k("clip", "bool", "false", "clip", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+    ]),
+    new ControlSpec(typ = "AnchorBox", keys = [
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("w", "float", "300", "宽", "size"),
+        _k("h", "float", "40", "高", "size"),
+        _k("pad_x", "float", "8", "内边距X", "widget"),
+        _k("pad_y", "float", "8", "内边距Y", "widget"),
+        _k("padTop", "float", "-1", "padTop", "widget"),
+        _k("padBottom", "float", "-1", "padBottom", "widget"),
+        _k("padLeft", "float", "-1", "padLeft", "widget"),
+        _k("padRight", "float", "-1", "padRight", "widget"),
+        _k("spacing", "float", "6", "间距", "widget"),
+        _k("justify", "int", "0", "justify", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("bg_radius", "float", "0", "bg_radius", "widget"),
+        _k("clip", "bool", "false", "clip", "widget"),
+        _k("visible", "bool", "true", "可见", "widget"),
+        _k("enabled", "bool", "true", "启用", "widget"),
+    ]),
+]
+
+// ==================== 查询 ====================
+export func spec_of(string typ): ControlSpec? {
+    for _SPECS to s { if s.typ == typ { return s } }
+    return null
+}
+export func keys_of(string typ): Array[string] {
+    Array[string] out = []
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to k { out.add(k.name) }
+        return out
+    }
+    return out
+}
+
+
+// ---- 按类型查询（.ui 加载 / 属性页都走这些）----
+export func has_key(string typ, string key): bool {
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to k { if k.name == key { return true } }
+        return false
+    }
+    return false
+}
+export func key_scope(string typ, string key): string {
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to k { if k.name == key { return k.scope } }
+        return ""
+    }
+    return ""
+}
+export func key_def(string typ, string key): string {
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to k { if k.name == key { return k.def } }
+        return ""
+    }
+    return ""
+}
+export func typed_kind(string typ, string key): string {
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to k { if k.name == key { return k.kind } }
+        return ""
+    }
+    return ""
+}
+Dict[string, string] _KIND = {}
+Dict[string, string] _LABEL = {}
+Dict[string, Array[string]] _CH = {}
+Dict[string, Array[string]] _LB = {}
+bool _metaReady = false
+
+func _build_meta() {
+    if _metaReady { return }
+    _metaReady = true
+    for _SPECS to s {
+        for s.keys to k {
+            if not _KIND.has(k.name) { _KIND.set(k.name, k.kind) }
+            if not _LABEL.has(k.name) and k.label != "" { _LABEL.set(k.name, k.label) }
+            if k.choices.len() > 0 and not _CH.has(k.name) { _CH.set(k.name, k.choices); _LB.set(k.name, k.labels) }
+        }
+    }
+}
+
+export func key_kind(string k): string {
+    _build_meta()
+    return _KIND.get(k, "string")
+}
+export func key_label(string k): string {
+    _build_meta()
+    return _LABEL.get(k, k)
+}
+export func key_choices(string k): Array[string] {
+    _build_meta()
+    if _CH.has(k) { return _CH[k] }
+    return []
+}
+export func key_choice_labels(string k): Array[string] {
+    _build_meta()
+    if _LB.has(k) { return _LB[k] }
+    return []
+}

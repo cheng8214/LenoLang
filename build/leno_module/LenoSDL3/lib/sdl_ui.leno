@@ -33,6 +33,7 @@ use core.(Color, WindowFlag)
 import "sdl_window.leno" as wnd
 use wnd.(Window)
 import "sdl_widget.leno" as wgt
+import "sdl_schema.leno" as sch       // ★ 控件属性单一来源（键/类型/作用域）
 use wgt.Widget
 import "sdl_button.leno" as btn
 use btn.Button
@@ -125,42 +126,41 @@ func _num(any v, float def): float {
 // ★ 2026-12-06：键表按各 `createXxx` 的 `@optkeys`（见 SDL3.leno）**放宽到标量全集** ——
 //   LenoIDE 设计器可以在属性页给控件新增/修改这些键；这里不认的键，写进 .ui 也不会生效，
 //   那就成了"设计器改了、跑起来没变化"（等于骗人）。数组键（items/tabs）单独处理。
+// 建控件用的 opts —— ★ 2026-12-08：**完全由 sdl_schema 决定**（不再手抄白名单）
+//   · scope=widget/both 的键进 createXxx；按 kind 转成 int/float/bool/string/color
+//   · scope=size（w/h）由 _build_children 创建后 set_size（Label/Button 传 w 会警告）
+//   · scope=data（items/tabs）单独处理；scope=layout（basis/grow/…）走 _add_opts
+//   · "style" 是 .ui 的按钮样式键 ⇒ 映射回 createButton 的 type
 func _widget_opts(Dict d): Dict[string, any] {
     Dict[string, any] o = {}
-    // ⚠ w/h 不进 create 的 opts：Label/Button 会警告"布局尺寸请写在 add(...) 里"，
-    //   这里改成创建后 set_size（尺寸对绝对定位的控件同样有效）
-    for ["x", "y", "font_size", "radius", "spacing", "pad_x", "pad_y",
-         "min", "max", "value", "step", "item_h", "bar_w", "tab_h", "thickness",
-         "margin", "size", "alpha", "gap", "pad", "title_pad", "image_h",
-         "title_size", "subtitle_size", "border_alpha", "max_w",
-         "font_style", "image_mode", "image_size",
-         "hover_shift", "wrap_w"] to k {
-        if d.has(k) { o.set(k, _num(d.get(k, null), 0.0)) }
+    string typ = _str(d.get("type", ""))
+    for d.keys() to kk {
+        string k = _str(kk)
+        if k == "type" or k == "w" or k == "h" or k == "children" or k == "on" or k == "id" { continue }
+        // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"
+        if k == "style" { o.set("type", _str(d.get(k, ""))); continue }
+        string scope = sch.key_scope(typ, k)
+        if scope != "widget" and scope != "both" { continue }   // layout/data/meta/size 都不进 create
+        string kind = sch.typed_kind(typ, k)
+        if kind == "int" {
+            o.set(k, _int(_num(d.get(k, null), 0.0)))
+        } eif kind == "float" {
+            o.set(k, _num(d.get(k, null), 0.0))
+        } eif kind == "bool" {
+            // 只收真布尔（老行为：字符串 "true" 不当布尔用 ✓）
+            if d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
+        } eif kind == "color" {
+            Color c = parse_color(d.get(k, null), 0)
+            if c != 0 { o.set(k, c) }
+        } eif kind == "string" {
+            o.set(k, _str(d.get(k, "")))
+        }
+        // array/dict（items/tabs/on）单独处理
     }
-    for ["selected", "cols", "tab_size", "align", "active", "decimals",
-         "cursor", "truncate"] to k {
-        if d.has(k) { o.set(k, _int(_num(d.get(k, null), 0.0))) }
-    }
-    for ["text", "title", "placeholder", "tip", "image_path", "subtitle", "url", "group",
-         "font_path"] to k {
-        if d.has(k) { o.set(k, _str(d.get(k, ""))) }
-    }
-    // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"，
-    //   这里再映射回 createButton 的 type（否则 JSON 里出现两个 type，后者会把控件类型吃掉）
-    if d.has("style") { o.set("type", _str(d.get("style", ""))) }
-    // ⚠ 这里**故意不收 "on"**：它在 .ui 里是 Dict（事件 → handler 名），不是控件布尔属性；
-    //   真要混进来，createXxx 会拿一个 Dict 当 bool 用。绑定统一走 UiWindow.bind。
     // ★ 2026-12-08：`.ui` 的 x/y/w/h 是**控件框坐标** ⇒ Label 的 居中/靠右 必须按框宽算
     //   （手写代码里 Label 的 x 是文字锚点，给固定宽度的标签设居中会跑到框左边 ✗）。
     //   只在 .ui 场景默认打开 align_box；手写 createLabel 保持锚点语义 ⇒ 老程序零变化 ✓
-    if _str(d.get("type", "")) == "Label" and d.has("align") { o.set("align_box", true) }
-    for ["checked", "wrap", "clip", "readonly", "multiline", "password",
-         "soft_tabs", "border", "visible", "enabled", "shadow", "underline",
-         "underline_hover", "visited", "closable", "tab_fill", "show_text",
-         "show_value", "vertical", "int_mode", "fit_w", "fit_h", "bar_auto_hide",
-         "anim", "upscale", "scroll_always", "editable", "align_box"] to k {
-        if d.has(k) and d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
-    }
+    if typ == "Label" and d.has("align") { o.set("align_box", true) }
     // 数组键：ComboBox / ListBox 的 items、TabControl 的 tabs
     for ["items", "tabs"] to ak {
         if not d.has(ak) { continue }
@@ -171,16 +171,6 @@ func _widget_opts(Dict d): Dict[string, any] {
                 if e is string { arr.add(e as string) } else { arr.add(_str(e)) }
             }
             o.set(ak, arr)
-        }
-    }
-    for ["bg_color", "text_color", "border_color", "hover_color", "active_color",
-         "tab_color", "active_text_color", "sel_color", "track_color",
-         "fill_color", "thumb_color", "title_color", "on_color", "off_color",
-         "checked_color", "unchecked_color", "pressed_color", "placeholder_color",
-         "color"] to k {
-        if d.has(k) {
-            Color c = parse_color(d.get(k, null), 0)
-            if c != 0 { o.set(k, c) }
         }
     }
     return o
