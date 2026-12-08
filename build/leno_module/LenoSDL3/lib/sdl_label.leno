@@ -30,6 +30,11 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
     Font? _font                  // 字体缓存
     pri Color txtColor = #FFFFFFFF  // 文字色
     pri int textAlign = ALIGN_LEFT          // 对齐（ALIGN_LEFT/CENTER/RIGHT）
+    // ★ 2026-12-08：对齐口径开关，**默认 false = 老行为**（x 是锚点）：
+    //   false ⇒ 居中时 x 是文字中心、靠右时 x 是文字右缘（手写代码一直这么用，零变化 ✓）
+    //   true  ⇒ x 是**控件框左**，按框宽 `_w` 居中/靠右（.ui 的 x/y/w/h 是框坐标 ⇒ 必须这样）
+    //   .ui 加载器与 LenoIDE 设计器预览会给 Label 自动带 align_box: true；手写 createLabel 不受影响 ✓
+    pri bool alignBox = false
     float _w = 0.0; float _h = 16.0  // 缓存自然尺寸（供布局使用）
     bool _loaded = false
     bool visible = true
@@ -107,6 +112,7 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
 
         // 对齐
         textAlign = opts.get("align", ALIGN_LEFT)
+        alignBox = opts.get("align_box", false)
 
         ensure_font()
         if _font.ok {
@@ -235,6 +241,7 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
         relayout_lines()         // 加粗会改字宽 ⇒ 重排 ✓
     }
     func set_align(int a) { textAlign = a }
+    func set_align_box(bool b) { alignBox = b }
     func set_tip(string t) { _tip = t }
     func set_visible(bool v) { visible = v }
     func is_visible(): bool { return visible }
@@ -428,9 +435,8 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
             for lines.len() to i {
                 string ln = lines[i]
                 var[float, float](lw, _lh2) = _font.measureString(ln)
-                float dx = x                     // `align` 语义与单行一致：x 是锚点 ✓
-                if textAlign == ALIGN_CENTER { dx = x - lw / 2.0 }
-                if textAlign == ALIGN_RIGHT { dx = x - lw }
+                // 对齐口径见 align_dx（默认 x 是锚点；.ui 走框内对齐）
+                float dx = align_dx(lw)
                 r.drawText(_font, ln, dx, y0 + lh * _float(i), tcol)
             }
             return
@@ -443,9 +449,7 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
             float hs = if hover and hoverShift > 0.0 then hoverShift else 0.0
             if msw <= lim {
                 // 不需要截断，正常绘制
-                float drawX = x + hs
-                if textAlign == ALIGN_CENTER { drawX = x - msw / 2.0 + hs }
-                if textAlign == ALIGN_RIGHT { drawX = x - msw + hs }
+                float drawX = align_dx(msw) + hs
                 r.drawText(_font, text, drawX, textDrawY(), tcol)
                 return
             }
@@ -463,9 +467,7 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
             float msw = textWidth()
             if msw <= lim {
                 // 不需要滚动，正常绘制
-                float drawX = x
-                if textAlign == ALIGN_CENTER { drawX = x - msw / 2.0 }
-                if textAlign == ALIGN_RIGHT { drawX = x - msw }
+                float drawX = align_dx(msw)
                 r.drawText(_font, text, drawX, textDrawY(), tcol)
                 return
             }
@@ -519,16 +521,30 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
 
         // ── 普通绘制 ──
         float msw = textWidth()
-        float drawX = x
-        if textAlign == ALIGN_LEFT { drawX = x }                          // 左对齐
-        if textAlign == ALIGN_CENTER { drawX = x - msw / 2.0 }     // 居中
-        if textAlign == ALIGN_RIGHT { drawX = x - msw }           // 右对齐
+        float drawX = align_dx(msw)
 
         // ★ 垂直居中：统一走 textDrawY()（原来只有这一分支有居中，截断/滚动分支漏了 ⇒
         //   开了 truncate 的标签一旦被布局拉高，文字就顶上去、与同行控件不在一条线上 ✗）
         float drawY = textDrawY()
 
         r.drawText(_font, text, drawX, drawY, tcol)
+    }
+
+    // 文字水平起始 x —— 两种口径（★ 2026-12-08）：
+    //   alignBox = true ：`x` 是**控件框左**，按框宽 `_w` 算（与 Button/Badge 同口径）。
+    //                    `.ui` 里 x/y/w/h 本来就是框坐标 ⇒ 居中必须这样，否则文字跑出框左。
+    //   alignBox = false：`x` 是**锚点**（居中 = x 是文字中心、靠右 = x 是文字右缘）。
+    //                    手写代码的老行为，默认值 ⇒ 老程序逐像素不变（LenoCleaner 摘要卡靠它居中）。
+    pri func align_dx(float tw): float {
+        if textAlign == ALIGN_CENTER {
+            if alignBox { return x + (_w - tw) / 2.0 }
+            return x - tw / 2.0
+        }
+        if textAlign == ALIGN_RIGHT {
+            if alignBox { return x + _w - tw }
+            return x - tw
+        }
+        return x
     }
 
     // 单行文字在盒子内的**垂直居中** y —— 全局统一口径（2026-10-07）

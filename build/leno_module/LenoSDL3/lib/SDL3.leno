@@ -142,7 +142,7 @@ export func createButton(Dict opts): Button          { return btn.createButton(o
 //   键表是按 `sdl_label.leno` 里所有 `opts.get("…")` 扫出来的 + 通用几何键（w/h）✓
 //   ⚠ 以后给 Label 加新选项，这里要同步补，否则编译期会误报
 @optkeys(["text:string", "x:num", "y:num", "w:num", "h:num", "font_size:num", "font_path:string", "font_style:int", "text_color:color",
-          "hover_color:color", "cursor", "hover_shift:float", "align", "tip:string", "max_w:float", "truncate",
+          "hover_color:color", "cursor", "hover_shift:float", "align", "align_box:bool", "tip:string", "max_w:float", "truncate",
           "scroll_always:bool", "wrap:bool", "wrap_w:float", "visible:bool", "enabled:bool"])
 export func createLabel(Dict opts): Label            { return lbl.createLabel(opts) }
 @optkeys(["bg_color:color", "border:bool", "border_color:color", "draw_bg:bool", "enabled:bool", "focus_color:color", "font_path:string",
