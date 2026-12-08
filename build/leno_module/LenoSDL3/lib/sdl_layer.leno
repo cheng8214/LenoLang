@@ -1,0 +1,75 @@
+// sdl_layer.leno —— **统一弹层栈**（★ 2026-12-08）
+// ----------------------------------------------------------------------------
+// 为什么要有它：以前弹层各走各的通道 —— ComboBox 有 `_comboPopupRegistry`、菜单有窗口的
+//   `_runMenus`、上下文菜单有 `renderContextMenus`、TitleBar 嵌入式菜单还有一次转发、
+//   Tooltip 又在另一处。画序全靠在 sdl_window 里手写"先画 A 再画 B" ⇒ 加一个弹层就要
+//   改窗口渲染函数，层级关系也只能靠注释记 ✗
+//
+// 现在：任何"要盖在别的控件上面"的东西实现 PopupLayer、注册一次，窗口第二遍只调
+//   `draw_layers(ren, hwnd)`，按 **prio 升序**画（同 prio 保持注册顺序 = 稳定）。
+//   窗口归属用 `layer_match(hwnd)`（null 归属 = 任意窗口兜底，兼容嵌套控件拿不到句柄）。
+//
+// 约定（优先级）：
+//   100 ComboBox 下拉
+//   200 菜单（MenuBar 下拉 / 上下文菜单）
+//   300 之后留给"必须盖住菜单"的临时提示
+//
+// ⚠ 单例/去重：同一控件重复注册会被忽略；控件 dispose 时必须 remove_layer（否则悬空引用）。
+import "sdl_renderer.leno" as ren; use ren.Renderer
+
+export face PopupLayer {
+    // 这一层是否属于该窗口（拿到句柄的控件按句柄隔离；null = 任意窗口兜底）
+    func layer_match(Ptr[u8] hwnd): bool
+    // 每帧下发窗口逻辑尺寸（下拉弹层翻上/夹回窗口要用）；不需要的层写空实现
+    func layer_frame(int ww, int wh)
+    func layer_prio(): int
+    func layer_open(): bool
+    func layer_draw(Renderer r)
+    // 强制收起（打开模态浮层 / 切窗口时用）
+    func layer_close()
+}
+
+Array[PopupLayer] _layers = []
+
+export func add_layer(PopupLayer l) {
+    for _layers to x { if x == l { return } }
+    _layers.add(l)
+}
+
+export func remove_layer(PopupLayer l) {
+    for _layers.len() to i {
+        if _layers[i] == l { _layers.remove(i); return }
+    }
+}
+
+// 第二遍绘制：只画本窗口、且 open 的层；按 prio 升序（稳定）
+export func draw_layers(Renderer r, Ptr[u8] hwnd, int ww, int wh) {
+    Array[int] idx = []
+    for _layers.len() to i { idx.add(i) }
+    // 插入排序（弹层数量个位数，稳定且不用额外分配）
+    for 1 : idx.len() - 1 to i {
+        int cur = idx[i]
+        int j = i - 1
+        while j >= 0 and _layers[idx[j]].layer_prio() > _layers[cur].layer_prio() {
+            idx[j + 1] = idx[j]
+            j = j - 1
+        }
+        idx[j + 1] = cur
+    }
+    for idx to ii {
+        var l = _layers[ii]
+        if not l.layer_match(hwnd) { continue }
+        l.layer_frame(ww, wh)
+        if not l.layer_open() { continue }
+        l.layer_draw(r)
+    }
+}
+
+// 收起本窗口所有弹层（打开模态浮层时用；hwnd==null ⇒ 全部窗口）
+export func close_layers(Ptr[u8] hwnd) {
+    for _layers to l {
+        if not l.layer_open() { continue }
+        if hwnd != null and not l.layer_match(hwnd) { continue }
+        l.layer_close()
+    }
+}

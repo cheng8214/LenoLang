@@ -26,6 +26,7 @@
 // 额外选项：
 //   transparent     是否透明背景（默认 false，不画菜单栏背景，嵌入标题栏时推荐 true）
 //   auto_width      是否自动计算宽度（默认 false，使用 opts.w；true 时根据菜单项自适应）
+import "sdl_layer.leno" as lyr; use lyr.PopupLayer
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "Containers" as ct          // 图标纹理缓存用 ct.ClockLRU（O(1) 命中 + 容量封顶）
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
@@ -162,7 +163,7 @@ func _itemAt(Array[MenuItem] items, float px, float py, float pw, float mx, floa
 Array[Ptr[u8]] _activeHnds = []
 Array[MenuBar] _activeMenus = []
 
-export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible {
+export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupLayer {
     // ★ 2026-11-27：菜单淡入由窗口统一推进（Tickable）✓
     // ★ 2026-11-29：**tick 不再推进进度**（只汇报"还在动"）——
     //   上下文菜单 / 窗口级右击菜单不在窗口控件数组里 ⇒ 根本收不到 tick ⇒
@@ -395,6 +396,13 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible {
     }
     // 是否有菜单（含上下文菜单）处于展开状态
     func isOpen(): bool { return open >= 0 }
+    // ---- 统一弹层栈（sdl_layer）：菜单下拉是第二层 ----
+    func layer_match(Ptr[u8] hwnd): bool { return winHnd == null or winHnd == hwnd }
+    func layer_frame(int ww, int wh) { setWindowSize(ww, wh) }
+    func layer_prio(): int { return 200 }
+    func layer_open(): bool { return isOpen() }
+    func layer_draw(Renderer r) { renderPopup(r) }
+    func layer_close() { close() }
 
     // ==================== 构建器（避免多层嵌套字面量；每项单行 Dict 即可） ====================
     // 新增一个顶级菜单，返回其索引
@@ -1012,6 +1020,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible {
     }
 
     func dispose() {
+        lyr.remove_layer(self)
         if _font != null and _font.ok { fnt.releaseFont(_font) }
         _font = null
         free_img_cache()

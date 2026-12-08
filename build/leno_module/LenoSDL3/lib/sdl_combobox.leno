@@ -1,4 +1,5 @@
 // sdl_combobox.leno — 下拉框控件（点击展开列表选择，回调 on_change(int)）
+import "sdl_layer.leno" as lyr; use lyr.PopupLayer
 import maths
 import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行警告（见 sdl_opts.leno ✓）
 import "sdl_renderer.leno" as ren; use ren.Renderer
@@ -21,7 +22,7 @@ func cbTexEvict(string path, Ptr[u8] t) {
 }
 
 
-export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
+export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible, PopupLayer {
     float x = 0.0, y = 0.0, w = 200.0, h = 30.0
     Array[string] items = []
     pri int sel = -1              // 选中索引（-1 无）
@@ -298,6 +299,13 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func getWindowHandle(): Ptr[u8] { return winHnd }
     // ★ 2026-12-08：窗口逻辑尺寸（窗口第二遍绘制时每帧下发）—— 弹层翻上/夹回窗口内要用
     func setWindowSize(int ww, int hh) { _winW = ww; _winH = hh }
+    // ---- 统一弹层栈（sdl_layer）：下拉框是最底层弹层 ----
+    func layer_match(Ptr[u8] hwnd): bool { return winHnd == null or winHnd == hwnd }
+    func layer_frame(int ww, int wh) { setWindowSize(ww, wh) }
+    func layer_prio(): int { return 100 }
+    func layer_open(): bool { return open }
+    func layer_draw(Renderer r) { renderPopup(r) }
+    func layer_close() { if open { close() } }
     // ★ 容器下发窗口句柄：同时传递给内嵌 Edit，使其 IME 候选框能正确定位
     func _bind_window(Ptr[u8] hwnd) {
         winHnd = hwnd
@@ -871,7 +879,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         edit?.dispose()
         free_img_cache()         // 释放图标纹理缓存
-        _unregisterComboBox(self)   // 从下拉框登记表摘除自身，避免窗口销毁后悬空引用累积
+        lyr.remove_layer(self)   // 从统一弹层栈摘除自身，避免窗口销毁后悬空引用累积
     }
 
 // ==================== 运行时主题切换 ====================
@@ -888,47 +896,6 @@ func applyTheme(Theme t) {
 }
 }
 
-// ==================== 下拉框登记（兜底第二遍绘制） ====================
-// 经 panel.add / 布局容器 / Tab 页添加的 ComboBox 不会进入窗口首遍绘制顺序，
-// 其展开的下拉层无法兜底到最上层（会被同级控件遮挡）。这里统一登记（createComboBox 工厂登记），
-// 由窗口第二遍按窗口隔离绘制；面板/Tab 嵌套等拿不到句柄的控件 _winHnd 为 null，兜底画到任意窗口。
-// 区别于旧「全局数组永不摘除」反模式：本数组在 ComboBox.dispose() 时摘除自身，
-// 窗口销毁（递归 dispose 所有控件）后不残留，无悬空引用累积、无跨窗口数组无限增长。
-Array[ComboBox] _comboPopupRegistry = []
-export func registerComboBox(ComboBox c) {
-    for _comboPopupRegistry.len() to k { if _comboPopupRegistry[k] == c { return } }  // 去重
-    _comboPopupRegistry.add(c)
-}
-// 第二遍：仅绘制归属本窗口（hwnd）的下拉层；未登记句柄（嵌套控件）兜底画到任意窗口
-// ww/wh = 窗口逻辑尺寸（下发给每个下拉框：弹层放不下时要翻上/夹回窗口内 ✓）
-export func renderComboBoxes(Renderer r, Ptr[u8] hwnd, int ww, int wh) {
-    for _comboPopupRegistry.len() to i {
-        var cb = _comboPopupRegistry[i]
-        cb.setWindowSize(ww, wh)
-        if cb.isOpen() {
-            if cb.getWindowHandle() == null or cb.getWindowHandle() == hwnd {
-                cb.renderPopup(r)
-            }
-        }
-    }
-}
-// ★ 2026-11-29：收起本窗口所有已展开的下拉层（浮层对话框开关时用，见 sdl_overlay_dialog)
-//   为什么要它：第二遍弹层现在画在浮层对话框**之后**（面板里的下拉必须可见），
-//   那"背景里没关的下拉"就会飘在面板上、而模态已拦事件 ⇒ 点不掉的幽灵层 ✗
-export func closeComboBoxes(Ptr[u8] hwnd) {
-    for _comboPopupRegistry.len() to i {
-        var cb = _comboPopupRegistry[i]
-        if not cb.isOpen() { continue }
-        if hwnd == null or cb.getWindowHandle() == null or cb.getWindowHandle() == hwnd {
-            cb.close()
-        }
-    }
-}
-// 摘除某个下拉框（在 ComboBox.dispose 时调用；置于文件末尾以便引用 _comboPopupRegistry）
-func _unregisterComboBox(ComboBox c) {
-    for _comboPopupRegistry.len() to k { if _comboPopupRegistry[k] == c { _comboPopupRegistry.remove(k); break } }
-}
-
 // 工厂
 export func createComboBox(Dict opts): ComboBox {
     ComboBox cb = new ComboBox()
@@ -937,7 +904,7 @@ export func createComboBox(Dict opts): ComboBox {
     //   顺序保证"主题打底、显式参数覆盖" ✓
     cb.applyTheme(theme.getTheme())
     cb.set(opts)
-    registerComboBox(cb)   // 登记到全局注册表，确保经 panel/tab/布局添加时下拉层也能画到最上层
+    lyr.add_layer(cb)   // 登记到统一弹层栈，确保经 panel/tab/布局添加时下拉层也能画到最上层
     return cb
 }
 

@@ -9,6 +9,7 @@
 // 2. 手动轮询模式：
 //    var ev = SDL3.createEvent()
 //    while running { while ev.poll() { ... } ren.clear(); ...; ren.present() }
+import "sdl_layer.leno" as lyr
 import ffi
 import files          // 2026-11-18：LENO_FRAME_TRACE 的帧诊断写文件用（应用多关控制台 ⇒ print 看不见）
 import maths          // 控件透明度夹取 / 定时等待夹取（2026-11-01：maths.saturate / clampi）
@@ -2133,6 +2134,7 @@ export struct Window {
         widgets.add(m as Widget)
         widgetZ.add(opts.get("z", 0.0))
         menus.add(m)
+        lyr.add_layer(m)
         m.setWindowSize(_w, _h)   // 供上下文菜单弹出时按窗口边界夹紧
         return m
     }
@@ -2684,10 +2686,9 @@ pri func _tickDt(int wid): float {
         for ods.len() to k3 { ws[ods[k3]].render(ren) }
 
         // 第二遍：所有展开的下拉框画在最上层（按窗口隔离；含经 panel/tab/布局添加的，由 registerComboBox 兜底）
-        cbb.renderComboBoxes(ren, _runHnds[i], _runW[i], _runH[i])
-        // 第二遍：所有展开的下拉菜单画在最上层
-        var mns = _runMenus[i]
-        for mns to mn { mn.renderPopup(ren) }
+        // ★ 2026-12-08：统一弹层栈（下拉/菜单按 prio 一次画完，顺序由 sdl_layer 决定）
+        lyr.draw_layers(ren, _runHnds[i], _runW[i], _runH[i])
+        // 菜单下拉已随弹层栈一起绘制（prio 200 > 下拉 100），这里不再单独画
         // ★ 第二遍：TitleBar 的嵌入式 MenuBar 弹层（set_center_menu 嵌入的菜单下拉）
         var ws2 = _runWidgets[i]
         for ws2 to w2 {
