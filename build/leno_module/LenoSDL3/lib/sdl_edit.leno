@@ -4478,7 +4478,13 @@ _drawBorder = opts.get("border", true)
                     //   改成"给字面量本身加彩色底"：不占位、不压字，点击/手型照样命中整段。
                     r.setColor(theme.withAlpha(col, 70))
                     r.fillRoundedRect(lx - 2.0, lyy, tw2 + 4.0, lh, 3.0)
-                    r.setColor(theme.withAlpha(col, 150))
+                    // ★ 2026-12-08：描边按亮度取中性深/浅色 —— 原来用颜色本身加透明度，
+                    //   `#FFFFFF` 的边框也是白色，在白底/当前行高亮上等于隐形（用户："色块没了"）
+                    int rr = (col >> 16) & 0xFF
+                    int gg = (col >> 8) & 0xFF
+                    int bb = col & 0xFF
+                    int lum = (rr * 299 + gg * 587 + bb * 114) / 1000
+                    r.setColor(if lum >= 160 then #6B7280CC else #FFFFFFB3)
                     r.drawRect(lx - 2.0, lyy, tw2 + 4.0, lh)
 
                     var h = new ColorHit()
