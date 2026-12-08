@@ -316,7 +316,7 @@ export func createDragHint(Dict opts): DragHint     { return drag.createDragHint
           "show_separator:bool", "resizable:bool", "bg_color:color", "text_color:color", "hover_color:color",
           "close_hover_color:color", "icon_color:color", "sep_color:color", "icon_minimize:string", "icon_maximize:string",
           "icon_restore:string", "icon_close:string", "title_icon", "title_image", "title_icon_size:float",
-          "title_icon_gap:float", "icon_size:float", "actions:Array", "x:num", "y:num", "w:num"])
+          "title_icon_gap:float", "icon_size:float", "actions:Array", "action_gap:float", "x:num", "y:num", "w:num"])
 export func createTitleBar(Dict opts): TitleBar       { return tbar.createTitleBar(opts) }
 // 标题栏「动作按钮」的两个纯函数也透出去（调用方/示例/测试都靠同一份判定 ✓，2026-10-07 ✓）
 export func parseTitleBarActions(Array[Dict] src): Array[TitleBarAction] { return tbar.parseTitleBarActions(src) }

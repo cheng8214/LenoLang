@@ -155,6 +155,9 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     Font?  _font
     pri float  btnWidth = 40.0
     pri float  btnSpacing = 0.0      // 按钮之间的间距
+    // ★ 2026-12-08：动作按钮组与系统按钮组之间额外留白（默认 0 = 老行为）——
+    //   用户："运行按钮太贴着最小化了"
+    pri float  actionGap = 0.0
     pri float  titlePad = 12.0       // 标题水平内边距
     pri int    titleAlign = ALIGN_LEFT   // 标题对齐（ALIGN_LEFT/ALIGN_CENTER）
     pri int    btnAlign = BTN_ALIGN_RIGHT // 按钮组位置（BTN_ALIGN_RIGHT/BTN_ALIGN_LEFT）
@@ -251,6 +254,7 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
         fontPath = opts.get("font_path", "")
         btnWidth = opts.get("btn_width", 40.0)
         btnSpacing = opts.get("btn_spacing", 0.0)
+        actionGap = opts.get("action_gap", 0.0)
         titlePad = opts.get("title_pad", 12.0)
         var align = opts.get("title_align", "left")
         if align is string {
@@ -380,8 +384,8 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
             if showClose {
                 pos["close"] = curX
             } else { pos["close"] = -1.0 }
-            // 动作按钮：接在系统按钮右边
-            float acur = x + btnTotalWidth()
+            // 动作按钮：接在系统按钮右边（actionGap = 额外留白）
+            float acur = x + btnTotalWidth() + actionGap
             for actions.len() to i {
                 acur = acur + btnSpacing
                 pos[actions[i].id] = acur
@@ -401,8 +405,8 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
             if showMinimize {
                 pos["minimize"] = curX
             } else { pos["minimize"] = -1.0 }
-            // 动作按钮：接在系统按钮左边（第一个声明的紧贴最内侧的系统按钮 ✓）
-            float acur = w - btnTotalWidth()
+            // 动作按钮：接在系统按钮左边（actionGap = 额外留白 ✓）
+            float acur = w - btnTotalWidth() - actionGap
             for actions.len() to i {
                 acur = acur - btnSpacing - btnWidth
                 pos[actions[i].id] = acur
@@ -430,7 +434,9 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
 
     // 整条按钮带的总宽度（系统 + 动作）—— 标题/中间控件留白按它算 ✓
     pri func barTotalWidth(): float {
-        return btnTotalWidth() + actionTotalWidth()
+        // ★ 2026-12-08：把动作组与系统按钮之间的额外留白也算进去（标题居中时不吃到按钮）
+        float gap = if actions.len() > 0 then actionGap else 0.0
+        return btnTotalWidth() + actionTotalWidth() + gap
     }
 
     // 返回按钮区域的左边界 X 坐标
