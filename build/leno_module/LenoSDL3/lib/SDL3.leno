@@ -424,6 +424,12 @@ export func runModal(Window win, any onEvent, any onRender): bool { return dlg.r
 // 主循环是否已在运行（`runModal` 是否只是个"注册"动作）
 export func isRunLoopActive(): bool { return wnd.isRunLoopActive() }
 
+// ★ 2026-12-08：**随时**读当前修饰键状态（不需要先拿到一个 Event）。
+//   用途：拖动 / 缩放这类"只有鼠标 move 回调"的交互要判断"按住 Shift 临时关掉吸附"，
+//   但那里没有 Event 可问 —— 以前只能应用自己开 FFI 调 SDL_GetModState。
+//   位口径与 Event.keyMod() 一致：LSHIFT=1 / RSHIFT=2 / LCTRL=64 / RCTRL=128 / LALT=256 / RALT=512。
+export func modState(): int { return evt.mod_state() }
+
 // ==================== 对话框布局辅助工具（转发 sdl_dialog） ====================
 export func dialogLabel(string text, float fontSize, Color color = 0, int align = 0): Label { return dlg.dialogLabel(text, fontSize, color, align) }
 export func dialogPropRow(string label, string value, float maxW): HBox { return dlg.dialogPropRow(label, value, maxW) }
