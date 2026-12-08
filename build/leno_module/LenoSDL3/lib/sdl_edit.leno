@@ -4255,12 +4255,15 @@ _drawBorder = opts.get("border", true)
         }
 
         // ---- 行内颜色色块（画在文字之上，点击命中用 cHits）----
-        if colorSwatches and not password and not wordWrap and _font != null and _font.ok
+        // ★ 2026-12-08：自动换行下也画（原来 `not wordWrap` 会直接把色块关掉 ⇒
+        //   用户开了「自动换行」后 `#RRGGBB` 全都没有彩色底，看起来像功能丢了 ✗）
+        if colorSwatches and not password and _font != null and _font.ok
            and lines.len() > 0 {
             cHits = []
             for firstLine : lastLineV - 1 to dci {
                 if dci >= drCount { break }
-                draw_swatch_line(r, drLi[dci], y + pad + dci * lineHeight - scrollY, gw)
+                draw_swatch_line(r, drLi[dci], drC0[dci], drC1[dci],
+                                 y + pad + dci * lineHeight - scrollY, gw)
             }
         }
 
@@ -4450,11 +4453,14 @@ _drawBorder = opts.get("border", true)
         return (a << 24) | (r << 16) | (g << 8) | b
     }
 
-    // 在一行里找出 `#RRGGBB` / `#RRGGBBAA`，在字面量右侧画 12px 色块
-    pri func draw_swatch_line(Renderer r, int li, float ly, float gw) {
+    // 在一个**显示行**里找出 `#RRGGBB` / `#RRGGBBAA`，给字面量本身加彩色底
+    //   ★ 2026-12-08：只扫本显示行的字符区间 [c0, c1)；x 从区间首列起量
+    //   （与文字渲染同一口径）⇒ 自动换行后色块仍贴在字面量上，不跑到行首。
+    pri func draw_swatch_line(Renderer r, int li, int c0, int c1, float ly, float gw) {
         string ln = lines[li]
-        int n = ln.len()
-        int i = 0
+        int n = c1
+        if n > ln.len() { n = ln.len() }
+        int i = c0
         while i < n {
             if ln[i] == "#" {
                 int j = i + 1
@@ -4462,7 +4468,7 @@ _drawBorder = opts.get("border", true)
                 int cnt = j - i - 1
                 if cnt == 6 or cnt == 8 {
                     Color col = parse_hex_at(ln, i + 1, cnt)
-                    var[float, float](pw, _ph0) = _font.measureString(ln.slice(0, i - 1))
+                    var[float, float](pw, _ph0) = _font.measureString(ln.slice(c0, i - 1))
                     var[float, float](tw2, _ph1) = _font.measureString(ln.slice(i, j - 1))
                     float lx = x + padX + gw + pw - scrollX
                     float lyy = ly + 3.0
