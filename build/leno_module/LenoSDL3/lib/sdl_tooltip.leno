@@ -67,6 +67,14 @@ export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] span
     _tipReported = true
 }
 
+// ★ 2026-12-08：立即显示版（参数提示用）。为什么补：签名气泡每敲一个字都要重新上报，
+//   走默认 500ms 悬停延迟 ⇒ 打字过程中一直在"等延迟"，气泡根本出不来（实测）。
+//   把起始时间回拨一个 delay，让 tipTick 下一帧就显示；普通 hover 仍走原来的延迟语义 ✓
+export func tipReportSpansNow(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
+    tipReportSpans(owner, text, spans, ax, ay)
+    _tipStart = core.getTicks() - _tipDelay
+}
+
 // 本帧（当前 motion 事件）是否有控件上报过 tip。
 // ★ 2026-11-30（Aria 实测反哺）：控件级模态会**吞掉** motion（见 sdl_window 的派发闸门）⇒
 //   背景控件收不到"指针已离开"，它们用 `tipReportEx(owner,…)` 弹出的气泡没人清。

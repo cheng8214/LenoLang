@@ -31,8 +31,20 @@ static char* find_func_call_before_cursor(const char* content, int cursor_offset
     int depth = 0;
     int paren_pos = -1;
 
+    // ★ 2026-12-08：光标停在 ')' 上或紧随其后时（`test(|)` / `test()|`），先把这一个 ')'
+    //   当作"光标右侧"跳过。否则从光标向前扫会先把它算成闭合了一个内层调用，
+    //   一路把当前调用的 '(' 也抵消掉 ⇒ 返回空签名（实测 `test()` 里完全没有参数提示）。
+    //   只跳一个：嵌套 `test(foo())|` 跳掉外层 ')' 后，内层 ')' 与 '(' 正常配对，
+    //   最终找到的是 test ✓
+    int scan_from = cursor_offset;
+    if (scan_from > 0 && (content[scan_from] == ')' || content[scan_from - 1] == ')')) {
+        scan_from--;
+        // 光标紧跟在 ')' 之后（`test()|`）时再退一格，让当前调用的 '(' 露出来
+        if (scan_from > 0 && content[scan_from] == ')') scan_from--;
+    }
+
     // 从光标向前扫描，找最近的未闭合 '('
-    for (int i = cursor_offset; i >= 0; i--) {
+    for (int i = scan_from; i >= 0; i--) {
         char c = content[i];
         if (c == ')') depth++;
         else if (c == '(') {
@@ -104,6 +116,80 @@ static char* find_func_call_before_cursor(const char* content, int cursor_offset
     name[name_len] = '\0';
 
     return name;
+}
+
+// ★ 2026-12-08：输入到一半时括号还没闭合（`test(1,`），编译器解析整份文本会失败 ⇒
+//   用户函数查不到 ⇒ signatureHelp 返回空签名，气泡根本弹不出来（实测）。
+//   悬停已有 dangling-dot 修复但这里没有；在**副本**的光标处补上未闭合的 ')' 再分析，
+//   原文一个字都不动。只有真的存在未闭合括号时才补，合法代码走原路径。
+static char* repair_unclosed_call_parens(const char* content, int cursor_offset) {
+    int depth = 0;
+    int in_str = 0;
+    char quote = 0;
+    for (int i = 0; content[i]; i++) {
+        char c = content[i];
+        if (in_str) {
+            if (c == '\\' && content[i + 1]) { i++; continue; }
+            if (c == quote) in_str = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') { in_str = 1; quote = c; continue; }
+        if (c == '(') depth++;
+        else if (c == ')') { if (depth > 0) depth--; }
+    }
+    if (depth <= 0) return NULL;
+
+    size_t len = strlen(content);
+    if (cursor_offset < 0 || cursor_offset > (int)len) cursor_offset = (int)len;
+    // 光标紧跟着 ',' 或 '(' 时直接补 ')' 会得到 `test(1,)`（尾逗号），Leno 解析仍失败 ⇒
+    // 补一个占位实参 `1`：`test(1,1)` 才能过编译、查到符号。
+    int need_arg = 0;
+    if (cursor_offset > 0) {
+        int k = cursor_offset - 1;
+        while (k >= 0 && isspace((unsigned char)content[k])) k--;
+        if (k >= 0 && (content[k] == ',' || content[k] == '(')) need_arg = 1;
+    }
+    size_t ins_len = (size_t)depth + (size_t)need_arg;
+    char* out = (char*)malloc(len + ins_len + 1);
+    if (!out) return NULL;
+    memcpy(out, content, (size_t)cursor_offset);
+    int w = cursor_offset;
+    if (need_arg) out[w++] = '1';
+    for (int i = 0; i < depth; i++) out[w++] = ')';
+    memcpy(out + w, content + cursor_offset, len - (size_t)cursor_offset);
+    out[len + ins_len] = '\0';
+    return out;
+}
+
+// 从源码 `func name(...)` 提取真实形参文本（带名字和默认值），比符号表里的 arg1/arg2 有用。
+static char* find_user_func_param_text(const char* content, const char* func_name) {
+    if (!content || !func_name) return NULL;
+    char pat[256];
+    snprintf(pat, sizeof(pat), "func %s(", func_name);
+    const char* p = strstr(content, pat);
+    if (!p) return NULL;
+    const char* s = p + strlen(pat);
+    const char* e = s;
+    int depth = 0;
+    char quote = 0;
+    while (*e) {
+        char c = *e;
+        if (quote) {
+            if (c == '\\' && e[1]) { e += 2; continue; }
+            if (c == quote) quote = 0;
+        } else if (c == '"' || c == '\'') quote = c;
+        else if (c == '(' || c == '[' || c == '{') depth++;
+        else if (c == ')') { if (depth == 0) break; depth--; }
+        else if (c == ']' || c == '}') { if (depth > 0) depth--; }
+        e++;
+    }
+    if (e <= s) return NULL;
+    size_t n = (size_t)(e - s);
+    char* out = (char*)malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
 }
 
 /* ========== 构建签名信息 ========== */
@@ -391,22 +477,38 @@ char* lsp_handle_signature_help(LspServer* server, int id, JsonValue* params) {
         // ★ 容错：同悬停/定义 —— 用户正在输入（某行以 `.` 结尾）时文本解析失败，
         //   参数提示会整条失效；补占位标识符后再分析。
         char* sig_fixed = comp_repair_dangling_dot_lines(doc->content);
-        bool sig_ok = compiler_analyze_with_filename(&ctx, sig_fixed ? sig_fixed : doc->content, file_path)
+        const char* base = sig_fixed ? sig_fixed : doc->content;
+        char* sig_paren = repair_unclosed_call_parens(base, cursor_offset);
+        bool sig_ok = compiler_analyze_with_filename(&ctx, sig_paren ? sig_paren : base, file_path)
                       && ctx.root_scope;
+        free(sig_paren);
         free(sig_fixed);
         if (sig_ok) {
             for (int i = 0; i < ctx.root_scope->sym_cnt; i++) {
                 Symbol* sym = ctx.root_scope->syms[i];
                 if (sym && sym->name && strcmp(sym->name, func_name) == 0 &&
                     sym->kind == SYM_GLOBAL_FUNC && sym->type) {
-                    const char* ret_str = type_to_string(sym->type);
-                    // 用户函数的参数信息有限，使用函数类型信息
+                    // ★ 2026-12-08：返回类型取 return_type，别把整个函数类型当返回值
+                    //   （原来 type_to_string(sym->type) 会显示 `func(int, int):int`，实测）。
+                    char ret_buf[256];
+                    const char* ret_str;
+                    if (sym->type->return_type) {
+                        module_ast_type_text_into(sym->type->return_type, ret_buf, (int)sizeof(ret_buf));
+                        ret_str = ret_buf;
+                    } else {
+                        ret_str = type_to_string(sym->type);
+                    }
+                    // 优先用源码里的真实形参（带名字/默认值）；符号表只有 arg1/arg2。
                     char param_text[256] = "";
+                    char* src_params = find_user_func_param_text(doc->content, func_name);
+                    if (src_params && src_params[0]) {
+                        snprintf(param_text, sizeof(param_text), "%s", src_params);
+                    }
+                    free(src_params);
                     int pcount = sym->type ? sym->type->param_count : 0;
-                    if (pcount > 0 && sym->type->param_types) {
+                    if (param_text[0] == '\0' && pcount > 0 && sym->type->param_types) {
                         int off = 0;
                         for (int j = 0; j < pcount; j++) {
-                            // 悬停口径：裸名字（`Widget arg1`，不是 `struct Widget arg1`）✓
                             char ptbuf[256];
                             module_ast_type_text_into(sym->type->param_types[j], ptbuf, (int)sizeof(ptbuf));
                             if (j > 0) off += snprintf(param_text + off, sizeof(param_text) - off, ", ");

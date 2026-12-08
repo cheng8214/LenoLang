@@ -1565,7 +1565,11 @@ _drawBorder = opts.get("border", true)
 
     // 光标在**屏幕**上的 [x, y, 行高]：补全弹层贴它画。
     //   不依赖 focused / showCursor —— 光标闪烁的隐藏相位时，弹层也得贴在同一处。
-    pri func caret_rect_screen(): Array[float] {
+    // ★ 2026-12-08：从私有 caret_rect_screen() 提为公开 get_caret_screen_rect()。
+    //   为什么补：LenoIDE 要在输入 `fn(` 时把「参数提示」气泡贴在光标下。原来只有控件内部
+    //   能拿这个坐标；应用层拿行/列自己猜，要重算行高、行号栏、scrollX/Y、自动换行，
+    //   实测会飘到别的行/被行号栏挡住。公开后气泡和补全弹层共用同一份几何，贴同一处。
+    func get_caret_screen_rect(): Array[float] {
         var gw0 = gutter_w()
         float cx = x + padX + gw0
         float cy = y + padX
@@ -4289,7 +4293,7 @@ _drawBorder = opts.get("border", true)
         r.popClipRect()
         r.pushClipRect(clip.to_ptr())
         if compItems.len() > 0 and lines.len() > 0 and drCount > 0 and _font != null and _font.ok {
-            var cr = caret_rect_screen()
+            var cr = get_caret_screen_rect()
             float cax = cr[0]
             float cay = cr[1]
             float cah = cr[2]

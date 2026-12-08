@@ -604,6 +604,10 @@ export func ui_events(string typ): Array[string] { return sui.ui_events(typ) }
 export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
     tip.tipReportSpans(owner, text, spans, ax, ay)
 }
+// ★ 2026-12-08：立即显示的气泡（LenoIDE 输入参数提示用，详见 sdl_tooltip.tipReportSpansNow）
+export func tipReportSpansNow(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
+    tip.tipReportSpansNow(owner, text, spans, ax, ay)
+}
 export func mouseLeftDown(): bool        { return core.mouseLeftDown() }
 export func getGlobalMouseState(): int   { return core.getGlobalMouseState() }
 
