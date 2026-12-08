@@ -1806,6 +1806,24 @@ export struct Window {
         return r
     }
 
+    // ★ 2026-12-08：「点谁聚焦谁」专用的命中顺序 —— **root 在最底层，窗口直属控件在它上面**。
+    //   必须与鼠标路由（`fan_cap(rootWid, wsSnap, …)`：root 当 head 先投，widgets 后投）同一口径，
+    //   否则非模态浮层会失焦：root 里的编辑器矩形盖住浮层输入框，按 `_focusables()` 的顺序
+    //   （widgets → root）命中时"后出现的 root 编辑器"反而胜出 ⇒ 点浮层输入框后窗口焦点仍在
+    //   编辑器，键盘（只投 focusRef）继续往代码区打字 ✗
+    //   ⚠ 不要直接改 `_focusables()` 的顺序：那是 Tab 的遍历顺序（注册顺序），语义不同。
+    pri func _hitFocusables(): Array[Widget] {
+        Array[Widget] r = []
+        var mw = _moTopWidget(getID())
+        if mw is Widget {
+            _collectFocus(mw, r)
+            return r
+        }
+        if root != null { _collectFocus(root, r) }
+        for widgets.len() to i { _collectFocus(widgets[i], r) }
+        return r
+    }
+
     // 收一棵子树里的可聚焦控件：自己可聚焦就收，然后**继续下钻容器的子控件** ✓
     pri func _collectFocus(Widget w, Array[Widget] out) {
         if not _isShown(w) { return }
@@ -1920,7 +1938,9 @@ export struct Window {
     //   ⇒ 两边一起收字符）。这里复用现成的 `_focusables()`（含容器下钻 + 弹层分层）一次性刷成
     //   "只有一个聚焦"。只认实现了 HitTest 的控件；点在非可聚焦区域时保持现有焦点（同桌面惯例）。
     pri func _syncFocusAt(float mx, float my) {
-        Array[Widget] fs = _focusables()
+        // ★ 2026-12-08：用命中顺序（root 在下、widgets 在上），与鼠标路由同口径 ——
+        //   用 Tab 顺序（`_focusables`）会让 root 里的编辑器盖过非模态浮层的输入框 ✗
+        Array[Widget] fs = _hitFocusables()
         int hit = -1
         for fs.len() to i {
             var w = fs[i]
