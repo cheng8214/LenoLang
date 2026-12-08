@@ -28,6 +28,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     pri bool open = false
     pri float itemH = 24.0
     pri float scroll = 0.0
+    pri float wheelAcc = 0.0      // 滚轮小增量（触摸板）攒到一格再滚 ⇒ 始终整行对齐
     // ⚠ 字段名用 `phys` 而不是 `ph`：本文件里 `ph` 已经是**弹层高度**的局部变量，
     //   同名会让 `float px = pr[0], ..., ph = pr[3]` 那句被解析成字段 ⇒ 类型全乱 ✗（踩过）
     pri ScrollPhys phys           // ★ 2026-11-27 下拉弹层的物理滚动（滚轮加速 + 撞界回弹）
@@ -137,6 +138,15 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         float m = max_scroll()
         if scroll < 0.0 { scroll = 0.0 }
         if scroll > m { scroll = m }
+    }
+    // 把弹层偏移对齐到整行（滚动条拖拽松手 / 点槽跳转后用 ✓）
+    pri func snap_rows() {
+        float m = max_scroll()
+        if m <= 0.0 { scroll = 0.0; return }
+        float sn = _float(_int(scroll / itemH + 0.5)) * itemH
+        if sn > m { sn = m }
+        if sn < 0.0 { sn = 0.0 }
+        if sn != scroll { scroll = sn; core.markFrameRedraw() }
     }
     // ---- 物理滚动（2026-11-27，与 ScrollView/Table/ListBox 共用 sdl_scrollphys）----
     //   只作用于**下拉弹层**（`scroll` 是弹层内的行偏移）；收起弹层时会 `phys.kill()`
@@ -281,7 +291,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if editable and edit != null and not edit.is_focused() { edit.set_text(items[sel]) }
         if onChange != null { onChange(sel) }
     }
-    func close() { open = false }
+    func close() { open = false; wheelAcc = 0.0 }
     func isOpen(): bool { return open }
     // 记录所属窗口句柄，供下拉层按窗口隔离绘制（渲染循环据 hwnd 只画本窗口下拉框）
     func setWindowHandle(Ptr[u8] hwnd) { winHnd = hwnd }
@@ -368,6 +378,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func open_list() {
         open = true
         scroll = 0.0
+        wheelAcc = 0.0
         phys.kill()      // 新开的弹层：旧速度不能让列表"一开就自己滑"✗
         openA.snap(0.0); openA.set_target(1.0)   // 展开动画：从 0 长到完整高度
         if sel >= 0 {
@@ -556,8 +567,12 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         // 弹层捕获：光标落在"他人的下拉弹层"范围内、且本框未展开时，忽略该事件
         if core.inPopupCapture(mx, my) and not open { return }
 
-        // 拖拽结束
-        if ev.isMouseButtonUp() and draggingScroll { draggingScroll = false; return }
+        // 拖拽结束：松手时把位置归到整行（拖拽过程不吸，免得跟手打架 ✓）
+        if ev.isMouseButtonUp() and draggingScroll {
+            draggingScroll = false
+            snap_rows()
+            return
+        }
 
         // 弹层滚动条优先（仅展开时）
         if open and ev.isMouseButtonDown() and in_vscroll_popup(mx, my) {
@@ -597,10 +612,21 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」——
             //   下拉展开时在列表上滚，属性页/页面会跟着一起滚（用户实测 ✗，与 Table 同一修法 ✓）
             core.noteWheelScroll()
-            // ★ 2026-11-27：物理滚动 —— 只叠加速度（一格 = itemH），推进在 renderPopup 的 pump_scroll
-            phys.kick(0.0, -ev.wheelY() * itemH)
-            core.markFrameRedraw()
-            core.requestRedraw()      // 下一帧也得有人要（漏了就"滚了不动"✗）
+            // ★ 2026-12-08：**整行步进，不用惯性**（用户："停下来再吸附一下感觉很怪"）——
+            //   鼠标滚轮一格 = 一行、立即到位 ⇒ 永远是对齐的整行，不需要事后吸附 ✓
+            //   触摸板的小增量先攒在 wheelAcc，攒满一格再滚（否则分数位移会让边缘露半行 ✗）
+            float dy = ev.wheelY()
+            if dy != 0.0 {
+                wheelAcc = wheelAcc + dy
+                bool moved = false
+                while wheelAcc >= 1.0 { scroll = scroll - itemH; wheelAcc = wheelAcc - 1.0; moved = true }
+                while wheelAcc <= -1.0 { scroll = scroll + itemH; wheelAcc = wheelAcc + 1.0; moved = true }
+                if moved {
+                    clamp_scroll()
+                    core.markFrameRedraw()
+                    core.requestRedraw()      // 下一帧也得有人要（漏了就"滚了不动"✗）
+                }
+            }
         }
 
         if ev.isMouseMotion() {
