@@ -73,6 +73,8 @@ import "sdl_ring.leno" as ring
 import "sdl_groupbox.leno" as gbx
 import "sdl_card.leno" as crd
 import "sdl_tab.leno" as tab
+import "sdl_overlay_dialog.leno" as ovd
+use ovd.OverlayDialog
 use tgl.Toggle
 use lnk.LinkButton
 use lb.ListBox
@@ -256,6 +258,8 @@ func _add_once(Array[string] arr, string s) {
 // ==================== UiWindow ====================
 export struct UiWindow {
     Window win
+    // .ui overlay（kind: "overlay"）加载出来的浮层；普通窗口为 null
+    OverlayDialog? ov = null
     Dict[string, any] byId = {}
     Color bg = #FFFFFFFF
     string path = ""
@@ -272,6 +276,21 @@ export struct UiWindow {
     Dict[string, bool] reported = {}     // 已报过错的名字，避免每次 bind 重复刷屏
 
     func find(string id): any { return byId.get(id, null) }
+
+    // ---- overlay 便捷入口（普通窗口调用是空操作）----
+    func show() {
+        if self.ov is OverlayDialog => d { d.show() }
+    }
+    func hide() {
+        if self.ov is OverlayDialog => d { d.hide() }
+    }
+    func close() {
+        if self.ov is OverlayDialog => d { d.close() }
+    }
+    func on_close(func():void cb) {
+        if self.ov is OverlayDialog => d { d.on_close(cb) }
+    }
+    func dialog(): OverlayDialog? { return self.ov }
 
     // 类型化取控件（找不到 → null；调用方判空）
     func button(string id): Button? {
@@ -490,6 +509,50 @@ func _build_children(Array children, any parent, UiWindow ui) {
     }
 }
 
+// 浮层 .ui：顶层节点挂到 AnchorBox body，x/y 转成 left/top（跟随浮层卡片移动）。
+//   · HBox/VBox/AnchorBox/ScrollView 保留真实父子关系（内部由布局/锚点排）
+//   · Panel/GroupBox/Card 这类"绝对坐标容器"的子项**拍平到 body** ——
+//     否则子项坐标是卡片绝对坐标，却不会跟着容器移动（运行时会错位）
+func _build_overlay_children(Array children, AnchorBox body, UiWindow ui) {
+    for children to it {
+        if not (it is Dict) { continue }
+        Dict d = it as Dict
+        string typ = _str(d.get("type", ""))
+        var o = _widget_opts(d)
+        Widget? w = _create(typ, o)
+        if w == null { continue }
+        if d.has("w") or d.has("h") {
+            float dw = _num(d.get("w", null), w.get_w())
+            float dh = _num(d.get("h", null), w.get_h())
+            w.set_size(dw, dh)
+        }
+        float x = _num(d.get("x", null), 0.0)
+        float y = _num(d.get("y", null), 0.0)
+        Dict ad = _add_opts(d)
+        if not ad.has("left") { ad.set("left", x) }
+        if not ad.has("top") { ad.set("top", y) }
+        body.add(w, ad)
+        string id = _str(d.get("id", ""))
+        if id != "" { ui.byId.set(id, w) }
+        var onv = d.get("on", null)
+        if id != "" and onv is Dict {
+            Dict ond = onv as Dict
+            for ond.keys() to ev {
+                string hname = _str(ond.get(ev, ""))
+                if hname != "" { ui.pending.add([id, ev, hname]) }
+            }
+        }
+        var kids = d.get("children", null)
+        if kids is Array {
+            if typ == "HBox" or typ == "VBox" or typ == "AnchorBox" or typ == "ScrollView" {
+                _build_children(kids as Array, w, ui)
+            } else {
+                _build_overlay_children(kids as Array, body, ui)
+            }
+        }
+    }
+}
+
 // 载入 .ui（JSON）→ 建好整棵控件树，返回 UiWindow
 export func load(string path): UiWindow {
     var ui = new UiWindow()
@@ -524,5 +587,53 @@ export func load(string path): UiWindow {
     if kids is Array {
         _build_children(kids as Array, null, ui)
     }
+    return ui
+}
+
+// 载入浮层 .ui（JSON）→ 建 OverlayDialog 并挂到 host，返回带绑定能力的 UiWindow。
+//   .ui 的 w/h 是**整张卡片**（含标题行）；children 的 x/y 是卡片内容区坐标（标题行下面）。
+//   用法：
+//     var ov = SDL3.load_ui_overlay(w.win, "ui/login.ui")
+//     ov.bind({...})
+//     ov.show()
+export func load_overlay(Window host, string path): UiWindow {
+    var ui = new UiWindow()
+    ui.win = host
+    string real = path
+    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
+    if not abs {
+        string base = dirs.dirname(_script())
+        if base != "" and base != "." { real = dirs.join(base, path) }
+    }
+    ui.path = real
+    if not files.exists(real) { return ui }
+    var d = null
+    try { d = jsons.decode(files.read(real)) } catch e { return ui }
+    if not (d is Dict) { return ui }
+    Dict doc = d as Dict
+
+    string title = _str(doc.get("title", "浮层"))
+    float w = _num(doc.get("w", null), 420.0)
+    float h = _num(doc.get("h", null), 260.0)
+    ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+
+    Dict[string, any] oo = {}
+    oo.set("w", w)
+    oo.set("h", h)
+    oo.set("title", title)
+    oo.set("radius", _num(doc.get("radius", null), 10.0))
+    oo.set("scrim", _int(_num(doc.get("scrim", null), 140.0)))
+    if doc.has("bg") { oo.set("bg_color", ui.bg) }
+    var dlg = ovd.createOverlayDialog(oo)
+    ui.ov = dlg
+
+    // body 用 AnchorBox：顶层控件按 left/top 定位，卡片移动/窗口缩放时自动跟随
+    var body = lay.createAnchorBox({pad_x: 0.0, pad_y: 0.0})
+    var kids = doc.get("children", null)
+    if kids is Array {
+        _build_overlay_children(kids as Array, body, ui)
+    }
+    dlg.set_body(body, 0.0)
+    host.addOverlayDialog(dlg)
     return ui
 }
