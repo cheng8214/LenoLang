@@ -2247,6 +2247,9 @@ _drawBorder = opts.get("border", true)
         // ---- 鼠标滚轮（所有模式，仅当光标在本控件内才响应）----
         if ev.isMouseWheel() {
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
+            // ★ 2026-12-08：滚轮**真的滚动了**才标记"已用"（滚动链：滚到头/内容不足 ⇒
+            //   让外层 ScrollView 接手，与浏览器一致）。没标记时外层会跟着滚 ✓
+            bool moved = false
             if multiline {
                 float sy = scrollY - ev.wheelY() * lineHeight * 3.0
                 if sy < 0 { sy = 0 }
@@ -2260,13 +2263,14 @@ _drawBorder = opts.get("border", true)
                 float maxSY = content_height() - (h - padX * 2.0 - sb_height())
                 if maxSY < 0 { maxSY = 0 }
                 if sy > maxSY { sy = maxSY }
-                scrollY = sy
+                if sy != scrollY { scrollY = sy; moved = true }
                 core.markFrameRedraw()      // 滚了就要重绘（原来靠别处的重绘，偶发"滚了不动"✗）
             } else {
                 float sx = scrollX - ev.wheelX() * 20.0
                 if sx < 0 { sx = 0 }
-                scrollX = sx
+                if sx != scrollX { scrollX = sx; moved = true }
             }
+            if moved { core.noteWheelScroll() }
             return
         }
 

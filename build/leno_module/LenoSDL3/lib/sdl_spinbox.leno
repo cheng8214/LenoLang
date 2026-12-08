@@ -229,6 +229,8 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
             float d = ev.wheelY()
             if d == 0.0 { return }
+            // ★ 2026-12-08：数值框吃掉了这条滚轮 ⇒ 标记已用（否则嵌在滚动区里外层跟着滚 ✗）
+            core.noteWheelScroll()
             float delta = step_delta()
             if d > 0.0 { set_value(value + delta) } else { set_value(value - delta) }
             return

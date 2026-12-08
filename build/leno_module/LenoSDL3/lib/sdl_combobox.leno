@@ -551,6 +551,9 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if ev.isMouseWheel() and open {
             // 滚轮只作用于光标所在的弹层，避免同一事件被其它控件共享
             if not in_popup(ev.wheelMouseX(), ev.wheelMouseY()) { return }
+            // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」——
+            //   下拉展开时在列表上滚，属性页/页面会跟着一起滚（用户实测 ✗，与 Table 同一修法 ✓）
+            core.noteWheelScroll()
             // ★ 2026-11-27：物理滚动 —— 只叠加速度（一格 = itemH），推进在 renderPopup 的 pump_scroll
             phys.kick(0.0, -ev.wheelY() * itemH)
             core.markFrameRedraw()

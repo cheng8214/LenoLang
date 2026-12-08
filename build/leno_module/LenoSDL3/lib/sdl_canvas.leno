@@ -289,7 +289,11 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
             var[float, float](lx, ly) = to_local(wx, wy)
             float dx = ev.wheelX()
             float dy = ev.wheelY()
-            if onWheel != null { onWheel(lx, ly, dx, dy) }
+            // ★ 2026-12-08：画布接了 onWheel（缩放/平移）⇒ 标记滚轮已用，外层滚动区别跟着滚
+            if onWheel != null {
+                onWheel(lx, ly, dx, dy)
+                core.noteWheelScroll()
+            }
             core.markFrameRedraw()
         }
 

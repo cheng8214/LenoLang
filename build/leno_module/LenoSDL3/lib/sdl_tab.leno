@@ -669,7 +669,11 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
             if wmx >= x and wmx <= x + w and wmy >= y and wmy <= y + hdrH() {
                 float d = ev.wheelX()
                 if maths.abs(d) < maths.abs(ev.wheelY()) { d = -ev.wheelY() }
-                if d != 0.0 { set_scroll_x(_scrollX - d * 60.0) }
+                if d != 0.0 {
+                    set_scroll_x(_scrollX - d * 60.0)
+                    // ★ 2026-12-08：标记滚轮已用（否则把选项卡放进滚动区时，滚标签条会带动外层）
+                    core.noteWheelScroll()
+                }
                 return
             }
         }
