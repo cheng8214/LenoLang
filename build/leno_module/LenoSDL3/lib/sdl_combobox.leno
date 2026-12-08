@@ -112,6 +112,9 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             float avail = if popup_up() then y else below
             if avail < need { need = avail }
         }
+        // ★ 2026-12-08：**高度对齐整行** —— 以前 200 不是行高(24)的整数倍，
+        //   弹层底边永远露半行（用户："下面有时有有时没有，像被什么东西挡住"）
+        need = _float(_int(need / itemH)) * itemH
         if need < itemH { need = itemH }
         return need
     }
@@ -146,6 +149,13 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         bool m = false
         var[float, float](_nx, ny) = phys.step(scroll, scroll, dt, 0.0, max_scroll())
         if ny != scroll { scroll = ny; m = true }
+        // ★ 2026-12-08：停下瞬间**吸附到整行**（弹层高度是整行倍数 ⇒ 上下都不再露半行 ✓）
+        //   ⚠ 拖滚动条期间不吸：否则拽到一半就被拉走、手感打架 ✗
+        if not phys.is_moving() and not draggingScroll and max_scroll() > 0.0 {
+            float sn = _float(_int(scroll / itemH + 0.5)) * itemH
+            if sn > max_scroll() { sn = max_scroll() }
+            if sn != scroll { scroll = sn; m = true }
+        }
         if openA.step(dt) { m = true }
         if barA.step(dt) { m = true }
         if m { core.markFrameRedraw() }
