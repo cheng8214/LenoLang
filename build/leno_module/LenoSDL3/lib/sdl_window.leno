@@ -16,7 +16,7 @@ import maths          // 控件透明度夹取 / 定时等待夹取（2026-11-01
 import "sdl_core.leno" as core
 import "sdl_clickthrough.leno" as ct      // 整窗鼠标穿透（2026-10-21；只依赖 core，无循环引用 ✓）
 use core.SDL_KeyboardEvent     // ★ 2026-10-13：testKeyDown 注入按键要用（Leno 要求"出现它的每一处都在 use 列表里" ✓）
-use core.(sdl3, SDL_Point, Size, SDL_Event, SDL_WindowEvent, SDL_MouseButtonEvent, SDL_MouseMotionEvent)   // 后两个供自测注入点击/移动 ✓
+use core.(sdl3, SDL_Point, Size, SDL_Event, SDL_WindowEvent, SDL_MouseButtonEvent, SDL_MouseMotionEvent, Scancode)   // 后两个供自测注入点击/移动 ✓
 use core.SDL_MouseWheelEvent    // ★ 2026-11-01：testWheelAt 注入滚轮要用 ✓
 
 sdl3 _lib = core.lib()
@@ -561,7 +561,60 @@ func _dropOverlayState(int wid) {
         if i < 0 { break }
         _moPopAt(i)
     }
+    // ★ 2026-12-08：ESC 栈也按窗口摘掉
+    int es = _escStackIdx(wid)
+    if es >= 0 { _escWids.remove(es); _escDlgs.remove(es) }
     if _outWid == wid { _outWid = -1; _outCb = null; _outArmed = false; _outW = 0.0; _outH = 0.0 }
+}
+
+// ==================== 窗口级 ESC 栈（★ 2026-12-08）====================
+//   模态栈（_mo*）只收"拦事件"的浮层；**非模态工具面板**（查找条）不在里面，
+//   但它也该能被 ESC 关掉 ⇒ 另记一份"打开顺序"的栈：ESC 关最上层（后开的先关）。
+//   按窗口隔离（与 _moWidS 同一套并行数组口径 ✓）。
+Array[int] _escWids = []
+Array[Array[OverlayDialog]] _escDlgs = []
+
+func _escStackIdx(int wid): int {
+    int i = _escWids.len() - 1
+    while i >= 0 {
+        if _escWids[i] == wid { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+func _escPush(int wid, OverlayDialog d) {
+    int i = _escStackIdx(wid)
+    if i < 0 {
+        _escWids.add(wid)
+        Array[OverlayDialog] a = []
+        _escDlgs.add(a)
+        i = _escDlgs.len() - 1
+    }
+    var arr = _escDlgs[i]
+    for arr.len() to k {
+        if arr[k] == d { return }
+    }
+    arr.add(d)
+}
+
+func _escRemove(int wid, OverlayDialog d) {
+    int i = _escStackIdx(wid)
+    if i < 0 { return }
+    var arr = _escDlgs[i]
+    int k = arr.len() - 1
+    while k >= 0 {
+        if arr[k] == d { arr.remove(k); return }
+        k = k - 1
+    }
+}
+
+func _escTop(int wid): OverlayDialog? {
+    int i = _escStackIdx(wid)
+    if i < 0 { return null }
+    var arr = _escDlgs[i]
+    if arr.len() == 0 { return null }
+    return arr[arr.len() - 1]
 }
 
 // ★ 2026-11-21：销毁"第 i 个运行期窗口"的全部资源（主循环里 4 条收尾路径共用）
@@ -1620,6 +1673,10 @@ export struct Window {
         if od == null { return d }          // 不是浮层对话框 ⇒ 等价于 addZ，不报错 ✓
         od._bind_window(handle)
         od._bind_host(func(int op) {
+            // ★ 2026-12-08：ESC 栈登记（3 = 打开 / 4 = 关闭）—— 模态与非模态都登记，
+            //   窗口级 ESC 才能按"后开的先关"顺序收工具面板（见 _escWids）
+            if op == 3 { _escPush(getID(), od); return }
+            if op == 4 { _escRemove(getID(), od); return }
             if op == 0 {
                 clear_modal_of(d)      // 按控件撤：嵌套时别把下面那层的模态也弹掉 ✗
                 // ★ 2026-12-06：**最外层**浮层关闭 ⇒ 焦点恢复到打开前的控件（它还在链里才恢复）。
@@ -3357,8 +3414,20 @@ pri func _tickDt(int wid): float {
                             //   弹层（菜单/下拉/输入框右键菜单）开着时保持广播：它们要收方向键与 Esc。
                             //   没有焦点（focusRef == null）或焦点控件已不在当前链里时也保持广播，
                             //   兼容不点任何可聚焦控件的应用。
+                            // ★ 2026-12-08：**窗口级 ESC 栈** —— 没有模态层、也没有弹层捕获时，
+                            //   ESC 关掉最上层浮层（后开的先关）；这条 ESC 不再往下派发。
+                            //   模态浮层的 ESC 仍归它自己（模态闸门会先把事件送给它 ✓）。
+                            bool _escHandled = false
+                            if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE
+                               and _moTopIdx(wid) < 0 and not core.hasPopupCapture() {
+                                var _et = _escTop(wid)
+                                if _et is OverlayDialog => _ed {
+                                    _escHandled = true
+                                    _ed.close()      // 与点 ✕ 同一条出口（hide + on_close）
+                                }
+                            }
                             bool _keyEv = ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput()
-                            bool _routed = false
+                            bool _routed = _escHandled
                             if _keyEv and not core.hasPopupCapture() {
                                 var fw = focusRef
                                 if fw != null {

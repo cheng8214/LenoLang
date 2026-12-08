@@ -44,7 +44,7 @@ import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_font.leno" as fnt; use fnt.Font
-import "sdl_core.leno" as core; use core.(Scancode, SDL_Rect)
+import "sdl_core.leno" as core; use core.(Scancode, SDL_Rect, SystemCursor)
 import "sdl_layout.leno" as lay
 import "sdl_opts.leno" as dochk
 import "sdl_animator.leno" as ani; use ani.Tween
@@ -89,6 +89,12 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
     pri Color scrimColor = #000000FF
     pri int scrimA = 140              // 遮罩不透明度（0 = 不要暗底）
     pri bool dismissOnScrim = true    // 点面板外是否关闭（卡片默认 true；全屏建议传 false）
+    // ★ 2026-12-08：非模态浮层（查找/替换这类工具面板）
+    //   false ⇒ 只有**卡片区域**参与命中：面板外的点击/滚轮/输入落到背景 ⇒ 下面的编辑器照常编辑。
+    //   同时 show/hide 不再登记模态区、不清背景焦点（不会把编辑器输入掐掉）。
+    pri bool modal = true
+    // ★ 2026-12-08：标题行可拖动 —— 拖完把位置写回 anchor，下次打开仍在原处
+    pri bool draggable = true
 
     // ==================== 内容 ====================
     Widget? _body = null              // 单一布局容器（自动跟随面板内区）
@@ -103,6 +109,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
     // ==================== 状态 ====================
     bool visible = false
     pri bool _loaded = false
+    pri bool _dragTitle = false       // 正在拖标题行（★ 2026-12-08）
+    pri float _dragOffX = 0.0
+    pri float _dragOffY = 0.0
     pri bool hoverClose = false       // 指针在 ✕ 上
     pri bool hoverPanel = false       // 指针在面板内（is_hover 用 —— 不查全局鼠标，见 process）
     pri Tween _fade                   // 0 → 1（淡入；关闭时 snap 回 0，与 Scrim 同口径 ✓）
@@ -170,6 +179,8 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         scrimA = _int(opts.get("scrim", 140))
         dismissOnScrim = opts.get("dismiss_on_scrim", true)
         if fullscreen { dismissOnScrim = opts.get("dismiss_on_scrim", false) }
+        modal = opts.get("modal", true)
+        draggable = opts.get("draggable", true)
 
         x = _float(opts.get("x", 0.0))
         y = _float(opts.get("y", 0.0))
@@ -220,6 +231,14 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         layout()
         core.markFrameRedraw()
     }
+    // ★ 2026-12-08：运行时改卡片尺寸（工具条折叠/展开这类场景 —— 查找栏收起/展开替换行）
+    func set_card(float cw, float ch) {
+        if fullscreen { return }
+        if cardW == cw and cardH == ch { return }
+        cardW = cw; cardH = ch
+        layout()
+        core.markFrameRedraw()
+    }
     func set_fullscreen(bool f) {
         if fullscreen == f { return }
         fullscreen = f
@@ -248,7 +267,8 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         hoverPanel = true
         _fade.set_target(1.0)
         layout()
-        if _hostModal != null { _hostModal(1) }
+        if modal and _hostModal != null { _hostModal(1) }
+        if _hostModal != null { _hostModal(3) }      // 登记进窗口的 ESC 栈（模态/非模态都登记）
         _drop_popups()
         core.markFrameRedraw()
         core.requestRedraw()
@@ -259,7 +279,8 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         hoverClose = false
         hoverPanel = false
         _fade.snap(0.0)
-        if _hostModal != null { _hostModal(0) }
+        if modal and _hostModal != null { _hostModal(0) }
+        if _hostModal != null { _hostModal(4) }      // 从 ESC 栈摘除
         _drop_popups()
     }
     // ✕ / ESC / 点遮罩的唯一出口（先收起再回调 ⇒ 回调里再 show 也不会闪）
@@ -346,7 +367,7 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         _w = _float(ww)
         _h = _float(hh)
         layout()
-        if visible and _hostModal != null { _hostModal(2) }
+        if visible and modal and _hostModal != null { _hostModal(2) }
         core.markFrameRedraw()
     }
     // 窗口句柄：下发给 body（Edit 的 IME / 右键菜单要用）
@@ -364,6 +385,12 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         if not showClose or _title_h() <= 0.0 { return false }
         return mx >= px + pw - closeW and mx <= px + pw and my >= py and my <= py + titleH
     }
+    // 标题行热区（✕ 之外）：拖动浮层用
+    pri func in_title(float mx, float my): bool {
+        if not draggable or _title_h() <= 0.0 { return false }
+        float cw = if showClose then closeW else 0.0
+        return mx >= px and mx <= px + pw - cw and my >= py and my <= py + titleH
+    }
 
     // ==================== Widget 接口 ====================
     func get_w(): float { return _w }
@@ -378,13 +405,16 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         if _w == sw and _h == sh { return }
         _w = sw; _h = sh
         layout()
-        if visible and _hostModal != null { _hostModal(2) }
+        if visible and modal and _hostModal != null { _hostModal(2) }
         core.markFrameRedraw()
     }
     func contains(float mx, float my): bool {
         // ★ 2026-12-06：关闭/隐藏时**不参与命中** —— 命中路由会让"没显示的浮层"盖住底下
         //   的按钮（叠放顺序在 root 之后）⇒ 点哪儿都被它吞掉 ✗（实测 overlay 测试 ⑨）
         if not visible { return false }
+        // ★ 2026-12-08：非模态 ⇒ 只有卡片（和它弹出的菜单/下拉）参与命中，
+        //   面板外的点击/滚轮直接落到背景控件（下面的编辑器照常可编辑 ✓）
+        if not modal { return in_panel(mx, my) or core.inPopupCapture(mx, my) }
         return mx >= x and mx <= x + _w and my >= y and my <= y + _h
     }
     // hover 语义：指针在面板内或 ✕ 上（遮罩上不算 —— "停在空白处"没有交互 ✓）
@@ -435,6 +465,24 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
             //   （用户看到"菜单一点就整块消失、项也没生效"）
             //   捕获区由弹层自己在渲染时登记（`core.setPopupCapture`），按窗口隔离 ✓
             bool inPopup = core.inPopupCapture(mx, my)
+            // ★ 2026-12-08：拖标题行移动浮层（位置写回 anchor，下次打开仍在原处）。
+            //   拖动中的 motion/up 由窗口的顶层指针捕获继续投递到本控件 ⇒ 拖出卡片也不会断
+            if _dragTitle {
+                if ev.isMouseMotion() {
+                    anchorX = mx - _dragOffX
+                    anchorY = my - _dragOffY
+                    layout()
+                    core.requestCursor(SystemCursor.MOVE)
+                    core.markFrameRedraw()
+                    return
+                }
+                if ev.isMouseButtonUp() and ev.mouseButton() == 1 {
+                    _dragTitle = false
+                    core.markFrameRedraw()
+                }
+            }
+            bool ht = in_title(mx, my)
+            if ev.isMouseMotion() and ht { core.requestCursor(SystemCursor.MOVE) }
             if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
                 // ⚠ 打开它的那次点击还在同一帧派发（按钮 onClick 是在 down 里触发的）
                 //   ⇒ 这条 down 不能当成"用户点了面板外面"，否则浮层开门即关 ✗
@@ -442,6 +490,12 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
                 if hc { close(); return }
                 if not in_panel(mx, my) and not inPopup {
                     if dismissOnScrim { close() }
+                    return
+                }
+                if ht {
+                    _dragTitle = true
+                    _dragOffX = mx - px
+                    _dragOffY = my - py
                     return
                 }
             }
@@ -597,14 +651,14 @@ func _opt_keys(): Array[string] {
     return ["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
             "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
             "bg_color", "border_color", "text_color", "close_hover_color",
-            "dismiss_on_scrim", "visible", "anchor_x", "anchor_y"]
+            "dismiss_on_scrim", "visible", "anchor_x", "anchor_y", "modal", "draggable"]
 }
 
 // 工厂
 @optkeys(["x", "y", "w", "h", "fullscreen", "pad", "title", "show_title", "title_h",
           "title_size", "show_close", "close_w", "radius", "shadow", "scrim", "scrim_color",
           "bg_color", "border_color", "text_color", "close_hover_color",
-          "dismiss_on_scrim", "visible", "anchor_x", "anchor_y"])
+          "dismiss_on_scrim", "visible", "anchor_x", "anchor_y", "modal", "draggable"])
 export func createOverlayDialog(Dict opts): OverlayDialog {
     OverlayDialog d = new OverlayDialog()
     d.set(opts)

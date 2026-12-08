@@ -411,7 +411,8 @@ use ovd.OverlayDialog
           "show_title:bool", "title_h:num", "title_size:num", "show_close:bool", "close_w:num",
           "radius:num", "shadow:bool", "scrim:int", "scrim_color:color", "bg_color:color",
           "border_color:color", "text_color:color", "close_hover_color:color",
-          "dismiss_on_scrim:bool", "visible:bool"])
+          "dismiss_on_scrim:bool", "visible:bool", "anchor_x:num", "anchor_y:num",
+          "modal:bool", "draggable:bool"])
 export func createOverlayDialog(Dict opts): OverlayDialog { return ovd.createOverlayDialog(opts) }
 export func createDialogWindow(Dict style): Window { return dlg.createDialogWindow(style) }
 export func createModelessDialog(Dict style): Window { return dlg.createModelessDialog(style) }
