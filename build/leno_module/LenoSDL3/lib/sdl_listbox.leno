@@ -33,6 +33,10 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
     Dict[int, bool] _selMap = {}  // 选中索引映射（O(1) 查找，与 _sel 同步维护）
     pri float itemH = 24.0          // 行高
     pri float scroll = 0.0          // 已向下滚动的像素（0 = 顶部）
+    // ★ 2026-12-08：整行滚动（默认关）。打开后：滚轮一格=一行、停下吸附整行 ⇒
+    //   列表上下边缘永远是完整行（像原生下拉框）。默认关 ⇒ 老应用行为逐像素不变 ✓
+    pri bool snapRows = false
+    pri float wheelAcc = 0.0        // 触摸板小增量攒够一格再滚
     pri ScrollPhys phys             // ★ 2026-11-27 物理滚动：滚轮加速 + 撞界回弹（见 dispY/pump_scroll）
     // ★ 2026-11-27：悬停行底色**渐入/渐出**（0..1）。`hovRowA` 是"当前正在渐变的行"，
     //   鼠标离开时它保留旧行号 ⇒ 那一行自己淡出（不是硬切）✓
@@ -102,6 +106,12 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         bool m = false
         var[float, float](_nx, ny) = phys.step(scroll, scroll, dt, 0.0, max_scroll())
         if ny != scroll { scroll = ny; m = true }
+        // ★ 2026-12-08：snap 模式下停下时吸附整行（拖滚动条期间不吸，松手后再对齐 ✓）
+        if snapRows and not phys.is_moving() and not draggingScroll and max_scroll() > 0.0 {
+            float sn = _float(_int(scroll / itemH + 0.5)) * itemH
+            if sn > max_scroll() { sn = max_scroll() }
+            if sn != scroll { scroll = sn; m = true }
+        }
         if hovA.step(dt) { m = true }
         if barA.step(dt) { m = true }
         if m { core.markFrameRedraw() }
@@ -189,6 +199,7 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         w         = opts.get("w", 200)
         h         = opts.get("h", 200)
         itemH    = opts.get("item_h", 24)
+        snapRows = opts.get("snap", false)
         _fontSize = opts.get("font_size", 15)
         fontPath = opts.get("font_path", "")
         fontStyle = opts.get("font_style", 0)
@@ -567,6 +578,20 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
             // ★ 2026-12-08：告诉外层 ScrollView「这条滚轮我用了」（否则嵌在页面里时外层跟着滚 ✗）
             core.noteWheelScroll()
+            if snapRows {
+                // snap 模式：整行步进、无惯性（触摸板小增量先攒够一格）
+                wheelAcc = wheelAcc + ev.wheelY()
+                bool moved = false
+                while wheelAcc >= 1.0 { scroll = scroll - itemH; wheelAcc = wheelAcc - 1.0; moved = true }
+                while wheelAcc <= -1.0 { scroll = scroll + itemH; wheelAcc = wheelAcc + 1.0; moved = true }
+                if moved {
+                    if scroll < 0.0 { scroll = 0.0 }
+                    if scroll > max_scroll() { scroll = max_scroll() }
+                    core.markFrameRedraw()
+                    core.requestRedraw()
+                }
+                return
+            }
             // ★ 2026-11-27：物理滚动 —— 只叠加速度（一格 = itemH 的位移），推进在 render 的 pump_scroll
             phys.kick(0.0, -ev.wheelY() * itemH)
             core.markFrameRedraw()

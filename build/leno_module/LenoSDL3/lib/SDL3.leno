@@ -172,7 +172,7 @@ export func createProgressBar(Dict opts): ProgressBar { return prg.createProgres
 @optkeys(["bg_color:color", "border_color:color", "cursor", "enabled:bool", "font_path:string", "font_size:num", "font_style:int",
           "h:num", "hover_color:color", "image_gap", "image_pad:float", "image_path:string", "image_size", "item_h:num",
           "items:Array", "mode", "scroll_color:color", "bar_auto_hide:bool", "bar_hover_color:color", "sel_color:color",
-          "selected", "text_color:color", "tip:string", "visible:bool", "w:num", "x:num", "y:num"])
+          "selected", "snap:bool", "text_color:color", "tip:string", "visible:bool", "w:num", "x:num", "y:num"])
 export func createListBox(Dict opts): ListBox     { return lb.createListBox(opts) }
 @optkeys(["bg_color:color", "border:bool", "border_color:color", "cursor", "editable:bool", "enabled:bool", "font_path:string",
           "font_size:num", "font_style:int", "h:num", "hover_color:color", "icon", "icon_gap:float", "icon_size:float",

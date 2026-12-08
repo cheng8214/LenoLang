@@ -27,7 +27,7 @@ import "sdl_button.leno" as btn; use btn.Button
 import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog
 
 const int FP_W = 560
-const int FP_H = 420
+const int FP_H = 404      // 高度按"列表正好 13 行 × 22px"反算（见 _fp_body 的列表高度）
 
 Array[string] g_fpAll = []       // 全部字体文件（首次扫描后缓存）
 Array[string] g_fpShown = []     // 当前过滤结果（与 ListBox 项一一对应，不含"默认字体"）
@@ -142,8 +142,10 @@ func _fp_body(string initPath, float initSize, string sample,
     body.add(search, {basis: 28, shrink: 0, align: 3})
 
     HBox mid = lay.createHBox({x: 0, y: 0, w: 1, h: 1, pad_x: 0, pad_y: 0, spacing: 10})
-    ListBox list = lb.createListBox({item_h: 22, font_size: 12, w: 260})
-    mid.add(list, {basis: 260, shrink: 0, align: 3})
+    // ★ 2026-12-08：列表高度**正好 13 行 × 22px**（286）+ snap 整行滚动 ⇒
+    //   上下边缘永远是完整行，不会出现"最后半行像被挡住"（用户实测 ✗）
+    ListBox list = lb.createListBox({item_h: 22, font_size: 12, w: 260, h: 286, snap: true})
+    mid.add(list, {basis: 260, shrink: 0, align: 1})
 
     VBox right = lay.createVBox({pad_x: 0, pad_y: 0, spacing: 8})
     Label prev = lbl.createLabel({text: sample, font_size: initSize, font_path: initPath,
