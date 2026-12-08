@@ -82,7 +82,7 @@ Array[ControlSpec] _SPECS = [
         _k("image_path_disabled", "string", "", "禁用图", "widget"),
         _k("image_path_hover", "string", "", "悬停图", "widget"),
         _k("image_path_pressed", "string", "", "按下图", "widget"),
-        _k("image_pos", "string", "left", "图片位置", "widget"),
+        _e("image_pos", "left", "图片位置", "widget", ["left", "right", "top", "bottom"], ["left 左侧", "right 右侧", "top 上方", "bottom 下方"]),
         _k("image_size", "float", "0", "图标尺寸", "widget"),
         _k("image_tint", "float", "", "图标着色", "widget"),
         _k("padding", "float", "0", "内边距", "widget"),

@@ -101,6 +101,8 @@ CHOICES = {
     "style": (["", "primary", "danger", "success", "warning", "dark"],
               ["默认（无样式）", "primary", "danger", "success", "warning", "dark"]),
     "image_mode": (["0", "1", "2"], ["0 完整显示", "1 拉伸填满", "2 覆盖填满"]),
+    "image_pos": (["left", "right", "top", "bottom"],
+                  ["left 左侧", "right 右侧", "top 上方", "bottom 下方"]),
     "dir": (["0", "1"], ["0 水平", "1 垂直"]),
     "font_style": (["0", "1", "2", "3"], ["0 正常", "1 粗体", "2 斜体", "3 粗 + 斜"]),
     "cursor": (["-1", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
