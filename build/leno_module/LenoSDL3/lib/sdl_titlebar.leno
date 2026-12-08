@@ -69,7 +69,8 @@ import "sdl_tooltip.leno" as tooltip    // 悬停提示复用框架那一套（�
 // 原标题栏只有"最小化/最大化/关闭"三个固定位；`actions` 让调用方**往按钮组里加自己的图标按钮** ✓
 //   位置：系统按钮的**内侧**（btn_align="right" ⇒ 从最小化往左排；"left" ⇒ 从关闭往右排）✓
 //   图标两种给法（都不需要额外资源文件时用 ① ✓）：
-//     ① **内置矢量名**：gear(齿轮) / menu / search / star / info / refresh / sun / home / dot
+//     ① **内置矢量名**：gear(齿轮) / menu / search / star / info / refresh / sun / home / dot /
+//        download(下载) / run|play(播放三角) —— 矢量图标跟随 icon_color，浅色标题栏也清晰 ✓
 //     ② 图片路径："images/set.png" ⇒ 按 id 缓存纹理（与 icon_minimize 那套同源 ✓）
 //
 // 用法（声明式）：
@@ -116,6 +117,8 @@ export func is_builtin_icon(string n): bool {
     // ★ "download"（2026-10-09 加 ✓）：矢量图标**跟着 `icon_color` 走** ⇒ 浅色/深色标题栏都看得见 ✓
     //   （图片图标是按原色画的、不吃 icon_color ⇒ 白 PNG 放到浅色标题栏上就"消失"了 ✗）
     if n == "download" { return true }
+    // ★ 2026-12-08：播放/运行三角（内置矢量 ⇒ 跟随 icon_color，浅色标题栏也清楚 ✓）
+    if n == "run" or n == "play" { return true }
     return false
 }
 export struct TitleBar impl Widget, HitTest, Themeable, Visible {
@@ -1118,7 +1121,10 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             }
             return
         }
-        if icon == "gear" or icon == "settings" {
+        if icon == "run" or icon == "play" {
+            // 实心播放三角（右指）：drawTriangle 的角度单位是度，90° ⇒ 尖端朝右 ✓
+            r.drawTriangleC(cx + sz * 0.12, cy, sz * 0.9, 90.0, iconColor)
+        } else if icon == "gear" or icon == "settings" {
             // 齿轮：外圈 + 内孔 + 8 颗齿（四正 + 四斜 ⇒ 不用三角函数 ✓）
             float rr = sz * 0.62
             r.drawCircle(cx, cy, rr)
