@@ -239,6 +239,13 @@ LspServer* lsp_server_create(void) {
     module_ast_symbols_register();
     lsp_log(server, LSP_LOG_INFO, "AST export/symbol providers registered");
 
+    // ★ 2026-12-09：原生模块的方法元数据也必须在 LSP 里注册。
+    //   此前 LSP 只注册了实例方法，`native_get_module_method_arity("rands","array")`
+    //   永远返回 -1 ⇒ `import rands as rand; rand.array(1,` 的签名提示为空（用户实测）。
+    //   CLI 入口 main.c 会调 native_init_all_modules()，LSP 是另一个宿主，必须自己调一次。
+    native_init_all_modules();
+    lsp_log(server, LSP_LOG_INFO, "Native modules initialized");
+
     // 初始化实例方法元数据（只需初始化一次）
     native_register_all_instance_method_metas();
     lsp_log(server, LSP_LOG_INFO, "Instance method metas initialized");

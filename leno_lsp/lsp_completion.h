@@ -49,7 +49,8 @@ typedef enum {
 
 typedef struct {
     char* alias;
-    char* module_name;
+    char* module_name;   // 解析后的模块文件路径（纯 Leno 模块时是路径）
+    char* raw_name;      // import 语句里写的原始名字（原生模块要拿它查 native registry）
 } ImportAlias;
 
 /* ========== Import 解析函数（由 comp_import.c 实现） ========== */
@@ -64,6 +65,7 @@ extern void free_import_aliases(ImportAlias* aliases, int count);
 
 /* 根据别名查找模块名（未找到则返回别名本身） */
 extern const char* find_module_by_alias(ImportAlias* aliases, int count, const char* alias);
+extern const char* find_raw_module_by_alias(ImportAlias* aliases, int count, const char* alias);
 
 /* 根据别名查找模块路径（仅用于 .leno 文件导入，未找到返回 NULL） */
 extern const char* find_module_path_by_alias(ImportAlias* aliases, int count, const char* alias);

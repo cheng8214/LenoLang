@@ -428,9 +428,6 @@ char* lsp_handle_signature_help(LspServer* server, int id, JsonValue* params) {
         return response;
     }
 
-    fprintf(stderr, "[SIG] func='%s' active_param=%d\n", func_name, active_param);
-    fflush(stderr);
-
     char* sig_response = NULL;
 
     // 1. 内置函数
@@ -451,21 +448,36 @@ char* lsp_handle_signature_help(LspServer* server, int id, JsonValue* params) {
                 mod_name[mod_len] = '\0';
                 const char* meth = dot + 1;
 
-                int arity = native_get_module_method_arity(mod_name, meth);
-                if (arity >= 0 || arity == -1) {
-                    ModuleMethodMeta* metas = native_get_module_method_metas(mod_name, NULL);
-                    int mtd_count = 0;
-                    metas = native_get_module_method_metas(mod_name, &mtd_count);
-                    if (metas) {
-                        for (int i = 0; i < mtd_count; i++) {
-                            if (strcmp(metas[i].method_name, meth) == 0) {
-                                sig_response = build_native_module_signature(mod_name, meth, &metas[i], active_param);
-                                break;
-                            }
+                // ★ 2026-12-09：先把**别名**换回真实模块名再做原生方法查找。
+                //   实测 LenoIDE：`import rands as rand` 后输入 `rand.array(1,`，
+                //   native registry 里叫 rands，用别名 rand 查 arity 得 -1 ⇒ 返回空签名，
+                //   参数提示整条消失（用户截图）。find_module_by_alias 对纯 Leno 模块
+                //   返回 module_name（路径），对原生模块返回真实模块名，正好两用。
+                int nimp_count = 0;
+                ImportAlias* nimp = parse_imports(doc->content, &nimp_count);
+                const char* real_mod = nimp ? find_raw_module_by_alias(nimp, nimp_count, mod_name) : mod_name;
+                if (!real_mod || !*real_mod) real_mod = mod_name;
+
+                int arity = native_get_module_method_arity(real_mod, meth);
+                (void)arity;
+                fflush(stderr);
+                // 注：native_get_module_method_arity 找不到方法返回 -1（可变参数方法的
+                //   arity 本身也是 -1），所以这里**不做** "arity >= 0" 之类的前置过滤 ——
+                //   直接查 metas（模块/方法不存在时返回 NULL，自然跳过），
+                //   否则可变参数方法会被误排除（2026-12-09 整理时修正）。
+                ModuleMethodMeta* metas = native_get_module_method_metas(real_mod, NULL);
+                int mtd_count = 0;
+                metas = native_get_module_method_metas(real_mod, &mtd_count);
+                if (metas) {
+                    for (int i = 0; i < mtd_count; i++) {
+                        if (strcmp(metas[i].method_name, meth) == 0) {
+                            sig_response = build_native_module_signature(real_mod, meth, &metas[i], active_param);
+                            break;
                         }
-                        native_free_module_method_metas(metas);
                     }
+                    native_free_module_method_metas(metas);
                 }
+                free_import_aliases(nimp, nimp_count);
             }
         }
     }

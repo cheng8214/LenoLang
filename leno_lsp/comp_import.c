@@ -106,6 +106,7 @@ ImportAlias* parse_imports(const char* content, int* count) {
             }
             
             aliases[idx].module_name = strdup(full_module_name[0] ? full_module_name : module_name);
+            aliases[idx].raw_name = strdup(module_name);
             if (alias_len > 0) {
                 aliases[idx].alias = strdup(alias);
             } else {
@@ -134,6 +135,7 @@ void free_import_aliases(ImportAlias* aliases, int count) {
     for (int i = 0; i < count; i++) {
         free(aliases[i].alias);
         free(aliases[i].module_name);
+        free(aliases[i].raw_name);
     }
     free(aliases);
 }
@@ -142,6 +144,18 @@ const char* find_module_by_alias(ImportAlias* aliases, int count, const char* al
     for (int i = 0; i < count; i++) {
         if (strcmp(aliases[i].alias, alias) == 0) {
             return aliases[i].module_name;
+        }
+    }
+    return alias;
+}
+
+// 返回 import 语句里的**原始名字**（不是解析后的路径）：
+//   `import rands as rand` ⇒ rands，正好是 native registry 的键；
+//   `import "lib/foo.leno" as f` ⇒ lib/foo.leno（调用方继续走纯 Leno 模块路径）。
+const char* find_raw_module_by_alias(ImportAlias* aliases, int count, const char* alias) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(aliases[i].alias, alias) == 0) {
+            return aliases[i].raw_name ? aliases[i].raw_name : aliases[i].module_name;
         }
     }
     return alias;
