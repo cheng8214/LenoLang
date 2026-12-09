@@ -934,7 +934,10 @@ export func testMoveAt(int wid, float x, float y, int buttons = 0): bool {
 //   为什么补：表格/列表的"滚到底自动加载"只有真滚轮才触发，无头探针以前没法验 ✗
 //   `dy` 与 SDL 同号：**负 = 向下滚**（内容往上走，scrollY 变大）
 //   x/y 是**客户区**坐标（与 testMoveAt 一致）：滚轮事件自带鼠标位置，控件用它做命中判断 ✓
-export func testWheelAt(int wid, float x, float y, float dy): bool {
+//   ★ 2026-12-09：SDL3 滚轮事件本身不带 mod；mod 参数改为设置 SDL 全局修饰键状态，
+//     与真实按住 Alt/Ctrl 再滚时 Event.keyMod() 读到的值一致（传 256/512 = Alt）✓
+export func testWheelAt(int wid, float x, float y, float dy, int mod = 0): bool {
+    _lib.SDL_SetModState(mod)
     var e = SDL_Event.malloc()
     e.wheel.type = core.EventType.MOUSE_WHEEL
     e.wheel.windowID = wid

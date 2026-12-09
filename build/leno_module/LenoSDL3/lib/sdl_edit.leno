@@ -326,6 +326,9 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     //   终端要拦 Ctrl+C（默认是"复制"），只能在这里先截一道。
     pri func(int, int):bool onKey
     pri func():void onClick    // 左键点击后回调（默认 null；终端用它把光标拽回末尾）
+    // ★ 2026-12-09：滚轮钩子 (dx, dy, mod) → true 表示应用已消费，不再走内部滚动。
+    //   为什么补：LenoIDE 要"Alt+滚轮缩放代码字号"，原来 Edit 自己吞掉滚轮且不回调 ✗
+    pri func(float, float, int):bool onWheel
 
     // 内嵌右击上下文菜单（复制/剪切/粘贴/全选/撤销/重做），复用 MenuBar 弹层渲染与捕获
     pri MenuBar? ctxMenu
@@ -1423,9 +1426,17 @@ _drawBorder = opts.get("border", true)
     func set_text_color(Color color)       { txtColor = color }
     func set_border_color(Color color)     { bdrColor = color }
     func set_font_size(float s) {
+        if _fontSize == s { return }
         _fontSize = s
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
+        // ★ 2026-12-09：字号变了，行宽/行高缓存与滚动条尺寸全部失效；不主动请求重绘
+        //   时静态页可能一直显示旧字号（LenoIDE Alt+滚轮缩放实测）✗
+        cachedMaxW = -1.0
+        lineWCache = null
+        invalidate_sb()
+        core.markFrameRedraw()
     }
+    func get_font_size(): float { return _fontSize }
     func set_readonly(bool ro)  { readOnly = ro }
     func set_password(bool pw)  { password = pw }
     // 行内颜色色块开关（默认关；应用可用菜单/设置打开）
@@ -1453,6 +1464,8 @@ _drawBorder = opts.get("border", true)
 
     // 左键点击回调（默认 null = 不回调；终端用来把光标拽回末尾）
     func on_click(func():void cb) { onClick = cb }
+    // ★ 2026-12-09：滚轮钩子；回调返回 true = 已消费（如 Alt+滚轮缩放），不再滚动内容
+    func on_wheel(func(float, float, int):bool cb) { onWheel = cb }
     // 鼠标停在文本某位置 ⇒ 回调 (行, 列, 屏幕 x, 屏幕 y)；离开或停在装饰提示上传 (-1,-1,...)
     //   ⚠ 只在行列变化时回调（同一字符内微动不重复），异步请求由应用自己防抖
     func on_hover_pos(func(int, int, float, float):void cb) { onHoverPos = cb }
@@ -2272,6 +2285,11 @@ _drawBorder = opts.get("border", true)
         // ---- 鼠标滚轮（所有模式，仅当光标在本控件内才响应）----
         if ev.isMouseWheel() {
             if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
+            // ★ 2026-12-09：应用先截一道（LenoIDE 的 Alt+滚轮缩放）；返回 true 就不再滚动
+            if onWheel != null and onWheel(ev.wheelX(), ev.wheelY(), ev.keyMod()) {
+                ev.consumeWheel()
+                return
+            }
             // ★ 2026-12-08：滚轮**真的滚动了**才标记"已用"（滚动链：滚到头/内容不足 ⇒
             //   让外层 ScrollView 接手，与浏览器一致）。没标记时外层会跟着滚 ✓
             bool moved = false

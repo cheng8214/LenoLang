@@ -96,6 +96,11 @@ export cstruct SDL_MouseWheelEvent {
     u32 direction    // 32
     f32 mouse_x      // 36
     f32 mouse_y      // 40
+    // ★ 2026-12-09 更正：本机 SDL3 3.2.x 的滚轮事件**没有 mod 字段**，
+    //   偏移 44/48 是 integer_x/integer_y（3.2.12 加的整格计数）。
+    //   之前误当成 mod ⇒ 真实滚轮读到的始终是 0，Alt+滚轮完全不触发 ✗
+    i32 integer_x    // 44
+    i32 integer_y    // 48
 }
 
 export cstruct SDL_TextInputEvent {
@@ -251,6 +256,7 @@ clib sdl3 {
     //   模态框找"父窗口"时优先用它 —— 用户刚点的那个窗口才是真正的宿主 ✓
     Ptr[u8]  SDL_GetKeyboardFocus()
     u16  SDL_GetModState()
+    void SDL_SetModState(u16 modstate)   // 自测回放 Alt/Ctrl+滚轮用；真实状态由 SDL 按键事件维护
     bool SDL_PollEvent(Ptr[u8] event)
     bool SDL_WaitEventTimeout(Ptr[u8] event, i32 timeoutMS)
     bool SDL_PushEvent(Ptr[u8] event)   // 投递事件（如程序化"请求关闭窗口"）

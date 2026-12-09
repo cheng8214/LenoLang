@@ -217,7 +217,9 @@ export struct Event {
         if t == core.EventType.KEY_DOWN or t == core.EventType.KEY_UP {
             return ev().key.mod
         }
-        // 鼠标/滚轮等非键盘事件不含 mod 字段，改用全局修饰键状态
+        // ★ 2026-12-09 更正：本机 SDL3 3.2.x 的 SDL_MouseWheelEvent **没有 mod 字段**
+        //   （偏移 44/48 是 integer_x/integer_y）。曾按新版本读 ev().wheel.mod，
+        //   真实滚轮里永远是 0 ⇒ Alt+滚轮没反应 ✗。滚轮/鼠标统一读全局修饰键状态 ✓
         return _lib.SDL_GetModState()
     }
 
