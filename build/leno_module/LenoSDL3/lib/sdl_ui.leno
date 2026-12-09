@@ -582,16 +582,30 @@ func _build_overlay_children(Array children, AnchorBox body, UiWindow ui) {
     }
 }
 
+// 相对 .ui 路径解析（★ 2026-12-09 修）：
+//   未打包时按入口脚本目录找；单文件打包后 `_script()` = exe 自身路径，
+//   资源则被 VM 解包到 `dirs.res_dir()` 的哈希缓存目录 ⇒ 必须回退到那里，
+//   否则 `load_ui("ui/main.ui")` 静默失败、窗口一闪都不出（用户实测）✗
+func _resolve_ui_path(string path): string {
+    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
+    if abs { return path }
+    string real = path
+    string base = dirs.dirname(_script())
+    if base != "" and base != "." { real = dirs.join(base, path) }
+    if files.exists(real) { return real }
+    string rd = dirs.res_dir()
+    if rd != "" and rd != "." {
+        string fromRes = dirs.join(rd, path)
+        if files.exists(fromRes) { return fromRes }
+    }
+    return real
+}
+
 // 载入 .ui（JSON）→ 建好整棵控件树，返回 UiWindow
 export func load(string path): UiWindow {
     var ui = new UiWindow()
     // 相对路径按**入口脚本所在目录**解析（从 IDE 运行、或别的 cwd 启动都能找到 ui/main.ui）
-    string real = path
-    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
-    if not abs {
-        string base = dirs.dirname(_script())
-        if base != "" and base != "." { real = dirs.join(base, path) }
-    }
+    string real = _resolve_ui_path(path)
     ui.path = real
     if not files.exists(real) { return ui }
     var d = null
@@ -628,12 +642,7 @@ export func load(string path): UiWindow {
 export func load_overlay(Window host, string path): UiWindow {
     var ui = new UiWindow()
     ui.win = host
-    string real = path
-    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
-    if not abs {
-        string base = dirs.dirname(_script())
-        if base != "" and base != "." { real = dirs.join(base, path) }
-    }
+    string real = _resolve_ui_path(path)
     ui.path = real
     if not files.exists(real) { return ui }
     var d = null
@@ -782,12 +791,7 @@ export func load_dialog(Window host, string path): UiWindow {
     var ui = new UiWindow()
     ui.win = host
     ui.isDialogWin = true
-    string real = path
-    bool abs = path.starts_with("/") or (path.len() >= 2 and path[1] == ":")
-    if not abs {
-        string base = dirs.dirname(_script())
-        if base != "" and base != "." { real = dirs.join(base, path) }
-    }
+    string real = _resolve_ui_path(path)
     ui.path = real
     _dialog_build(ui)     // 先建好控件：load 后即可 bind / find
     return ui
