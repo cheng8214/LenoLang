@@ -550,8 +550,10 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
         if subtitle != "" { textH = textH + subLineH }
         float iw = _w - 2.0 * pad
         float ih = imgH
-        if ih <= 0.0 { ih = iw * imgAspect }
-        float total = pad + ih + gap + textH + pad
+        bool hasImage = imagePath != "" or tex != null
+        if not hasImage { ih = 0.0 }
+        eif ih <= 0.0 { ih = iw * imgAspect }
+        float total = pad + ih + (if ih > 0.0 then gap else 0.0) + textH + pad
         if contentH > 0.0 { total = total + gap + contentH }
         else if _content != null { total = total + gap + 24.0 }
         return total
@@ -566,8 +568,9 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
     pri func ensure_font() {
         if fTitle == null or not fTitle.ok {
             if fTitle != null and fTitle.ok { fnt.releaseFont(fTitle) }
-            fTitle = fnt.acquireFontAuto(titleSize)
-            if fTitle.ok and titleBold { fTitle.setStyle(fnt.STYLE_BOLD) }
+            // ★ 2026-12-09：申请字体时就带样式，不能拿到共享 Font 再 setStyle，
+            //   否则同路径同字号的菜单/页签也会跟着变粗（用户实测"字体全变样"）✗
+            fTitle = fnt.acquireFontAuto(titleSize, if titleBold then fnt.STYLE_BOLD else 0)
             metricsDirty = true
         }
         if fSub == null or not fSub.ok { fSub = fnt.acquireFontAuto(subSize); metricsDirty = true }
@@ -670,7 +673,12 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
 
         float iw = _w - 2.0 * pad
         float ih = imgH
-        if ih <= 0.0 { ih = iw * imgAspect }
+        // ★ 2026-12-09 修：没有图片（也没 set_texture）时不能再按 imgAspect 虚拟占位，
+        //   否则小卡片里 ih 被 needBottom 压到 60px，标题/副标题落到卡片底部甚至溢出 ✗
+        //   用户 OneWindow 的三个统计卡实测"字偏下"⇒ 无图 ⇒ 图片区高度直接 0 ✓
+        bool hasImage = imagePath != "" or tex != null
+        if not hasImage { ih = 0.0 }
+        eif ih <= 0.0 { ih = iw * imgAspect }
         float maxIH = _h - needBottom
         if maxIH < 16.0 { maxIH = _h * 0.5 }
         if ih > maxIH { ih = maxIH }          // ★ 图片让位，文字/内容永不被挤掉 ✓
@@ -680,7 +688,7 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
         _iy = y + pad
         _iw = iw
         _ih = ih
-        _ty = _iy + ih + gap
+        _ty = _iy + ih + (if ih > 0.0 then gap else 0.0)
         _cx = x + contentPad
         _cy = _ty + textH
         _cw = _w - 2.0 * contentPad

@@ -723,6 +723,18 @@ export func key_choices(string k): Array[string] {
     if _CH.has(k) { return _CH[k] }
     return []
 }
+
+// ★ 2026-12-09：同名键在不同控件里选项不同（ListBox.mode=0/1，RingProgress.mode=idle/sweep/value）。
+//   旧的全局 key_choices 只记第一份 ⇒ RingProgress 的 "value" 映射不到，静默变 0 ✗。
+//   .ui 解析必须按控件类型查，设计师枚举下拉也用这个口径 ✓
+export func key_choices_for(string typ, string k): Array[string] {
+    for _SPECS to s {
+        if s.typ != typ { continue }
+        for s.keys to kk { if kk.name == k { return kk.choices } }
+        return []
+    }
+    return []
+}
 export func key_choice_labels(string k): Array[string] {
     _build_meta()
     if _LB.has(k) { return _LB[k] }

@@ -139,6 +139,20 @@ func _num(any v, float def): float {
 //   · scope=size（w/h）由 _build_children 创建后 set_size（Label/Button 传 w 会警告）
 //   · scope=data（items/tabs）单独处理；scope=layout（basis/grow/…）走 _add_opts
 //   · "style" 是 .ui 的按钮样式键 ⇒ 映射回 createButton 的 type
+// 枚举 choices 两种口径：纯数字（ListBox.mode / font_style）控件要 int，
+// 标识符（RingProgress.mode = idle/sweep/value）控件要 string —— 按选项形态还原 ✓
+func _numeric_choices(Array[string] ch): bool {
+    if ch.len() == 0 { return false }
+    for ch to c {
+        if c == "" { return false }
+        for c.len() to i {
+            string digit = c.slice(i, i)
+            if digit < "0" or digit > "9" { return false }
+        }
+    }
+    return true
+}
+
 func _widget_opts(Dict d): Dict[string, any] {
     Dict[string, any] o = {}
     string typ = _str(d.get("type", ""))
@@ -151,7 +165,25 @@ func _widget_opts(Dict d): Dict[string, any] {
         if scope != "widget" and scope != "both" { continue }   // layout/data/meta/size 都不进 create
         string kind = sch.typed_kind(typ, k)
         if kind == "int" {
-            o.set(k, _int(_num(d.get(k, null), 0.0)))
+            // ★ 2026-12-09 修：schema 的枚举项在 KeySpec 里是 int 索引，但 .ui 里
+            //   写的是名字（如 RingProgress 的 "mode": "value"）。旧代码直接 _int("value")
+            //   ⇒ 静默变 0（idle），圆环永远不画进度弧 ✗。按 choices 映射回索引 ✓
+            var raw = d.get(k, null)
+            Array[string] ch = sch.key_choices_for(typ, k)
+            if ch.len() > 0 and raw is string {
+                string sv = raw as string
+                bool numeric = _numeric_choices(ch)
+                bool mapped = false
+                for ch.len() to ci {
+                    if ch[ci] == sv {
+                        if numeric { o.set(k, _int(sv)) } else { o.set(k, sv) }
+                        mapped = true
+                        break
+                    }
+                }
+                if mapped { continue }
+            }
+            o.set(k, _int(_num(raw, 0.0)))
         } eif kind == "float" {
             o.set(k, _num(d.get(k, null), 0.0))
         } eif kind == "bool" {

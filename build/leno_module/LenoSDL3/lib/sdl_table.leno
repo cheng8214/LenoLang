@@ -269,8 +269,9 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     pri func ensure_font() {
         if _font == null or not _font.ok {
             if _font != null and _font.ok { fnt.releaseFont(_font) }
-            if fontPath != "" { _font = fnt.acquireFont(fontPath, _fontSize) }
-            else { _font = fnt.acquireFontAuto(_fontSize) }
+            // ★ 2026-12-10：样式在申请时给（字形进池键），不在共享 Font 上 setStyle（否则同字号控件一起变样）
+            if fontPath != "" { _font = fnt.acquireFont(fontPath, _fontSize, fontStyle) }
+            else { _font = fnt.acquireFontAuto(_fontSize, fontStyle) }
             // 副行字体（双行单元格用）：同一来源、小 2px；用 createFont（不加引用计数，池内共享 ✓）
             if fontPath != "" { _subFont = fnt.createFont(fontPath, _fontSize - 2.0) }
             else { _subFont = fnt.createFontAuto(_fontSize - 2.0) }
@@ -279,7 +280,6 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
                 textH2 = _sgh
             }
             if _font.ok {
-                if fontStyle != 0 { _font.setStyle(fontStyle) }
                 var[float, float](_agw, _agh) = _font.measureString("Ag")
                 textH = _agh   // 字体加载时缓存行高，避免每帧渲染中调用 measureString
             }

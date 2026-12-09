@@ -146,9 +146,10 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     pri func ensure_font() {
         if _font == null or not _font.ok {
             if _font != null and _font.ok { fnt.releaseFont(_font) }
-            if fontPath != "" { _font = fnt.acquireFont(fontPath, _fontSize) }
-            else { _font = fnt.acquireFontAuto(_fontSize) }
-            if _font.ok and fontStyle != 0 { _font.setStyle(fontStyle) }
+            // ★ 2026-12-10：样式在申请时给（字形进池键），不在共享 Font 上 setStyle ——
+            //   否则同字号的所有控件（标题栏/其它页签）会被一起改成粗体/斜体。
+            if fontPath != "" { _font = fnt.acquireFont(fontPath, _fontSize, fontStyle) }
+            else { _font = fnt.acquireFontAuto(_fontSize, fontStyle) }
             tabDirty = true   // 字体变化，标签宽度需重算
         }
     }

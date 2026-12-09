@@ -74,12 +74,16 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
     pri func ensure_font() {
         if _font == null or not _font.ok {
             if _font != null and _font.ok { fnt.releaseFont(_font) }
+            // ★ 2026-12-10：样式**在申请时**一起给（acquireFont/Auto 的第 3 参），不能拿到
+            //   共享 Font 再 setStyle —— 字体池按 path+字号+样式复用，setStyle 会把同一个
+            //   Font 对象就地改掉，同字号的所有控件（标题栏 / 页签 / 菜单）跟着一变。
+            //   实测：LenoIDE 打开设计器，main.ui 里有 font_size:14 + font_style:3 的 Label
+            //   预览 ⇒ 标题栏与页签全变成「粗 + 斜」。
             if fontPath != "" {
-                _font = fnt.acquireFont(fontPath, _fontSize)
+                _font = fnt.acquireFont(fontPath, _fontSize, fontStyle)
             } else {
-                _font = fnt.acquireFontAuto(_fontSize)
+                _font = fnt.acquireFontAuto(_fontSize, fontStyle)
             }
-            if _font.ok and fontStyle != 0 { _font.setStyle(fontStyle) }
         }
     }
 
@@ -234,10 +238,12 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
         ensure_font()
         relayout_lines()
     }
+    // 换样式 = 换一个池里的 Font（见 ensure_font 的注释）：
+    //   共享 Font 上 setStyle 会污染同字号的所有控件，所以先释放再按新样式重新申请。
     func set_font_style(int style) {
         fontStyle = style
+        if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         ensure_font()
-        if _font.ok { _font.setStyle(style) }
         relayout_lines()         // 加粗会改字宽 ⇒ 重排 ✓
     }
     func set_align(int a) { textAlign = a }

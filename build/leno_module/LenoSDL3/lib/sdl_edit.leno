@@ -341,12 +341,13 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func ensure_font() {
         if _font == null or not _font.ok {
             if _font != null and _font.ok { fnt.releaseFont(_font) }
+            // ★ 2026-12-10：样式在申请时给（字形进池键），不在共享 Font 上 setStyle ——
+            //   否则同字号的所有控件（页签/标题栏）会被一起改成粗体/斜体。
             if fontPath != "" {
-                _font = fnt.acquireFont(fontPath, _fontSize)
+                _font = fnt.acquireFont(fontPath, _fontSize, fontStyle)
             } else {
-                _font = fnt.acquireFontAuto(_fontSize)
+                _font = fnt.acquireFontAuto(_fontSize, fontStyle)
             }
-            if _font.ok and fontStyle != 0 { _font.setStyle(fontStyle) }
             cachedMaxW = -1.0       // 字体变了，行宽缓存失效
             lineWCache = null       // 行内容→宽度 的字典也作废（换字号/换字体后宽度全变）
             invalidate_sb()           // 字体变化，行高/行宽变化，滚动条尺寸需重算

@@ -129,12 +129,13 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     pri func ensure_font() {
         if font == null or not font.ok {
             if font != null and font.ok { fnt.releaseFont(font) }
+            // ★ 2026-12-10：样式在申请时给（字形进池键）。共享 Font 上再 setStyle 会把
+            //   同字号的所有控件一起改掉（LenoIDE 设计器预览 font_style:3 ⇒ 标题栏/页签变斜体）。
             if fontPath != "" {
-                font = fnt.acquireFont(fontPath, fontSize)
+                font = fnt.acquireFont(fontPath, fontSize, fontStyle)
             } else {
-                font = fnt.acquireFontAuto(fontSize)
+                font = fnt.acquireFontAuto(fontSize, fontStyle)
             }
-            if font.ok and fontStyle != 0 { font.setStyle(fontStyle) }
             cachedTextKey = "\x01"   // 字体变化，缓存失效
         }
     }
@@ -290,10 +291,10 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
         fontPath = path
         if font != null and font.ok { fnt.releaseFont(font) }; font = null
     }
+    // 换样式 = 释放后按新样式重新申请（不能就地 setStyle，理由见 ensure_font）
     func set_font_style(int style) {
         fontStyle = style
-        ensure_font()
-        if font.ok { font.setStyle(style) }
+        if font != null and font.ok { fnt.releaseFont(font) }; font = null
     }
     func set_radius(float r)   { radius = r }
     func set_align(int a)      { textAlign = a }

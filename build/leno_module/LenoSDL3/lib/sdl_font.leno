@@ -460,6 +460,11 @@ export struct Font {
         texLastKey = ""; texLastIdx = -1
     }
 
+    // ⚠ 直接改绑定的原生句柄 ⇒ **会连累字体池里所有共享这个 Font 的控件**。
+    //   控件请走 `acquireFont(path, size, style)` / `acquireFontAuto(size, style)`
+    //   （样式是池键的一部分），不要拿到共享 Font 再 setStyle ——
+    //   2026-12-10 实测：LenoIDE 设计器预览 `font_style:3` 的 Label，把同字号的
+    //   标题栏 / 页签全变成粗斜体。仅当 Font 是自己 createFont 出来的独占对象时才可直接改。
     func setStyle(int style) {
         if ok { ttfLib().TTF_SetFontStyle(handle, style) }
     }
@@ -612,20 +617,27 @@ export func ttfQuit() {
 
 Array[Font] _fontPool = []
 
-func _findCachedFont(string path, float ptsize): Font {
-    string key = $"{path}\x01{ptsize}"
+// ★ 2026-12-09 修：缓存键必须带**字形样式**。
+//   旧键只有 path+ptsize：Card 的 addStyle(BOLD) 会把共享 Font 直接改粗，
+//   同字号的菜单/标签/页签也跟着变粗变斜（用户 OneWindow 实测"字体全变样"）✗
+//   用 getStyle() 的真实样式组键；被改过样式的对象不再命中 style=0 的查询 ✓
+func _findCachedFont(string path, float ptsize, int style = 0): Font {
+    string key = $"{path}\x01{ptsize}\x01{style}"
     for _fontPool.len() to i {
         Font f = _fontPool[i]
-        if f.ok and $"{f._fontPath}\x01{f._pt}" == key { return f }
+        if f.ok and $"{f._fontPath}\x01{f._pt}\x01{f.getStyle()}" == key { return f }
     }
     Font empty = new Font(); return empty
 }
 
-export func createFont(string path, float ptsize): Font {
-    Font cached = _findCachedFont(path, ptsize)
+export func createFont(string path, float ptsize, int style = 0): Font {
+    Font cached = _findCachedFont(path, ptsize, style)
     if cached.ok { return cached }
     Font font = new Font(); font.load(path, ptsize); font._fontPath = path
-    if font.ok { _fontPool.add(font) }
+    if font.ok {
+        if style != 0 { font.setStyle(style) }
+        _fontPool.add(font)
+    }
     return font
 }
 
@@ -670,8 +682,8 @@ export func defaultCjkFontLight(): string {
 // 获取一个 Font 并登记引用（引用计数 +1）。配对 releaseFont 释放；
 // 多个控件可共享同一 path+ptsize 的 Font，任一控件 dispose/换字号时只 release 自身引用，
 // 归零才真正关闭并从池摘除，避免旧「直接 _font.close() 误关共享对象」导致其它控件悬空、池残留失效条目。
-export func acquireFont(string path, float ptsize): Font {
-    Font f = createFont(path, ptsize); f.refCount = f.refCount + 1; return f
+export func acquireFont(string path, float ptsize, int style = 0): Font {
+    Font f = createFont(path, ptsize, style); f.refCount = f.refCount + 1; return f
 }
 
 // Windows 字体目录：**别写死 `C:/Windows`** ——
@@ -756,11 +768,11 @@ export func set_ui_font_scale(float s) {
 }
 
 // 加载字体（自动尝试平台默认中文字体回退）
-export func createFontAuto(float reqsize): Font {
+export func createFontAuto(float reqsize, int style = 0): Font {
     float ptsize = reqsize * UI_FONT_SCALE      // ★ 缩放只影响字形，布局宽高仍按控件自己的数 ✓
     // 应用指定的 UI 字体优先（见 setUiFont）；打不开就继续走平台回退链 ✓
     if _uiFontPath != "" {
-        Font f0 = createFont(_uiFontPath, ptsize)
+        Font f0 = createFont(_uiFontPath, ptsize, style)
         if f0.ok { return f0 }
     }
     if _os() == "windows" {
@@ -771,16 +783,16 @@ export func createFontAuto(float reqsize): Font {
         Array[string] names = ["msyh.ttc", "msyhl.ttc", "Deng.ttf", "simhei.ttf", "simsun.ttc"]
         for names to nm {
             string p = dir + "/" + nm
-            Font cached = _findCachedFont(p, ptsize)
+            Font cached = _findCachedFont(p, ptsize, style)
             if cached.ok { return cached }
-            Font f = createFont(p, ptsize)
+            Font f = createFont(p, ptsize, style)
             if f.ok {
                 if nm != names[0] { print("[font] 默认字体回退：" + p) }   // 便于诊断 ✓
                 return f
             }
         }
         print("[font] 候选字体全失败（雅黑/等线/黑体/宋体）—— 界面会用 SDL_ttf 内置字体")
-        return createFont(dir + "/msyh.ttc", ptsize)
+        return createFont(dir + "/msyh.ttc", ptsize, style)
     }
     // ★ Android：系统字体全部平铺在 /system/fonts，**没有** Linux 那套 /usr/share/fonts 目录树。
     //   原来这里没有 android 分支 ⇒ 直接落到下面的 linux_font_find() 递归扫描 ⇒
@@ -792,21 +804,21 @@ export func createFontAuto(float reqsize): Font {
                                "/system/fonts/DroidSansFallback.ttf",
                                "/system/fonts/Roboto-Regular.ttf"]
         for cands to p {
-            Font cachedA = _findCachedFont(p, ptsize)
+            Font cachedA = _findCachedFont(p, ptsize, style)
             if cachedA.ok { return cachedA }
-            Font fa = createFont(p, ptsize)
+            Font fa = createFont(p, ptsize, style)
             if fa.ok { return fa }
         }
         print("[font] android 没找到系统字体（/system/fonts）")
-        return createFont(cands[0], ptsize)
+        return createFont(cands[0], ptsize, style)
     }
     // Linux: 各发行版字体路径都不一样（Arch 在 /usr/share/fonts/noto/、Fedora 在
     //   google-noto-cjk/…）⇒ **按关键字在常见根目录里递归找**，不写死单一路径 ✓
     string found = linux_font_find()
     if found != "" {
-        Font cached = _findCachedFont(found, ptsize)
+        Font cached = _findCachedFont(found, ptsize, style)
         if cached.ok { return cached }
-        Font f = createFont(found, ptsize)
+        Font f = createFont(found, ptsize, style)
         if f.ok { return f }
     }
     // 兜底：老路径（扫描受限时仍有机会）
@@ -814,17 +826,17 @@ export func createFontAuto(float reqsize): Font {
                               "/usr/share/fonts/truetype/arphic/uming.ttc",
                               "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
     for fallback to p {
-        Font cached2 = _findCachedFont(p, ptsize)
+        Font cached2 = _findCachedFont(p, ptsize, style)
         if cached2.ok { return cached2 }
-        Font f2 = createFont(p, ptsize)
+        Font f2 = createFont(p, ptsize, style)
         if f2.ok { return f2 }
     }
     print("[font] Linux 没扫到可用中文字体（已试 noto / 文泉驿 / 思源 / DejaVu）")
-    return createFont(fallback[fallback.len() - 1], ptsize)
+    return createFont(fallback[fallback.len() - 1], ptsize, style)
 }
 // 获取一个 Font 并登记引用（引用计数 +1）。配对 releaseFont 释放（见 acquireFont 注释）。
-export func acquireFontAuto(float ptsize): Font {
-    Font f = createFontAuto(ptsize); f.refCount = f.refCount + 1; return f
+export func acquireFontAuto(float ptsize, int style = 0): Font {
+    Font f = createFontAuto(ptsize, style); f.refCount = f.refCount + 1; return f
 }
 // 释放一个 Font 持有引用：引用计数 -1，归零才真正关闭并从池摘除。
 // 不归零时不关闭，保证共享同一 Font 的其它控件仍可正常使用（旧行为靠 _font.ok 自愈，会残留失效池条目）。
