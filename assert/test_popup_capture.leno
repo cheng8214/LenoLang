@@ -9,7 +9,8 @@
 // 本用例锁的就是修复后的语义 ✓（纯数据、无 GUI 依赖 ⇒ 离线可跑）：
 //   ① 本窗口看得到自己登记的块              ② ★ 别的窗口**看不到**
 //   ③ 两块互不干扰                          ④ 无上下文（应用回调里直投浮层控件）⇒ 一律 false ✓
-//   ⑤ clear 只清本窗口                      ⑥ 同窗口重复登记 ⇒ 只认最后一块（与旧行为一致 ✓）
+//   ⑤ clear 只清本窗口                      ⑥ ★ 同窗口可叠加多块（2026-12-08 改 ✓：下拉 +
+//      菜单 + 右键菜单会同时展开，旧"后登记覆盖先登记"会让先开的弹层失去输入压制 ✗）
 import SDL3
 
 int fails = 0
@@ -49,9 +50,17 @@ main() {
     SDL3.setDispatchWindow(2)
     check("清窗口1 不影响 窗口2", SDL3.inPopupCapture(350.0, 350.0))
 
-    // ⑥ 同窗口重复登记 ⇒ 只认最后一块（旧行为不变 ✓）
+    // ⑥ ★ 2026-12-08 改为可叠加：同窗口两块都生效，不再"后者覆盖前者"
+    //    （下拉 + 菜单 + 右键菜单会同时展开，覆盖会让先开的弹层失去输入压制 ✗）
+    //   窗口2 此时已有 (300,300,100,100)；再登记 (0,0,50,50)，两块都要命中
     SDL3.setPopupCapture(0.0, 0.0, 50.0, 50.0)
-    check("同窗口重复登记 ⇒ 只认最后一块", SDL3.inPopupCapture(10.0, 10.0) and not SDL3.inPopupCapture(350.0, 350.0))
+    check("同窗口叠加：新块生效", SDL3.inPopupCapture(10.0, 10.0))
+    check("★ 同窗口叠加：旧块仍生效（不再覆盖）", SDL3.inPopupCapture(350.0, 350.0))
+    // 完全相同的矩形重复登记 ⇒ 去重，表不无限增长（仍然两块，clear 后全没）
+    SDL3.setPopupCapture(0.0, 0.0, 50.0, 50.0)
+    check("同矩形重复登记去重：新块仍生效", SDL3.inPopupCapture(10.0, 10.0))
+    SDL3.clearPopupCapture()
+    check("clear 清掉本窗口全部叠加块", not SDL3.inPopupCapture(10.0, 10.0) and not SDL3.inPopupCapture(350.0, 350.0))
     SDL3.clearDispatchWindow()
 
     print("")
