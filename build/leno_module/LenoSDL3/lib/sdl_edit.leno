@@ -139,6 +139,8 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int cursorLine = 0, cursorCol = 0   // 多行光标
     pri float scrollY = 0.0              // 垂直滚动偏移
     pri float lineHeight = 20.0          // 行高缓存
+    // 色块"墨迹框"缓存：[距行顶的偏移, 高度] —— 按字形度量算，见 swatch_ink
+    pri Array[float] swInk = []
 
     pri string placeholder = ""          // 占位文字
     // ★ 2026-12-06：聚焦时**也**显示占位文字（默认关闭，老界面零变化）。
@@ -355,6 +357,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
             if _font.ok {
                 var[float, float](_agw, _agh) = _font.measureString("Ag")
                 lineHeight = _agh + 2.0
+                swInk = []          // 字体变了：色块的"墨迹框"要重算（见 swatch_ink）
             }
         }
     }
@@ -4497,6 +4500,31 @@ _drawBorder = opts.get("border", true)
         return (a << 24) | (r << 16) | (g << 8) | b
     }
 
+    // 色块要用**字形墨迹框**，不能用 measureString 的整块文字框：
+    //   measureString 给的是 ascent+descent（整块），hex 字面量没有下伸部 ⇒ 按整块画的话
+    //   字会被挤到框的上半截（用户实测："文字没有相对于框框居中"）。
+    //   这里用字形度量算墨迹：顶部偏移 = ascent - maxY，高度 = maxY - minY（'#' 与 'F' 取极值）。
+    pri func swatch_ink(): Array[float] {
+        if swInk.len() == 2 { return swInk }
+        float top = 1.0
+        float h = lineHeight - 2.0
+        var f = _font
+        if f != null and f.ok {
+            var gF = f.getGlyphMetrics(70)      // 'F'：大写/数字的上沿
+            var gS = f.getGlyphMetrics(35)      // '#'
+            int maxY = if _int(gF.get("maxY", 0)) > _int(gS.get("maxY", 0))
+                       then _int(gF.get("maxY", 0)) else _int(gS.get("maxY", 0))
+            int minY = if _int(gF.get("minY", 0)) < _int(gS.get("minY", 0))
+                       then _int(gF.get("minY", 0)) else _int(gS.get("minY", 0))
+            if maxY > minY {
+                top = _float(f.ascent - maxY) - 1.0     // 上留 1px
+                h = _float(maxY - minY) + 2.0           // 下留 1px
+            }
+        }
+        swInk = [top, h]
+        return swInk
+    }
+
     // 在一个**显示行**里找出 `#RRGGBB` / `#RRGGBBAA`，给字面量本身加彩色底
     //   ★ 2026-12-08：只扫本显示行的字符区间 [c0, c1)；x 从区间首列起量
     //   （与文字渲染同一口径）⇒ 自动换行后色块仍贴在字面量上，不跑到行首。
@@ -4513,15 +4541,13 @@ _drawBorder = opts.get("border", true)
                 if cnt == 6 or cnt == 8 {
                     Color col = parse_hex_at(ln, i + 1, cnt)
                     var[float, float](pw, _ph0) = _font.measureString(ln.slice(c0, i - 1))
-                    var[float, float](tw2, th2) = _font.measureString(ln.slice(i, j - 1))
+                    var[float, float](tw2, _ph1) = _font.measureString(ln.slice(i, j - 1))
                     float lx = x + padX + gw + pw - scrollX
-                    // ★ 2026-12-11 修：原来固定 `ly + 3`、高 `lineHeight - 6` ⇒ 上边缘正好压在
-                    //   字形上半截（用户截图：`#FFFFFF` 上的框和 F 重叠）。文字是从 ly 往下画的
-                    //   （行高 = "Ag" 文字高 + 2，见 lineHeight 的计算），框必须按**字面量自己的
-                    //   文字框**在行内居中，才不会切到字母。
-                    float th = if th2 > 0.0 then th2 else lineHeight - 2.0
-                    float lyy = ly + (if lineHeight > th then (lineHeight - th) * 0.5 else 0.0)
-                    float lh = th
+                    // ★ 2026-12-11 修：框按**字形墨迹**定位（见 swatch_ink）——
+                    //   用整块文字框会把字挤到上半截（用户："文字没有相对于框框居中"）。
+                    var ink = swatch_ink()
+                    float lyy = ly + ink[0]
+                    float lh = ink[1]
                     // ★ 2026-12-06：不再在字面量**右侧**画独立小方块 —— 文本流没有空隙可插，
                     //   方块必然压住后面的字符（用户截图：hover_color 后的方块盖住 text_color）。
                     //   改成"给字面量本身加彩色底"：不占位、不压字，点击/手型照样命中整段。
