@@ -1,0 +1,150 @@
+// sdl_edit_color.leno —— 编辑器「行内颜色色块」的纯逻辑（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 为什么拆：`sdl_edit.leno` 已经 5000 行、Edit 的方法数也顶到上限（255）。色块这一块是
+//   **纯计算 + 一小段绘制**（不碰文本缓冲/光标/布局），最适合做"模块级函数"：
+//   参数显式传（字体、行文本、几何），不依赖 Edit 的私有字段 ⇒ sdl_edit 只留一行调用。
+//
+// 口径（与拆出前完全一致）：
+//   · 扫描本**显示行**的 [c0, c1) 区间，找出 `#RRGGBB` / `#RRGGBBAA`
+//   · 给字面量本身加彩色底 + 中性描边（不占位、不压字）
+//   · 框的垂直位置按**字形墨迹**（ascent - maxY / maxY - minY），不是整块行高 ——
+//     否则 hex 没有下伸部，字会被挤到框上半截（用户实测"文字没在框里居中"）
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_theme.leno" as theme
+import "sdl_core.leno" as core
+use core.Color
+
+// 本帧可见的色块（绝对坐标 + 行/列，点击命中用）
+export struct ColorHit {
+    float x = 0.0, y = 0.0, w = 0.0, h = 0.0
+    int line = -1
+    int startCol = 0
+    int endCol = 0
+    Color color = #FFFFFFFF
+}
+
+func is_hex_digit2(string c): bool {
+    return (c >= "0" and c <= "9") or (c >= "a" and c <= "f") or (c >= "A" and c <= "F")
+}
+
+func hex_val2(string c): int {
+    if c >= "0" and c <= "9" { return _int(c) }
+    if c == "a" or c == "A" { return 10 }
+    if c == "b" or c == "B" { return 11 }
+    if c == "c" or c == "C" { return 12 }
+    if c == "d" or c == "D" { return 13 }
+    if c == "e" or c == "E" { return 14 }
+    if c == "f" or c == "F" { return 15 }
+    return 0
+}
+
+// ln[from] 起 6 位（RRGGBB）或 8 位（RRGGBBAA）
+export func parse_hex_at(string ln, int from, int cnt): Color {
+    int r = hex_val2(ln[from]) * 16 + hex_val2(ln[from + 1])
+    int g = hex_val2(ln[from + 2]) * 16 + hex_val2(ln[from + 3])
+    int b = hex_val2(ln[from + 4]) * 16 + hex_val2(ln[from + 5])
+    int a = 255
+    if cnt == 8 { a = hex_val2(ln[from + 6]) * 16 + hex_val2(ln[from + 7]) }
+    return (a << 24) | (r << 16) | (g << 8) | b
+}
+
+// 墨迹框缓存：同一字体 + 同一行高只需查一次字形度量（每帧每行都查 = 两次 malloc）
+Ptr[u8] g_inkHandle = null
+float g_inkLH = -1.0
+Array[float] g_ink = []
+
+// 返回 [距行顶偏移, 高度]：按字体的 '#'/'F' 墨迹算，上下各留 1px
+export func ink_box(Font f, float lineHeight): Array[float] {
+    if not f.ok { return [1.0, lineHeight - 2.0] }
+    if f.handle == g_inkHandle and lineHeight == g_inkLH and g_ink.len() == 2 { return g_ink }
+    float top = 1.0
+    float h = lineHeight - 2.0
+    var gF = f.getGlyphMetrics(70)      // 'F'：大写/数字的上沿
+    var gS = f.getGlyphMetrics(35)      // '#'
+    int maxY = if _int(gF.get("maxY", 0)) > _int(gS.get("maxY", 0))
+               then _int(gF.get("maxY", 0)) else _int(gS.get("maxY", 0))
+    int minY = if _int(gF.get("minY", 0)) < _int(gS.get("minY", 0))
+               then _int(gF.get("minY", 0)) else _int(gS.get("minY", 0))
+    if maxY > minY {
+        top = _float(f.ascent - maxY) - 1.0
+        h = _float(maxY - minY) + 2.0
+    }
+    g_inkHandle = f.handle
+    g_inkLH = lineHeight
+    g_ink = [top, h]
+    return g_ink
+}
+
+// 扫一个显示行区间并画色块；返回这一行里的色块命中区（调用方合并进自己的 cHits）。
+//   baseX = x + padX + gw - scrollX（文字区起点，含横向滚动）
+//   ly    = 本显示行的顶部 y
+export func scan_line(Renderer r, Font f, string ln, int c0, int c1,
+                      float baseX, float ly, float lineHeight, int lineNo): Array[ColorHit] {
+    Array[ColorHit] out = []
+    if not f.ok { return out }
+    int n = c1
+    if n > ln.len() { n = ln.len() }
+    var ink = ink_box(f, lineHeight)
+    int i = c0
+    while i < n {
+        if ln[i] != "#" { i = i + 1; continue }
+        int j = i + 1
+        while j < n and is_hex_digit2(ln[j]) { j = j + 1 }
+        int cnt = j - i - 1
+        if cnt == 6 or cnt == 8 {
+            Color col = parse_hex_at(ln, i + 1, cnt)
+            var[float, float](pw, _ph0) = f.measureString(ln.slice(c0, i - 1))
+            var[float, float](tw2, _ph1) = f.measureString(ln.slice(i, j - 1))
+            float lx = baseX + pw
+            float lyy = ly + ink[0]
+            float lh = ink[1]
+            r.setColor(theme.withAlpha(col, 70))
+            r.fillRoundedRect(lx - 2.0, lyy, tw2 + 4.0, lh, 3.0)
+            // 描边按亮度取中性深/浅色（颜色本身加透明度在白底上会隐形）
+            int rr = (col >> 16) & 0xFF
+            int gg = (col >> 8) & 0xFF
+            int bb = col & 0xFF
+            int lum = (rr * 299 + gg * 587 + bb * 114) / 1000
+            r.setColor(if lum >= 160 then #6B7280CC else #FFFFFFB3)
+            r.drawRect(lx - 2.0, lyy, tw2 + 4.0, lh)
+            var h = new ColorHit()
+            h.x = lx - 2.0; h.y = lyy; h.w = tw2 + 4.0; h.h = lh
+            h.line = lineNo; h.startCol = i; h.endCol = j; h.color = col
+            out.add(h)
+        }
+        i = j
+    }
+    return out
+}
+
+// 鼠标是否落在某个色块上（悬停手型 / 点击命中共用）
+export func hit_at(Array[ColorHit] hits, float mx, float my): bool {
+    for hits to gh {
+        if mx >= gh.x and mx <= gh.x + gh.w and my >= gh.y and my <= gh.y + gh.h { return true }
+    }
+    return false
+}
+
+// HSV(0..360, 0..1, 0..1) → Color（拾色器用；纯函数，原来在 sdl_edit 里）
+export func hsv(float h, float s, float v): Color {
+    float hh = h / 60.0
+    int seg = _int(hh) % 6
+    if seg < 0 { seg = 0 }
+    float fr = hh - _float(_int(hh))
+    float p = v * (1.0 - s)
+    float q = v * (1.0 - s * fr)
+    float t = v * (1.0 - s * (1.0 - fr))
+    float rr = v; float gg = t; float bb = p
+    if seg == 1 { rr = q; gg = v; bb = p }
+    eif seg == 2 { rr = p; gg = v; bb = t }
+    eif seg == 3 { rr = p; gg = q; bb = v }
+    eif seg == 4 { rr = t; gg = p; bb = v }
+    eif seg == 5 { rr = v; gg = p; bb = q }
+    int r8 = _int(rr * 255.0)
+    int g8 = _int(gg * 255.0)
+    int b8 = _int(bb * 255.0)
+    return (255 << 24) | (r8 << 16) | (g8 << 8) | b8
+}

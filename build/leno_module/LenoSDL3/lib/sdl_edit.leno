@@ -8,7 +8,9 @@ import "sdl_core.leno" as core; use core.Scancode
 use core.sdl3
 import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav, Visible)
 import "sdl_tooltip.leno" as tip
-import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
+import "sdl_theme.leno" as theme
+import "sdl_edit_color.leno" as sw
+use sw.ColorHit; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_menu.leno" as menu; use menu.MenuBar
 import "sdl_timer.leno" as tmr; use tmr.Timer
@@ -17,13 +19,7 @@ import maths     // 拾色器：clamp
 import "Containers" as ct   // 撤销/重做栈用 ct.Deque（两端 O(1)，超 200 丢最旧不再搬数组）
 
 // 行内颜色色块的命中信息（2026-12-06）：渲染时生成，点击时用
-export struct ColorHit {
-    float x = 0.0, y = 0.0, w = 0.0, h = 0.0
-    int line = -1
-    int startCol = 0
-    int endCol = 0
-    Color color = #FFFFFFFF
-}
+
 
 const string HEXCH = "0123456789ABCDEF"
 
@@ -146,8 +142,6 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int cursorLine = 0, cursorCol = 0   // 多行光标
     pri float scrollY = 0.0              // 垂直滚动偏移
     pri float lineHeight = 20.0          // 行高缓存
-    // 色块"墨迹框"缓存：[距行顶的偏移, 高度] —— 按字形度量算，见 swatch_ink
-    pri Array[float] swInk = []
 
     pri string placeholder = ""          // 占位文字
     // ★ 2026-12-06：聚焦时**也**显示占位文字（默认关闭，老界面零变化）。
@@ -364,7 +358,6 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
             if _font.ok {
                 var[float, float](_agw, _agh) = _font.measureString("Ag")
                 lineHeight = _agh + 2.0
-                swInk = []          // 字体变了：色块的"墨迹框"要重算（见 swatch_ink）
             }
         }
     }
@@ -4500,21 +4493,25 @@ _drawBorder = opts.get("border", true)
     }
 
     // ==================== 颜色色块 / 拾色器实现（2026-12-06）====================
-    pri func is_hex_digit2(string c): bool {
-        return (c >= "0" and c <= "9") or (c >= "a" and c <= "f") or (c >= "A" and c <= "F")
+    // 扫本显示行的 [c0, c1) 区间画色块 —— 实现在 sdl_edit_color.leno（sdl_edit 只留调用）
+    //   baseX = x + padX + gw - scrollX；ly = 本显示行顶部 y
+    pri func draw_swatch_line(Renderer r, int li, int c0, int c1, float ly, float gw) {
+        var fn = _font
+        if fn == null or not fn.ok { return }
+        var hits = sw.scan_line(r, fn, lines[li], c0, c1,
+                                x + padX + gw - scrollX, ly, lineHeight, li)
+        for hits to h { cHits.add(h) }
     }
 
-    pri func hex_val2(string c): int {
-        if c >= "0" and c <= "9" { return _int(c) }
-        if c == "a" or c == "A" { return 10 }
-        if c == "b" or c == "B" { return 11 }
-        if c == "c" or c == "C" { return 12 }
-        if c == "d" or c == "D" { return 13 }
-        if c == "e" or c == "E" { return 14 }
-        if c == "f" or c == "F" { return 15 }
-        return 0
+    pri func pk_sv(): Array[float]  { return [pkX + 10.0, pkY + 30.0, 150.0, 120.0] }
+    pri func pk_hue(): Array[float] { return [pkX + 170.0, pkY + 30.0, 14.0, 120.0] }
+
+    // 鼠标是否落在某个颜色色块上（悬停手型 / 点击命中共用）
+    pri func in_any_swatch(float mx, float my): bool {
+        return sw.hit_at(cHits, mx, my)
     }
 
+    // 0..255 → 两位大写十六进制（拾色器写回文本 / 顶部显示用）
     pri func hex2u(int v): string {
         if v < 0 { v = 0 }
         if v > 255 { v = 255 }
@@ -4523,120 +4520,8 @@ _drawBorder = opts.get("border", true)
         return HEXCH.slice(hi, hi) + HEXCH.slice(lo, lo)
     }
 
-    pri func parse_hex_at(string ln, int from, int cnt): Color {
-        int r = hex_val2(ln[from]) * 16 + hex_val2(ln[from + 1])
-        int g = hex_val2(ln[from + 2]) * 16 + hex_val2(ln[from + 3])
-        int b = hex_val2(ln[from + 4]) * 16 + hex_val2(ln[from + 5])
-        int a = 255
-        if cnt == 8 { a = hex_val2(ln[from + 6]) * 16 + hex_val2(ln[from + 7]) }
-        return (a << 24) | (r << 16) | (g << 8) | b
-    }
+    pri func hsv_rgb(float h, float s, float v): Color { return sw.hsv(h, s, v) }
 
-    // 色块要用**字形墨迹框**，不能用 measureString 的整块文字框：
-    //   measureString 给的是 ascent+descent（整块），hex 字面量没有下伸部 ⇒ 按整块画的话
-    //   字会被挤到框的上半截（用户实测："文字没有相对于框框居中"）。
-    //   这里用字形度量算墨迹：顶部偏移 = ascent - maxY，高度 = maxY - minY（'#' 与 'F' 取极值）。
-    pri func swatch_ink(): Array[float] {
-        if swInk.len() == 2 { return swInk }
-        float top = 1.0
-        float h = lineHeight - 2.0
-        var f = _font
-        if f != null and f.ok {
-            var gF = f.getGlyphMetrics(70)      // 'F'：大写/数字的上沿
-            var gS = f.getGlyphMetrics(35)      // '#'
-            int maxY = if _int(gF.get("maxY", 0)) > _int(gS.get("maxY", 0))
-                       then _int(gF.get("maxY", 0)) else _int(gS.get("maxY", 0))
-            int minY = if _int(gF.get("minY", 0)) < _int(gS.get("minY", 0))
-                       then _int(gF.get("minY", 0)) else _int(gS.get("minY", 0))
-            if maxY > minY {
-                top = _float(f.ascent - maxY) - 1.0     // 上留 1px
-                h = _float(maxY - minY) + 2.0           // 下留 1px
-            }
-        }
-        swInk = [top, h]
-        return swInk
-    }
-
-    // 在一个**显示行**里找出 `#RRGGBB` / `#RRGGBBAA`，给字面量本身加彩色底
-    //   ★ 2026-12-08：只扫本显示行的字符区间 [c0, c1)；x 从区间首列起量
-    //   （与文字渲染同一口径）⇒ 自动换行后色块仍贴在字面量上，不跑到行首。
-    pri func draw_swatch_line(Renderer r, int li, int c0, int c1, float ly, float gw) {
-        string ln = lines[li]
-        int n = c1
-        if n > ln.len() { n = ln.len() }
-        int i = c0
-        while i < n {
-            if ln[i] == "#" {
-                int j = i + 1
-                while j < n and is_hex_digit2(ln[j]) { j = j + 1 }
-                int cnt = j - i - 1
-                if cnt == 6 or cnt == 8 {
-                    Color col = parse_hex_at(ln, i + 1, cnt)
-                    var[float, float](pw, _ph0) = _font.measureString(ln.slice(c0, i - 1))
-                    var[float, float](tw2, _ph1) = _font.measureString(ln.slice(i, j - 1))
-                    float lx = x + padX + gw + pw - scrollX
-                    // ★ 2026-12-11 修：框按**字形墨迹**定位（见 swatch_ink）——
-                    //   用整块文字框会把字挤到上半截（用户："文字没有相对于框框居中"）。
-                    var ink = swatch_ink()
-                    float lyy = ly + ink[0]
-                    float lh = ink[1]
-                    // ★ 2026-12-06：不再在字面量**右侧**画独立小方块 —— 文本流没有空隙可插，
-                    //   方块必然压住后面的字符（用户截图：hover_color 后的方块盖住 text_color）。
-                    //   改成"给字面量本身加彩色底"：不占位、不压字，点击/手型照样命中整段。
-                    r.setColor(theme.withAlpha(col, 70))
-                    r.fillRoundedRect(lx - 2.0, lyy, tw2 + 4.0, lh, 3.0)
-                    // ★ 2026-12-08：描边按亮度取中性深/浅色 —— 原来用颜色本身加透明度，
-                    //   `#FFFFFF` 的边框也是白色，在白底/当前行高亮上等于隐形（用户："色块没了"）
-                    int rr = (col >> 16) & 0xFF
-                    int gg = (col >> 8) & 0xFF
-                    int bb = col & 0xFF
-                    int lum = (rr * 299 + gg * 587 + bb * 114) / 1000
-                    r.setColor(if lum >= 160 then #6B7280CC else #FFFFFFB3)
-                    r.drawRect(lx - 2.0, lyy, tw2 + 4.0, lh)
-
-                    var h = new ColorHit()
-                    h.x = lx - 2.0; h.y = lyy; h.w = tw2 + 4.0; h.h = lh
-                    h.line = li; h.startCol = i; h.endCol = j; h.color = col
-                    cHits.add(h)
-                }
-                i = j
-            } else {
-                i = i + 1
-            }
-        }
-    }
-
-    pri func pk_sv(): Array[float]  { return [pkX + 10.0, pkY + 30.0, 150.0, 120.0] }
-    pri func pk_hue(): Array[float] { return [pkX + 170.0, pkY + 30.0, 14.0, 120.0] }
-
-    // 鼠标是否落在某个颜色色块上（悬停手型 / 点击命中共用）
-    pri func in_any_swatch(float mx, float my): bool {
-        for cHits to gh {
-            if mx >= gh.x and mx <= gh.x + gh.w and my >= gh.y and my <= gh.y + gh.h { return true }
-        }
-        return false
-    }
-
-    pri func hsv_rgb(float h, float s, float v): Color {
-        float hh = h / 60.0
-        int seg = _int(hh) % 6
-        if seg < 0 { seg = 0 }
-        float f = hh - _float(_int(hh))
-        int iv = _int(v * 255.0)
-        int ip = _int(v * (1.0 - s) * 255.0)
-        int iq = _int(v * (1.0 - s * f) * 255.0)
-        int it = _int(v * (1.0 - s * (1.0 - f)) * 255.0)
-        int rr = 0; int gg = 0; int bb = 0
-        if seg == 0 { rr = iv; gg = it; bb = ip }
-        eif seg == 1 { rr = iq; gg = iv; bb = ip }
-        eif seg == 2 { rr = ip; gg = iv; bb = it }
-        eif seg == 3 { rr = ip; gg = iq; bb = iv }
-        eif seg == 4 { rr = it; gg = ip; bb = iv }
-        else { rr = iv; gg = ip; bb = iq }
-        return (255 << 24) | (rr << 16) | (gg << 8) | bb
-    }
-
-    // 打开拾色器（点击色块时调用；公开一份方便应用做"菜单里选颜色"之类）
     func open_picker(ColorHit hit) {
         pkOpen = true
         pkDrag = 0
