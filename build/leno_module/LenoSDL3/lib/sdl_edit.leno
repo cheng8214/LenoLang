@@ -10,6 +10,8 @@ import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav, Visible)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme
 import "sdl_edit_color.leno" as sw
+import "sdl_edit_text.leno" as txt
+import "sdl_edit_fold.leno" as foldmod
 use sw.ColorHit; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_menu.leno" as menu; use menu.MenuBar
@@ -864,40 +866,11 @@ _drawBorder = opts.get("border", true)
     }
 
     // ==================== 折叠：模型 + 操作 ====================
-    // 重算 foldEnd（indentation 模型）：某行之后若接着"更深缩进"的连续行，这行就可折叠。
-    // 空行算块内（和 VS Code 一致：块中间的空行不会提前截断折叠区间）。
+    // 模型计算在 sdl_edit_fold.leno（纯函数：逻辑行 + 旧折叠状态 → 结束行/折叠态）。
     pri func build_fold_model() {
-        Array[bool] oldC = foldCollapsed
-        foldEnd = []; foldCollapsed = []
-        int n = lines.len()
-        for n to li {
-            foldEnd.add(-1)
-            // 旧折叠状态按历史行号继承（文本小改时不会"折一个全开"）
-            foldCollapsed.add(if li < oldC.len() then oldC[li] else false)
-        }
-        for n to li {
-            var ln = lines[li]
-            int ind = leading_ws(ln)
-            if ind >= ln.len() { continue }                  // 空行不能做折叠头
-            int nb = li + 1
-            while nb < n {
-                var l2 = lines[nb]
-                if leading_ws(l2) < l2.len() { break }
-                nb = nb + 1
-            }
-            if nb >= n { continue }
-            if leading_ws(lines[nb]) <= ind { continue }     // 下一行不更深 ⇒ 不可折叠
-            int end = nb
-            int k = nb
-            while k + 1 < n {
-                k = k + 1
-                var lk = lines[k]
-                if leading_ws(lk) >= lk.len() { continue }   // 空行算块内
-                if leading_ws(lk) > ind { end = k } else { break }
-            }
-            foldEnd[li] = end
-            if foldCollapsed[li] and end <= li { foldCollapsed[li] = false }
-        }
+        var m = foldmod.build(lines, foldCollapsed)
+        foldEnd = m.ends
+        foldCollapsed = m.collapsed
         foldDirty = false
     }
 
@@ -2592,27 +2565,6 @@ _drawBorder = opts.get("border", true)
         if m == 0 { return tabSize }
         return tabSize - m
     }
-    // 行首空白（空格 / Tab）长度
-    pri func leading_ws(string ln): int {
-        int i = 0
-        int n = ln.len()
-        while i < n {
-            var c = ln[i]
-            if c != " " and c != "\t" { break }
-            i = i + 1
-        }
-        return i
-    }
-    // 行首最后一个非空白字符（没有 ⇒ ""）
-    pri func last_sig_char(string ln, int upto): string {
-        int i = upto - 1
-        while i >= 0 {
-            var c = ln[i]
-            if c != " " and c != "\t" { return c }
-            i = i - 1
-        }
-        return ""
-    }
     // 往上找最近一个非空白行的缩进（★ 2026-12-06：空行要沿用上一行的级数，
     //   否则块中间的空白行会把参考线"切断" —— 用户实测就是这个观感问题）。
     //   往回最多扫 200 行：超长空白段就当没有缩进，避免每帧 O(n²)。
@@ -2621,7 +2573,7 @@ _drawBorder = opts.get("border", true)
         int guard = 0
         while j >= 0 and guard < 200 {
             var ln = lines[j]
-            int ws = leading_ws(ln)
+            int ws = txt.leading_ws(ln)
             if ws < ln.len() { return ws }
             j = j - 1
             guard = guard + 1
@@ -2669,7 +2621,7 @@ _drawBorder = opts.get("border", true)
             if outdent {
                 // 单行反缩进：删掉行首最多一级空白（Tab 或 tabSize 个空格）
                 var ln = lines[cursorLine]
-                int ws = leading_ws(ln)
+                int ws = txt.leading_ws(ln)
                 if ws > 0 {
                     save_undo(); mergeUndo = false
                     int cut = 0
@@ -2706,7 +2658,7 @@ _drawBorder = opts.get("border", true)
         if outdent {
             for ls : le to li {
                 var ln = lines[li]
-                int ws = leading_ws(ln)
+                int ws = txt.leading_ws(ln)
                 if ws <= 0 { continue }
                 int cut = 0
                 if ln[0] == "\t" { cut = 1 }
@@ -2846,14 +2798,14 @@ _drawBorder = opts.get("border", true)
         bool allC = true
         for a : b to i {
             var ln = lines[i]
-            int ws = leading_ws(ln)
+            int ws = txt.leading_ws(ln)
             if ws >= ln.len() { continue }        // 空行不参与判断
             if ln.slice(ws, ws + commentPrefix.len() - 1) != commentPrefix { allC = false }
         }
         save_undo(); mergeUndo = false
         for a : b to i {
             var ln = lines[i]
-            int ws = leading_ws(ln)
+            int ws = txt.leading_ws(ln)
             if ws >= ln.len() { continue }
             if allC {
                 var rest = ""
@@ -3529,11 +3481,11 @@ _drawBorder = opts.get("border", true)
                 lines[cursorLine] = head
                 string ind = ""
                 if autoIndent {
-                    int ws = leading_ws(ln)
+                    int ws = txt.leading_ws(ln)
                     if ws > cursorCol { ws = cursorCol }
                     ind = ln.slice(0, ws - 1)
                     if autoPairs {
-                        var lc = last_sig_char(head, head.len())
+                        var lc = txt.last_sig_char(head, head.len())
                         if lc == "{" or lc == "(" or lc == "[" { ind = ind + indent_unit() }
                     }
                 }
@@ -4065,7 +4017,7 @@ _drawBorder = opts.get("border", true)
                     if dg >= drCount { break }
                     int gli = drLi[dg]
                     var gln = lines[gli]
-                    int ws = leading_ws(gln)
+                    int ws = txt.leading_ws(gln)
                     bool blankLine = ws >= gln.len()
                     // 空行沿用上一非空行的缩进 ⇒ 块中间的空白行不断线（VS Code 同款）
                     if blankLine { ws = prev_indent(gli) }

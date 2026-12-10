@@ -1,0 +1,48 @@
+// sdl_edit_fold.leno —— 折叠模型（indentation folding，★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 只做一件事：给定**逻辑行数组** + 上一轮的折叠状态，算出
+//   · 每行能折叠到的结束行（-1 = 不可折叠）
+//   · 继承下来的折叠状态（文本小改时不至于"折一个全开"）
+// 不碰光标/滚动/渲染 —— 那部分留在 sdl_edit（_fold_changed 要锚定视口，属于编辑器状态）。
+import "sdl_edit_text.leno" as txt
+
+export struct FoldModel {
+    Array[int] ends = []        // 逻辑行 → 折叠结束行（含），-1 = 不可折叠
+    Array[bool] collapsed = []  // 逻辑行 → 是否已折叠
+}
+
+// 口径（Monaco/VS Code 的 indentation folding，不解析语法树）：
+//   · 某行之后若接着"更深缩进"的连续行 ⇒ 这行可折叠
+//   · 空行算块内（块中间的空行不会提前截断区间）
+export func build(Array[string] lines, Array[bool] oldCollapsed): FoldModel {
+    var m = new FoldModel()
+    int n = lines.len()
+    for n to li {
+        m.ends.add(-1)
+        m.collapsed.add(if li < oldCollapsed.len() then oldCollapsed[li] else false)
+    }
+    for n to li {
+        var ln = lines[li]
+        int ind = txt.leading_ws(ln)
+        if ind >= ln.len() { continue }                  // 空行不能做折叠头
+        int nb = li + 1
+        while nb < n {
+            var l2 = lines[nb]
+            if txt.leading_ws(l2) < l2.len() { break }
+            nb = nb + 1
+        }
+        if nb >= n { continue }
+        if txt.leading_ws(lines[nb]) <= ind { continue }     // 下一行不更深 ⇒ 不可折叠
+        int end = nb
+        int k = nb
+        while k + 1 < n {
+            k = k + 1
+            var lk = lines[k]
+            if txt.leading_ws(lk) >= lk.len() { continue }   // 空行算块内
+            if txt.leading_ws(lk) > ind { end = k } else { break }
+        }
+        m.ends[li] = end
+        if m.collapsed[li] and end <= li { m.collapsed[li] = false }
+    }
+    return m
+}

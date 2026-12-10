@@ -1,0 +1,28 @@
+// sdl_edit_text.leno —— 编辑器用到的**纯文本小工具**（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 这些函数不碰 Edit 的任何状态（只吃字符串、吐字符串/整数），拆出来收益最直接：
+//   sdl_edit 少两三个方法（方法数已顶到 255），调用点也不变语义。
+import strings
+
+// 行首空白（空格 / Tab）长度
+export func leading_ws(string ln): int {
+    int i = 0
+    int n = ln.len()
+    while i < n {
+        var c = ln[i]
+        if c != " " and c != "\t" { break }
+        i = i + 1
+    }
+    return i
+}
+
+// 行首最后一个非空白字符（没有 ⇒ ""）；upto 是搜索上界（不含）
+export func last_sig_char(string ln, int upto): string {
+    int i = upto - 1
+    while i >= 0 {
+        var c = ln[i]
+        if c != " " and c != "\t" { return c }
+        i = i - 1
+    }
+    return ""
+}
