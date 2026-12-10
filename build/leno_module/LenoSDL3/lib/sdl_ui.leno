@@ -294,36 +294,40 @@ func _add_opts(Dict d): Dict[string, any] {
 }
 
 // ==================== 控件工厂（type → createXxx） ====================
+// 用 switch 而不是一长串 if：类型名集中在一张表里，加控件只加一行 case；
+//   漏了也不会静默 —— 落到 default 下的 Panel 兜底（至少能看到一个框、不崩 ✓）。
 func _create(string typ, Dict o): Widget? {
-    if typ == "Button" { return btn.createButton(o) }
-    if typ == "Label" { return lbl.createLabel(o) }
-    if typ == "Edit" { return edt.createEdit(o) }
-    if typ == "CheckBox" { return chk.createCheckBox(o) }
-    if typ == "RadioButton" { return rb.createRadioButton(o) }
-    if typ == "Slider" { return sld.createSlider(o) }
-    if typ == "ProgressBar" { return prg.createProgressBar(o) }
-    if typ == "ComboBox" { return cbb.createComboBox(o) }
-    if typ == "ImageView" { return iv.createImageView(o) }
-    if typ == "Canvas" { return cnv.createCanvas(o) }
-    if typ == "ScrollView" { return scv.createScrollView(o) }
-    if typ == "HBox" { return lay.createHBox(o) }
-    if typ == "VBox" { return lay.createVBox(o) }
-    // ★ 2026-12-08：锚点容器（子项按 left/top/right/bottom 贴边，窗口缩放时跟随）
-    if typ == "AnchorBox" { return lay.createAnchorBox(o) }
-    // ★ 2026-12-06：工具箱里其余的控件也接上（见文件头 import 段注释）
-    if typ == "Toggle" { return tgl.createToggle(o) }
-    if typ == "LinkButton" { return lnk.createLinkButton(o) }
-    if typ == "ListBox" { return lb.createListBox(o) }
-    if typ == "SpinBox" { return spb.createSpinBox(o) }
-    if typ == "Separator" { return sep.createSeparator(o) }
-    if typ == "RingProgress" { return ring.createRingProgress(o) }
-    if typ == "GroupBox" { return gbx.createGroupBox(o) }
-    if typ == "Card" { return crd.createCard(o) }
-    if typ == "TabControl" { return tab.createTabControl(o) }
-    // ★ 2026-12-11：Table（表格）—— 列/表头/行都是数组键，见 _widget_opts 的 Table 分支
-    if typ == "Table" { return tbl.createTable(o) }
-    // Panel 及未知类型都用 Panel 兜底（至少能看到一个框、不崩）
-    return pnl.createPanel(o)
+    switch typ {
+        case "Button"       { return btn.createButton(o) }
+        case "Label"        { return lbl.createLabel(o) }
+        case "Edit"         { return edt.createEdit(o) }
+        case "CheckBox"     { return chk.createCheckBox(o) }
+        case "RadioButton"  { return rb.createRadioButton(o) }
+        case "Slider"       { return sld.createSlider(o) }
+        case "ProgressBar"  { return prg.createProgressBar(o) }
+        case "ComboBox"     { return cbb.createComboBox(o) }
+        case "ImageView"    { return iv.createImageView(o) }
+        case "Canvas"       { return cnv.createCanvas(o) }
+        case "ScrollView"   { return scv.createScrollView(o) }
+        case "HBox"         { return lay.createHBox(o) }
+        case "VBox"         { return lay.createVBox(o) }
+        // ★ 2026-12-08：锚点容器（子项按 left/top/right/bottom 贴边，窗口缩放时跟随）
+        case "AnchorBox"    { return lay.createAnchorBox(o) }
+        // ★ 2026-12-06：工具箱里其余的控件也接上（见文件头 import 段注释）
+        case "Toggle"       { return tgl.createToggle(o) }
+        case "LinkButton"   { return lnk.createLinkButton(o) }
+        case "ListBox"      { return lb.createListBox(o) }
+        case "SpinBox"      { return spb.createSpinBox(o) }
+        case "Separator"    { return sep.createSeparator(o) }
+        case "RingProgress" { return ring.createRingProgress(o) }
+        case "GroupBox"     { return gbx.createGroupBox(o) }
+        case "Card"         { return crd.createCard(o) }
+        case "TabControl"   { return tab.createTabControl(o) }
+        // ★ 2026-12-11：Table（表格）—— 列/表头/行都是数组键，见 _widget_opts 的 Table 分支
+        case "Table"        { return tbl.createTable(o) }
+        // Panel 及未知类型都用 Panel 兜底（至少能看到一个框、不崩）
+        default             { return pnl.createPanel(o) }
+    }
 }
 
 // 去重追加（同一个 handler 名被多个节点用到时只报一次）
