@@ -1,0 +1,150 @@
+// sdl_edit_picker.leno —— 取色器（色块点开的小面板）的几何 + 绘制 + 坐标换算
+//   ★ 2026-12-11 从 sdl_edit.leno 拆出：这块全是"给定位置/HSV 就画/就换算"，
+//   不需要 Edit 自己的状态机（pk* 一组字段仍留在 Edit，鼠标分流也在那边）。
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_theme.leno" as th
+import "sdl_core.leno" as core
+use core.Color
+import "sdl_edit_color.leno" as sw
+use sw.ColorHit
+import strings
+import maths
+
+const float PW = 200.0
+const float PH = 166.0
+const string HEXCH = "0123456789ABCDEF"
+
+// 0..255 → 两位大写十六进制
+export func hex2u(int v): string {
+    if v < 0 { v = 0 }
+    if v > 255 { v = 255 }
+    return HEXCH.slice(v / 16, v / 16) + HEXCH.slice(v % 16, v % 16)
+}
+
+// SV 方块 / 色相条矩形（相对面板左上角固定偏移）
+export func rect_sv(float px, float py): Array[float]  { return [px + 10.0, py + 30.0, 150.0, 120.0] }
+export func rect_hue(float px, float py): Array[float] { return [px + 170.0, py + 30.0, 14.0, 120.0] }
+
+// 面板该放哪：优先色块上方，放不下就下方；整体夹进编辑框内。返回 [x, y]
+export func open_xy(float hitX, float hitY, float edX, float edY, float edW, float edH): Array[float] {
+    float px = hitX
+    float py = hitY - 174.0
+    if py < edY + 4.0 { py = hitY + 16.0 }
+    if px + 204.0 > edX + edW - 4.0 { px = edX + edW - 208.0 }
+    if px < edX + 4.0 { px = edX + 4.0 }
+    if py + 166.0 > edY + edH - 4.0 { py = edY + edH - 170.0 }
+    if py < edY + 4.0 { py = edY + 4.0 }
+    return [px, py]
+}
+
+// RGB → [h, s, v]（打开面板时把当前颜色换算成 HSV）
+export func hsv_from_rgb(Color c): Array[float] {
+    float rf = _float((c >> 16) & 0xFF) / 255.0
+    float gf = _float((c >> 8) & 0xFF) / 255.0
+    float bf = _float(c & 0xFF) / 255.0
+    float mx = maths.max(maths.max(rf, gf), bf)
+    float mn = maths.min(maths.min(rf, gf), bf)
+    float d = mx - mn
+    float h = 0.0
+    float s = 0.0
+    if mx > 0.0 {
+        s = d / mx
+        if d <= 0.0 {
+            h = 0.0
+        } eif mx == rf {
+            h = 60.0 * ((gf - bf) / d)
+            if h < 0.0 { h += 360.0 }
+        } eif mx == gf {
+            h = 60.0 * (2.0 + (bf - rf) / d)
+        } else {
+            h = 60.0 * (4.0 + (rf - gf) / d)
+        }
+    }
+    return [h, s, mx]
+}
+
+// 鼠标点 → SV 的 [sat, val]
+export func sv_from_point(float mx, float my, float px, float py): Array[float] {
+    var sv = rect_sv(px, py)
+    float s = maths.clamp((mx - sv[0]) / sv[2], 0.0, 1.0)
+    float v = maths.clamp(1.0 - (my - sv[1]) / sv[3], 0.0, 1.0)
+    return [s, v]
+}
+
+// 色相条上按 y → 0..360
+export func hue_from_point(float my, float px, float py): float {
+    var hb = rect_hue(px, py)
+    return maths.clamp((my - hb[1]) / hb[3], 0.0, 0.999) * 360.0
+}
+
+// 命中：1 = SV 方块，2 = 色相条，0 = 都没点到
+export func hit_region(float mx, float my, float px, float py): int {
+    var sv = rect_sv(px, py)
+    if mx >= sv[0] and mx <= sv[0] + sv[2] and my >= sv[1] and my <= sv[1] + sv[3] { return 1 }
+    var hb = rect_hue(px, py)
+    if mx >= hb[0] and mx <= hb[0] + hb[2] and my >= hb[1] and my <= hb[1] + hb[3] { return 2 }
+    return 0
+}
+
+// 写回文本用的 "#RRGGBB[AA]"（alpha 取原字面量：9 位色值才有 alpha）
+export func hex_text(float hue, float sat, float val, Color base, int spanLen): string {
+    Color c = sw.hsv(hue, sat, val)
+    int alpha = (base >> 24) & 0xFF
+    string hex = "#" + hex2u((c >> 16) & 0xFF) + hex2u((c >> 8) & 0xFF) + hex2u(c & 0xFF)
+    if spanLen == 9 { hex = hex + hex2u(alpha) }
+    return hex
+}
+
+// 画面板（px/py = 面板左上角；hue/sat/val 当前状态；base = 原字面量颜色，取 alpha/显示 RGB）
+export func render(Renderer r, Font f, float px, float py,
+                   float hue, float sat, float val, Color base, Color txtColor) {
+    if not f.ok { return }
+    float pw = PW
+    float ph = PH
+    r.setColor(#00000033)
+    r.fillRoundedRect(px + 2.0, py + 3.0, pw, ph, 6.0)
+    r.setColor(#FFFFFFFF)
+    r.fillRoundedRect(px, py, pw, ph, 6.0)
+    r.setColor(#C9CED8AA)
+    r.drawRect(px, py, pw, ph)
+
+    int rr = (base >> 16) & 0xFF
+    int gg = (base >> 8) & 0xFF
+    int bb = base & 0xFF
+    r.drawText(f, "rgb(" + _str(rr) + ", " + _str(gg) + ", " + _str(bb) + ")",
+               px + 10.0, py + 6.0, txtColor)
+
+    var sv = rect_sv(px, py)
+    var hb = rect_hue(px, py)
+    // SV 方块：白→纯色（横向），再叠透明→黑（纵向）
+    r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], #FFFFFFFF, sw.hsv(hue, 1.0, 1.0), 1)
+    r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], 0x00000000, 0xFF000000, 0)
+
+    // 色相条：6 段竖向渐变
+    Array[Color] hs = []
+    hs.add(sw.hsv(0.0, 1.0, 1.0))
+    hs.add(sw.hsv(60.0, 1.0, 1.0))
+    hs.add(sw.hsv(120.0, 1.0, 1.0))
+    hs.add(sw.hsv(180.0, 1.0, 1.0))
+    hs.add(sw.hsv(240.0, 1.0, 1.0))
+    hs.add(sw.hsv(300.0, 1.0, 1.0))
+    hs.add(sw.hsv(360.0, 1.0, 1.0))
+    float segH = hb[3] / 6.0
+    for 6 to i {
+        r.fillGradientRect(hb[0], hb[1] + segH * i, hb[2], segH, hs[i], hs[i + 1], 0)
+    }
+
+    // 当前位置标记（SV 白框 + 黑描边；色相条一条横线）
+    float mx2 = sv[0] + sat * sv[2]
+    float my2 = sv[1] + (1.0 - val) * sv[3]
+    r.setColor(#FFFFFFDD)
+    r.drawRect(mx2 - 4.0, my2 - 4.0, 8.0, 8.0)
+    r.setColor(#000000AA)
+    r.drawRect(mx2 - 5.0, my2 - 5.0, 10.0, 10.0)
+    float hy2 = hb[1] + (hue / 360.0) * hb[3]
+    r.setColor(#FFFFFFFF)
+    r.fillRect(hb[0] - 2.0, hy2 - 1.0, hb[2] + 4.0, 2.0)
+}

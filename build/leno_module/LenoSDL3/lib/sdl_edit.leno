@@ -12,6 +12,11 @@ import "sdl_theme.leno" as theme
 import "sdl_edit_color.leno" as sw
 import "sdl_edit_text.leno" as txt
 import "sdl_edit_fold.leno" as foldmod
+import "sdl_edit_gutter.leno" as gtr
+import "sdl_edit_search.leno" as fsr
+import "sdl_edit_picker.leno" as pkr
+import "sdl_edit_completion.leno" as comp
+use comp.CompletionItem
 use sw.ColorHit; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_menu.leno" as menu; use menu.MenuBar
@@ -54,12 +59,7 @@ export struct HiStateLine {
 //      浮层要"非聚焦也响应"就得再发明一套机制；做进 Edit 就没有焦点拉扯；
 //   ② 候选框要贴着光标画，只有 Edit 知道自己光标的屏幕坐标（换行/滚动/折叠后都会变）。
 // 应用只需要：set_completion_items(...) + on_completion_pick(...)，接受时自己替换前缀。
-export struct CompletionItem {
-    string label = ""        // 显示的名字
-    string insertText = ""   // 实际插入的文本（空 = 用 label）
-    string detail = ""       // 右侧灰色说明（类型 / 所属模块…）
-    int kind = 0             // 0 其它 / 1 函数 / 2 变量 / 3 类型 / 4 模块 / 5 关键字
-}
+
 
 // ==================== 行内装饰（★ 2026-12-06，为 LSP / 诊断预留）====================
 // 为什么要"带宽度"的装饰：语法高亮（HiSpan）只能给**已有字符**上色，无法表达
@@ -1053,47 +1053,13 @@ _drawBorder = opts.get("border", true)
         }
         int sl = pos_to_line(from)
         int sc = pos_to_col(from)
-        // ① 当前行的光标之后
-        var ln0 = lines[sl]
-        int hc = strings.find(ln0, needle, sc, true)
-        if hc >= 0 { select_range(sl, hc, sl, hc + needle.len()); return true }
-        // ② 后面的行
-        if sl + 1 <= lines.len() - 1 {
-            for sl + 1 : lines.len() - 1 to li {
-                var l2 = lines[li]
-                if not strings.has(l2, needle) { continue }
-                int c2 = strings.find(l2, needle, 0, true)
-                if c2 >= 0 { select_range(li, c2, li, c2 + needle.len()); return true }
-            }
-        }
-        // ③ 回绕到开头
-        for 0 : sl to li {
-            var l3 = lines[li]
-            if not strings.has(l3, needle) { continue }
-            int c3 = strings.find(l3, needle, 0, true)
-            if c3 >= 0 and (li != sl or c3 < sc) {
-                select_range(li, c3, li, c3 + needle.len()); return true
-            }
-        }
-        return false
+        var hit = fsr.next_hit(lines, needle, sl, sc)
+        if hit[0] < 0 { return false }
+        select_range(hit[0], hit[1], hit[0], hit[1] + needle.len())
+        return true
     }
 
-    // 查找：从当前光标往前找；到文件开头回绕
-    // 一行里 needle 的最后一次出现（起点 < limit）；-1 = 没有
-    pri func _last_hit_before(string ln, string needle, int limit): int {
-        if needle == "" or ln == "" { return -1 }
-        int best = -1
-        int pos = 0
-        while true {
-            int i = strings.find(ln, needle, pos, true)
-            if i < 0 or i >= limit { break }
-            best = i
-            pos = i + 1
-        }
-        return best
-    }
-
-    // 查找：从当前光标往前找；到文件开头回绕（★ 2026-12-06 同样改成按行扫）
+    // 查找：从当前光标往前找；到文件开头回绕（定位逻辑在 sdl_edit_search.leno）
     func find_prev(string needle): bool {
         if needle == "" { return false }
         rebuild_lines()
@@ -1117,26 +1083,10 @@ _drawBorder = opts.get("border", true)
         }
         int sl = pos_to_line(from)
         int sc = pos_to_col(from)
-        // ① 当前行 from 之前
-        int hc = _last_hit_before(lines[sl], needle, sc)
-        if hc >= 0 { select_range(sl, hc, sl, hc + needle.len()); return true }
-        // ② 前面的行（取每行最后一个命中）
-        int li = sl - 1
-        while li >= 0 {
-            int c2 = _last_hit_before(lines[li], needle, lines[li].len() + 1)
-            if c2 >= 0 { select_range(li, c2, li, c2 + needle.len()); return true }
-            li = li - 1
-        }
-        // ③ 回绕：从文末往上找回本行（本行取 sc 之后的命中）
-        li = lines.len() - 1
-        while li >= sl {
-            int c3 = _last_hit_before(lines[li], needle, lines[li].len() + 1)
-            if c3 >= 0 and (li != sl or c3 >= sc) {
-                select_range(li, c3, li, c3 + needle.len()); return true
-            }
-            li = li - 1
-        }
-        return false
+        var hit = fsr.prev_hit(lines, needle, sl, sc)
+        if hit[0] < 0 { return false }
+        select_range(hit[0], hit[1], hit[0], hit[1] + needle.len())
+        return true
     }
 
     // 高亮所有匹配（渲染层画淡黄底；空串清除）
@@ -3882,25 +3832,6 @@ _drawBorder = opts.get("border", true)
     }
 
     // ---- 多行渲染 ----
-    // 折叠折角（★ 2026-12-06）：半三角，不是实心三角 —— VS Code 就是这种「∨ / ›」。
-    //   down=true 画 ∨（展开态），false 画 ›（折叠态）。画两遍错开 1px = 2px 粗，
-    //   1px 细线在浅色底 + SSAA 下几乎看不见（缩进参考线踩过同一个坑）。
-    pri func _draw_chevron(Renderer r, float cx, float cy, bool down, Color c) {
-        r.setColor(c)
-        float s = 3.6
-        if down {
-            r.drawLine(cx - s, cy - s * 0.5, cx, cy + s * 0.7)
-            r.drawLine(cx, cy + s * 0.7, cx + s, cy - s * 0.5)
-            r.drawLine(cx - s + 1.0, cy - s * 0.5, cx + 1.0, cy + s * 0.7)
-            r.drawLine(cx + 1.0, cy + s * 0.7, cx + s + 1.0, cy - s * 0.5)
-        } else {
-            r.drawLine(cx - s * 0.5, cy - s, cx + s * 0.7, cy)
-            r.drawLine(cx + s * 0.7, cy, cx - s * 0.5, cy + s)
-            r.drawLine(cx - s * 0.5 + 1.0, cy - s, cx + s * 0.7 + 1.0, cy)
-            r.drawLine(cx + s * 0.7 + 1.0, cy, cx - s * 0.5 + 1.0, cy + s)
-        }
-    }
-
     // 折角命中：返回折角所在逻辑行（-1 = 没命中）。绘制 / 点击 / 手型光标共用这一份坐标，
     //   免得三处各写一套 px（"看得见却点不到"就是这么来的）。
     pri func fold_hit(float mx, float my): int {
@@ -3961,32 +3892,13 @@ _drawBorder = opts.get("border", true)
         if lastLineV > drCount { lastLineV = drCount }
         if firstLine < 0 { firstLine = 0 }
 
-        // ---- 行号栏（画在选区/文字之前）----
-        if gw > 0.0 {
-            // 开折叠箭头时，行号整体左让 14px，把"折角"放在行号与正文之间（VS Code 的位置）
-            float foldGap = if showFoldArrows then 14.0 else 0.0
-            for firstLine : lastLineV - 1 to di2 {
-                if di2 >= drCount { break }
-                var lno = drLi[di2]
-                var num = _str(lno + 1)
-                var[float, float](nw, _nh0) = _font.measureString(num)
-                float ny = y + pad + di2 * lineHeight - scrollY
-                r.drawText(_font, num, r.snapX(x + pad + gw - 6.0 - foldGap - nw), r.snapY(ny), gutterText)
-                // 折角（★ 2026-12-06，照 VS Code）：半三角「∨」展开 /「›」折叠，夹在行号与正文之间。
-                //   点击命中在 process() 的 gutter 分支里，与这里同一套坐标。
-                if showFoldArrows and is_foldable(lno) {
-                    // 往代码这边靠一点（VS Code 的折角紧挨着正文，不在行号后面留大空当）
-                    _draw_chevron(r, x + pad + gw - 9.0, ny + lineHeight / 2.0,
-                                  not is_folded(lno), theme.withAlpha(txtColor, 140))
-                }
-                // ★ 2026-12-11：书签（行号栏最左侧小方块）。色块/折叠箭头都不占这条，互不干扰。
-                for marks to ml {
-                    if ml != lno { continue }
-                    r.setColor(markColor)
-                    r.fillRoundedRect(x + pad + 1.0, ny + lineHeight * 0.5 - 3.0, 6.0, 6.0, 1.5)
-                    break
-                }
-            }
+        // ---- 行号栏（实现在 sdl_edit_gutter.leno）----
+        var gf = _font
+        if gw > 0.0 and gf != null and gf.ok {
+            gtr.draw(r, gf, drLi, drCount, firstLine, lastLineV,
+                     x, y, pad, gw, scrollY, lineHeight,
+                     showFoldArrows, foldEnd, foldCollapsed,
+                     gutterText, txtColor, marks, markColor)
         }
 
         // ★ 2026-12-07：正文区单独裁剪（用户实测：横向滚动后正文滑进行号栏、把行号盖掉）。
@@ -4296,49 +4208,14 @@ _drawBorder = opts.get("border", true)
         //   ★ 2026-12-07：弹层允许盖到行号栏上 ⇒ 先退出正文裁剪，换回整个控件裁剪
         r.popClipRect()
         r.pushClipRect(clip.to_ptr())
-        if compItems.len() > 0 and lines.len() > 0 and drCount > 0 and _font != null and _font.ok {
+        var cf = _font
+        if compItems.len() > 0 and lines.len() > 0 and drCount > 0 and cf != null and cf.ok {
             var cr = get_caret_screen_rect()
-            float cax = cr[0]
-            float cay = cr[1]
-            float cah = cr[2]
-            float pw = 300.0
-            int showN = compItems.len()
-            if showN > 8 { showN = 8 }
-            float ph = _float(showN) * 22.0 + 6.0
-            float px = cax
-            float py = cay + cah + 4.0
-            if py + ph > y + pad + visH { py = cay - ph - 4.0 }
-            if py < y + pad { py = y + pad }
-            if px + pw > x + w - pad { px = x + w - pad - pw }
-            if px < x + pad { px = x + pad }
-            r.setColor(#FFFFFFFF)
-            r.fillRoundedRect(px, py, pw, ph, 4.0)
-            r.setColor(theme.withAlpha(txtColor, 70))
-            r.drawRoundedRect(px, py, pw, ph, 4.0)
-            int i0 = 0
-            if compSel >= showN { i0 = compSel - showN + 1 }
-            // 记下几何供点击命中（见 process 里的弹层点击分支）
-            compX = px; compY = py; compW = pw; compH = ph; compFirst = i0
-            for 0 : showN - 1 to k {
-                int idx = i0 + k
-                if idx >= compItems.len() { break }
-                float ry = py + 3.0 + _float(k) * 22.0
-                if idx == compSel {
-                    r.setColor(theme.withAlpha(txtColor, 26))
-                    r.fillRect(px + 1.0, ry, pw - 2.0, 21.0)
-                }
-                var it = compItems[idx]
-                r.drawText(_font, it.label, r.snapX(px + 10.0), r.snapY(ry + 2.0), txtColor)
-                if it.detail != "" {
-                    var[float, float](dw, _dh) = _font.measureString(it.detail)
-                    float dx = px + pw - 10.0 - dw
-                    var[float, float](lw, _lh) = _font.measureString(it.label)
-                    if dx > px + 10.0 + lw + 12.0 {
-                        r.drawText(_font, it.detail, r.snapX(dx), r.snapY(ry + 2.0),
-                                   theme.withAlpha(txtColor, 120))
-                    }
-                }
-            }
+            var g = comp.layout(cr[0], cr[1], cr[2], compItems.len(),
+                                x + pad, y + pad, x + w - pad, y + pad + visH)
+            g.first = comp.first_of(compSel, compItems.len())
+            compX = g.x; compY = g.y; compW = g.w; compH = g.h; compFirst = g.first
+            comp.render(r, cf, compItems, compSel, g, txtColor)
         }
 
         // ★ 2026-12-07：光标回到正文裁剪内（横向滚动时光标列可能在视口左侧，不许画到行号栏上）
@@ -4455,21 +4332,12 @@ _drawBorder = opts.get("border", true)
         for hits to h { cHits.add(h) }
     }
 
-    pri func pk_sv(): Array[float]  { return [pkX + 10.0, pkY + 30.0, 150.0, 120.0] }
-    pri func pk_hue(): Array[float] { return [pkX + 170.0, pkY + 30.0, 14.0, 120.0] }
+    pri func pk_sv(): Array[float]  { return pkr.rect_sv(pkX, pkY) }
+    pri func pk_hue(): Array[float] { return pkr.rect_hue(pkX, pkY) }
 
     // 鼠标是否落在某个颜色色块上（悬停手型 / 点击命中共用）
     pri func in_any_swatch(float mx, float my): bool {
         return sw.hit_at(cHits, mx, my)
-    }
-
-    // 0..255 → 两位大写十六进制（拾色器写回文本 / 顶部显示用）
-    pri func hex2u(int v): string {
-        if v < 0 { v = 0 }
-        if v > 255 { v = 255 }
-        int hi = v / 16
-        int lo = v % 16
-        return HEXCH.slice(hi, hi) + HEXCH.slice(lo, lo)
     }
 
     pri func hsv_rgb(float h, float s, float v): Color { return sw.hsv(h, s, v) }
@@ -4478,36 +4346,10 @@ _drawBorder = opts.get("border", true)
         pkOpen = true
         pkDrag = 0
         pkLine = hit.line; pkStart = hit.startCol; pkEnd = hit.endCol; pkColor = hit.color
-        int r = (hit.color >> 16) & 0xFF
-        int g = (hit.color >> 8) & 0xFF
-        int b = hit.color & 0xFF
-        float rf = _float(r) / 255.0
-        float gf = _float(g) / 255.0
-        float bf = _float(b) / 255.0
-        float mx = maths.max(maths.max(rf, gf), bf)
-        float mn = maths.min(maths.min(rf, gf), bf)
-        float d = mx - mn
-        pkVal = mx
-        if mx <= 0.0 {
-            pkSat = 0.0; pkHue = 0.0
-        } else {
-            pkSat = d / mx
-            if d <= 0.0 { pkHue = 0.0 }
-            eif mx == rf {
-                pkHue = 60.0 * ((gf - bf) / d)
-                if pkHue < 0.0 { pkHue += 360.0 }
-            }
-            eif mx == gf { pkHue = 60.0 * (2.0 + (bf - rf) / d) }
-            else { pkHue = 60.0 * (4.0 + (rf - gf) / d) }
-        }
-        // 位置：优先色块上方，放不下就下方；整体夹进控件内
-        pkX = hit.x
-        pkY = hit.y - 174.0
-        if pkY < y + 4.0 { pkY = hit.y + 16.0 }
-        if pkX + 204.0 > x + w - 4.0 { pkX = x + w - 208.0 }
-        if pkX < x + 4.0 { pkX = x + 4.0 }
-        if pkY + 166.0 > y + h - 4.0 { pkY = y + h - 170.0 }
-        if pkY < y + 4.0 { pkY = y + 4.0 }
+        var hsv = pkr.hsv_from_rgb(hit.color)
+        pkHue = hsv[0]; pkSat = hsv[1]; pkVal = hsv[2]
+        var xy = pkr.open_xy(hit.x, hit.y, x, y, w, h)
+        pkX = xy[0]; pkY = xy[1]
         core.markFrameRedraw()
     }
 
@@ -4515,9 +4357,7 @@ _drawBorder = opts.get("border", true)
     pri func pk_commit(bool save) {
         Color c = hsv_rgb(pkHue, pkSat, pkVal)
         int alpha = (pkColor >> 24) & 0xFF
-        bool eight = (pkEnd - pkStart) == 9
-        string hex = "#" + hex2u((c >> 16) & 0xFF) + hex2u((c >> 8) & 0xFF) + hex2u(c & 0xFF)
-        if eight { hex = hex + hex2u(alpha) }
+        string hex = pkr.hex_text(pkHue, pkSat, pkVal, pkColor, pkEnd - pkStart)
         pkColor = (alpha << 24) | (c & 0x00FFFFFF)
         replace_color_text(pkLine, pkStart, pkEnd, hex, save)
         pkEnd = pkStart + hex.len()
@@ -4525,65 +4365,21 @@ _drawBorder = opts.get("border", true)
     }
 
     pri func apply_picker_sv(float mx, float my, bool save) {
-        var sv = pk_sv()
-        pkSat = maths.clamp((mx - sv[0]) / sv[2], 0.0, 1.0)
-        pkVal = maths.clamp(1.0 - (my - sv[1]) / sv[3], 0.0, 1.0)
+        var svv = pkr.sv_from_point(mx, my, pkX, pkY)
+        pkSat = svv[0]; pkVal = svv[1]
         pk_commit(save)
     }
 
     pri func apply_picker_hue(float my, bool save) {
-        var hb = pk_hue()
-        pkHue = maths.clamp((my - hb[1]) / hb[3], 0.0, 0.999) * 360.0
+        pkHue = pkr.hue_from_point(my, pkX, pkY)
         pk_commit(save)
     }
 
     pri func render_picker(Renderer r) {
-        if not pkOpen or _font == null or not _font.ok { return }
-        float pw = 200.0
-        float ph = 166.0
-        r.setColor(#00000033)
-        r.fillRoundedRect(pkX + 2.0, pkY + 3.0, pw, ph, 6.0)
-        r.setColor(#FFFFFFFF)
-        r.fillRoundedRect(pkX, pkY, pw, ph, 6.0)
-        r.setColor(#C9CED8AA)
-        r.drawRect(pkX, pkY, pw, ph)
-
-        int rr = (pkColor >> 16) & 0xFF
-        int gg = (pkColor >> 8) & 0xFF
-        int bb = pkColor & 0xFF
-        r.drawText(_font, "rgb(" + _str(rr) + ", " + _str(gg) + ", " + _str(bb) + ")",
-                   pkX + 10.0, pkY + 6.0, txtColor)
-
-        var sv = pk_sv()
-        var hb = pk_hue()
-        // SV 方块：白→纯色（横向），再叠透明→黑（纵向）
-        r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], #FFFFFFFF, hsv_rgb(pkHue, 1.0, 1.0), 1)
-        r.fillGradientRect(sv[0], sv[1], sv[2], sv[3], 0x00000000, 0xFF000000, 0)
-
-        // 色相条：6 段竖向渐变
-        Array[Color] hs = []
-        hs.add(hsv_rgb(0.0, 1.0, 1.0))
-        hs.add(hsv_rgb(60.0, 1.0, 1.0))
-        hs.add(hsv_rgb(120.0, 1.0, 1.0))
-        hs.add(hsv_rgb(180.0, 1.0, 1.0))
-        hs.add(hsv_rgb(240.0, 1.0, 1.0))
-        hs.add(hsv_rgb(300.0, 1.0, 1.0))
-        hs.add(hsv_rgb(360.0, 1.0, 1.0))
-        float segH = hb[3] / 6.0
-        for 6 to i {
-            r.fillGradientRect(hb[0], hb[1] + segH * i, hb[2], segH, hs[i], hs[i + 1], 0)
-        }
-
-        // 当前位置标记（SV 白框 + 黑描边；色相条一条横线）
-        float mx2 = sv[0] + pkSat * sv[2]
-        float my2 = sv[1] + (1.0 - pkVal) * sv[3]
-        r.setColor(#FFFFFFDD)
-        r.drawRect(mx2 - 4.0, my2 - 4.0, 8.0, 8.0)
-        r.setColor(#000000AA)
-        r.drawRect(mx2 - 5.0, my2 - 5.0, 10.0, 10.0)
-        float hy2 = hb[1] + (pkHue / 360.0) * hb[3]
-        r.setColor(#FFFFFFFF)
-        r.fillRect(hb[0] - 2.0, hy2 - 1.0, hb[2] + 4.0, 2.0)
+        if not pkOpen { return }
+        var fn = _font
+        if fn == null or not fn.ok { return }
+        pkr.render(r, fn, pkX, pkY, pkHue, pkSat, pkVal, pkColor, txtColor)
     }
 
     // 用新字面量替换 [sc, ec) 区间（拾色器写回文本；也公开给需要程序化改色的应用）

@@ -1,0 +1,89 @@
+// sdl_edit_completion.leno —— 补全候选弹层的几何 + 绘制（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 候选数据来自 LSP（应用通过 set_completion_items 塞给 Edit），这里只管"贴着光标画一个
+// 白底列表 + 高亮当前行"。键盘（↑↓/Enter/Tab/Esc）与点击命中仍由 sdl_edit 处理 ——
+// 那部分要改光标/回调，不属于纯绘制。
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_theme.leno" as th
+import "sdl_core.leno" as core
+use core.Color
+
+// 候选条目（从 sdl_edit 搬到这里：它只是数据，放在弹层模块旁边更顺）
+export struct CompletionItem {
+    string label = ""        // 显示的名字
+    string insertText = ""   // 实际插入的文本（空 = 用 label）
+    string detail = ""       // 右侧灰色说明（类型 / 所属模块…）
+    int kind = 0             // 0 其它 / 1 函数 / 2 变量 / 3 类型 / 4 模块 / 5 关键字
+}
+
+export struct PopupGeom {
+    float x = 0.0
+    float y = 0.0
+    float w = 0.0
+    float h = 0.0
+    int first = 0            // 第一行的候选下标（选中项滚出可视区时不为 0）
+}
+
+const float ITEM_H = 22.0
+const int SHOW_MAX = 8
+
+// 按光标矩形 + 编辑框可见区算弹层位置：优先光标下方，放不下翻到上方，再夹进编辑框
+export func layout(float caretX, float caretY, float caretH, int n,
+                   float leftX, float topY, float rightX, float bottomY): PopupGeom {
+    var g = new PopupGeom()
+    g.w = 300.0
+    int showN = if n > SHOW_MAX then SHOW_MAX else n
+    g.h = _float(showN) * ITEM_H + 6.0
+    g.x = caretX
+    g.y = caretY + caretH + 4.0
+    if g.y + g.h > bottomY { g.y = caretY - g.h - 4.0 }
+    if g.y < topY { g.y = topY }
+    if g.x + g.w > rightX { g.x = rightX - g.w }
+    if g.x < leftX { g.x = leftX }
+    return g
+}
+
+export func visible_count(int n): int {
+    return if n > SHOW_MAX then SHOW_MAX else n
+}
+
+// 选中项滚出可视区时，把首行下标挪一挪（返回新的 first）
+export func first_of(int sel, int n): int {
+    int showN = visible_count(n)
+    if sel >= showN { return sel - showN + 1 }
+    return 0
+}
+
+// 画弹层（sel = 当前高亮下标；first 由 layout/first_of 决定）
+export func render(Renderer r, Font f, Array[CompletionItem] items, int sel, PopupGeom g, Color txtColor) {
+    if not f.ok or items.len() == 0 { return }
+    r.setColor(#FFFFFFFF)
+    r.fillRoundedRect(g.x, g.y, g.w, g.h, 4.0)
+    r.setColor(th.withAlpha(txtColor, 70))
+    r.drawRoundedRect(g.x, g.y, g.w, g.h, 4.0)
+    int showN = visible_count(items.len())
+    int i0 = g.first
+    for 0 : showN - 1 to k {
+        int idx = i0 + k
+        if idx >= items.len() { break }
+        float ry = g.y + 3.0 + _float(k) * ITEM_H
+        if idx == sel {
+            r.setColor(th.withAlpha(txtColor, 26))
+            r.fillRect(g.x + 1.0, ry, g.w - 2.0, 21.0)
+        }
+        var it = items[idx]
+        r.drawText(f, it.label, r.snapX(g.x + 10.0), r.snapY(ry + 2.0), txtColor)
+        if it.detail != "" {
+            var[float, float](dw, _dh) = f.measureString(it.detail)
+            float dx = g.x + g.w - 10.0 - dw
+            var[float, float](lw, _lh) = f.measureString(it.label)
+            if dx > g.x + 10.0 + lw + 12.0 {
+                r.drawText(f, it.detail, r.snapX(dx), r.snapY(ry + 2.0),
+                           th.withAlpha(txtColor, 120))
+            }
+        }
+    }
+}

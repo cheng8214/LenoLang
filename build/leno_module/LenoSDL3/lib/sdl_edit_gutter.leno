@@ -1,0 +1,61 @@
+// sdl_edit_gutter.leno —— 编辑器的行号栏绘制（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 行号 + 折叠折角 + 书签小方块，全是"给定几何和状态就画"的活，不碰 Edit 别的状态。
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_theme.leno" as th
+import "sdl_core.leno" as core
+use core.Color
+
+// 折角：down=true 画「∨」（可展开），false 画「›」（已折叠）
+export func chevron(Renderer r, float cx, float cy, bool down, Color c) {
+    r.setColor(c)
+    float s = 3.6
+    if down {
+        r.drawLine(cx - s, cy - s * 0.5, cx, cy + s * 0.7)
+        r.drawLine(cx, cy + s * 0.7, cx + s, cy - s * 0.5)
+        r.drawLine(cx - s + 1.0, cy - s * 0.5, cx + 1.0, cy + s * 0.7)
+        r.drawLine(cx + 1.0, cy + s * 0.7, cx + s + 1.0, cy - s * 0.5)
+    } else {
+        r.drawLine(cx - s * 0.5, cy - s, cx + s * 0.7, cy)
+        r.drawLine(cx + s * 0.7, cy, cx - s * 0.5, cy + s)
+        r.drawLine(cx - s * 0.5 + 1.0, cy - s, cx + s * 0.7 + 1.0, cy)
+        r.drawLine(cx + s * 0.7 + 1.0, cy, cx - s * 0.5 + 1.0, cy + s)
+    }
+}
+
+// 画 [firstLine, lastLineV) 这段显示行的行号栏。
+//   drLi / drCount  = 显示行 → 逻辑行映射；foldEnd/foldCollapsed = 折叠模型
+//   x/y/pad/gw/scrollY/lineHeight = 编辑器几何
+export func draw(Renderer r, Font f, Array[int] drLi, int drCount, int firstLine, int lastLineV,
+                 float x, float y, float pad, float gw, float scrollY, float lineHeight,
+                 bool foldArrows, Array[int] foldEnd, Array[bool] foldCollapsed,
+                 Color gutterText, Color txtColor, Array[int] marks, Color markColor) {
+    if not f.ok or gw <= 0.0 { return }
+    // 开折叠箭头时，行号整体左让 14px，把"折角"放在行号与正文之间（VS Code 的位置）
+    float foldGap = if foldArrows then 14.0 else 0.0
+    for firstLine : lastLineV - 1 to di2 {
+        if di2 >= drCount { break }
+        int lno = drLi[di2]
+        string num = _str(lno + 1)
+        var[float, float](nw, _nh0) = f.measureString(num)
+        float ny = y + pad + di2 * lineHeight - scrollY
+        r.drawText(f, num, r.snapX(x + pad + gw - 6.0 - foldGap - nw), r.snapY(ny), gutterText)
+        // 折角：可折叠的行才画（点击命中在 sdl_edit 的 fold_hit，与这里同一套坐标）
+        bool foldable = foldArrows and lno >= 0 and lno < foldEnd.len() and foldEnd[lno] > lno
+        if foldable {
+            bool folded = lno < foldCollapsed.len() and foldCollapsed[lno]
+            chevron(r, x + pad + gw - 9.0, ny + lineHeight / 2.0,
+                    not folded, th.withAlpha(txtColor, 140))
+        }
+        // 书签：行号栏最左侧小方块（与折叠箭头、色块都不抢位置）
+        for marks to ml {
+            if ml != lno { continue }
+            r.setColor(markColor)
+            r.fillRoundedRect(x + pad + 1.0, ny + lineHeight * 0.5 - 3.0, 6.0, 6.0, 1.5)
+            break
+        }
+    }
+}

@@ -93,7 +93,9 @@ use fnt.(Font, TextTexture, sdl3_ttf, SDL_SurfaceInfo)
 use tm.(Timer, TimerCallback)
 use btn.Button
 use lbl.Label
-use edt.(Edit, HiSpan, EditDecoration, HiStateLine, CompletionItem)
+use edt.(Edit, HiSpan, EditDecoration, HiStateLine)
+import "sdl_edit_completion.leno" as edcomp
+use edcomp.CompletionItem
 use chk.CheckBox
 use rb.RadioButton
 use tgl.Toggle

@@ -1,0 +1,69 @@
+// sdl_edit_search.leno —— 查找的**纯定位**逻辑（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 只回答"下一个/上一个命中在哪"，不改光标、不动选区 —— 那些留在 sdl_edit（要动状态）。
+//   next_hit(lines, needle, sl, sc) → [行, 列]；没找到 = [-1, -1]
+//   prev_hit(...)                   同上，往前找
+//   跨行 needle（含 \n）由调用方走全文扫描，这里只处理单行。
+import strings
+
+// 一行里 needle 的最后一次出现（起点 < limit）；-1 = 没有
+export func last_hit_before(string ln, string needle, int limit): int {
+    if needle == "" or ln == "" { return -1 }
+    int best = -1
+    int pos = 0
+    while true {
+        int i = strings.find(ln, needle, pos, true)
+        if i < 0 or i >= limit { break }
+        best = i
+        pos = i + 1
+    }
+    return best
+}
+
+// 从 (sl, sc) 之后找下一个命中（含回绕）
+export func next_hit(Array[string] lines, string needle, int sl, int sc): Array[int] {
+    if needle == "" or lines.len() == 0 { return [-1, -1] }
+    // ① 当前行的光标之后
+    int hc = strings.find(lines[sl], needle, sc, true)
+    if hc >= 0 { return [sl, hc] }
+    // ② 后面的行
+    if sl + 1 <= lines.len() - 1 {
+        for sl + 1 : lines.len() - 1 to li {
+            var l2 = lines[li]
+            if not strings.has(l2, needle) { continue }
+            int c2 = strings.find(l2, needle, 0, true)
+            if c2 >= 0 { return [li, c2] }
+        }
+    }
+    // ③ 回绕到开头（本行只看 sc 之前）
+    for 0 : sl to li {
+        var l3 = lines[li]
+        if not strings.has(l3, needle) { continue }
+        int c3 = strings.find(l3, needle, 0, true)
+        if c3 >= 0 and (li != sl or c3 < sc) { return [li, c3] }
+    }
+    return [-1, -1]
+}
+
+// 从 (sl, sc) 之前找上一个命中（含回绕）
+export func prev_hit(Array[string] lines, string needle, int sl, int sc): Array[int] {
+    if needle == "" or lines.len() == 0 { return [-1, -1] }
+    // ① 当前行 sc 之前
+    int hc = last_hit_before(lines[sl], needle, sc)
+    if hc >= 0 { return [sl, hc] }
+    // ② 前面的行（取每行最后一个命中）
+    int li = sl - 1
+    while li >= 0 {
+        int c2 = last_hit_before(lines[li], needle, lines[li].len() + 1)
+        if c2 >= 0 { return [li, c2] }
+        li = li - 1
+    }
+    // ③ 回绕：从文末往上找回本行（本行取 sc 之后的命中）
+    li = lines.len() - 1
+    while li >= sl {
+        int c3 = last_hit_before(lines[li], needle, lines[li].len() + 1)
+        if c3 >= 0 and (li != sl or c3 >= sc) { return [li, c3] }
+        li = li - 1
+    }
+    return [-1, -1]
+}
