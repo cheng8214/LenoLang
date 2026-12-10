@@ -115,6 +115,13 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     // 行号栏（2026-12-05）：VSCode 风格的编号沟槽。默认关 ⇒ 所有老界面逐像素不变 ✓
     bool showLineNumbers = false
     pri Color gutterText = #858585FF         // 行号颜色
+    // ★ 2026-12-11：书签行（行号栏左侧小方块）+ 行号栏点击回调 —— 书签/断点这类
+    //   "行级标记"原来只能应用在编辑器外面维护，画不到沟槽里。空数组 = 老行为不变 ✓
+    // ⚠ 这三个字段是**公有**的：Edit 的方法数已顶到上限（255），书签 API 因此做成
+    //   模块级自由函数（见文件末尾 set_marks/edit_on_gutter），自由函数不占 struct 方法名额。
+    Array[int] marks = []
+    Color markColor = #F59E0BFF
+    func(int, int):void onGutter = null   // (逻辑行, 鼠标键 1/2)
     // 语法高亮（2026-12-05）：回调按行返回着色片段；null = 老绘制路径，像素不变 ✓
     pri func(string, int): Array[HiSpan] hiCb
     pri Array[Array[HiSpan]] hiCache = []
@@ -2445,6 +2452,24 @@ _drawBorder = opts.get("border", true)
                         return
                     }
                 }
+                // ★ 2026-12-11：行号栏其余位置点了就交给应用（书签/断点），不动光标
+                //   （内联而不是抽方法：Edit 的方法数已到 255 上限，见字段区注释）
+                if onGutter != null and multiline and showLineNumbers {
+                    if emy >= y and emy <= y + h {
+                        float gw0 = gutter_w()
+                        if gw0 > 0.0 and emx >= x + padX and emx <= x + padX + gw0
+                           and fold_hit(emx, emy) < 0 {
+                            float visW0 = w - padX * 2.0 - sb_width()
+                            ensure_layout(visW0 - gw0)
+                            int di0 = _int((emy - y - padX + scrollY) / lineHeight)
+                            if di0 >= 0 and di0 < drCount {
+                                onGutter(drLi[di0], ev.mouseButton())
+                                mouseDown = false
+                                return
+                            }
+                        }
+                    }
+                }
                 // 多击检测（400ms 内、位置接近）：1=定位 2=选词 3=选整行（★ 三击是 2026-12-06 补的）
                 var now = core.getTicks()
                 bool nearClick = now - _lastClickTime < 400
@@ -4009,6 +4034,13 @@ _drawBorder = opts.get("border", true)
                     _draw_chevron(r, x + pad + gw - 9.0, ny + lineHeight / 2.0,
                                   not is_folded(lno), theme.withAlpha(txtColor, 140))
                 }
+                // ★ 2026-12-11：书签（行号栏最左侧小方块）。色块/折叠箭头都不占这条，互不干扰。
+                for marks to ml {
+                    if ml != lno { continue }
+                    r.setColor(markColor)
+                    r.fillRoundedRect(x + pad + 1.0, ny + lineHeight * 0.5 - 3.0, 6.0, 6.0, 1.5)
+                    break
+                }
             }
         }
 
@@ -4959,3 +4991,21 @@ export func createEdit(Dict opts): Edit {
 //   （2026-11-04 之前 Edit 不在链里 ⇒ Tab 只会在按钮之间跳，输入框纹丝不动 ✗）
 
 
+
+// ==================== 行级标记（书签）—— 模块级 API ★ 2026-12-11 ====================
+// 为什么不做成 Edit 的方法：Edit 的方法数已经顶到 struct 上限（255），再加一个就编译不过
+//   （报 "struct 'Edit' 定义了 258 个方法，超出上限"）。自由函数不占这个名额；
+//   应用通过 SDL3.edit_set_marks() / SDL3.edit_on_gutter() 调用，效果等价。
+export func set_marks(Edit e, Array[int] ls) {
+    e.marks = ls
+    core.markFrameRedraw()
+}
+
+export func set_marks_color(Edit e, Color c) {
+    e.markColor = c
+    core.markFrameRedraw()
+}
+
+export func edit_on_gutter(Edit e, func(int, int):void cb) {
+    e.onGutter = cb
+}

@@ -122,6 +122,13 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     pri Color closeColor = #9CA3AFFF
     pri Color closeHoverColor = #DC2626FF
     pri func(int):void onClose
+    // ★ 2026-12-11：标签拖拽重排 / 右键回调
+    //   on_reorder(from, to)：拖完告诉应用"第 from 页挪到了 to"，应用要同步自己的并行数组
+    //   on_tab_right(idx)：在标签上按右键（IDE 用来弹「关闭 / 关闭其他 / 关闭右侧」）
+    pri func(int, int):void onReorder
+    pri func(int):void onTabRight
+    pri int dragFrom = -1
+    pri int dragTo = -1
     pri int hoverClose = -1    // 悬停的关闭按钮索引，-1 无
 
     // ★ 2026-12-06：**页签徽标**（`set_badge(idx, "45")`）—— 标题右侧的小胶囊数字。
@@ -492,6 +499,51 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     func is_visible(): bool { return visible }
     func set_font_size(float s) { _fontSize = s; if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null; tabDirty = true }
     func on_change(func(int):void cb) { onChange = cb }
+    func on_reorder(func(int, int):void cb) { onReorder = cb }
+    func on_tab_right(func(int):void cb) { onTabRight = cb }
+
+    // ★ 2026-12-11：把第 from 页挪到 to（拖拽重排）；**所有并行数组一起搬**，
+    //   否则图标/页内容/布局会错位（这类 bug 只在拖过之后才看到 ✗）。
+    //   激活页跟着被拖的那页走，被跨过的页索引 ±1。
+    func move_page(int src, int dst) {
+        int n = _tabs.len()
+        if src < 0 or src >= n or dst < 0 or dst >= n or src == dst { return }
+        string t = _tabs[src]; _tabs.remove(src); _tabs.insert(dst, t)
+        if src < _tabIcons.len() and dst < _tabIcons.len() {
+            string ic = _tabIcons[src]; _tabIcons.remove(src); _tabIcons.insert(dst, ic)
+        }
+        if src < _iconTex.len() and dst < _iconTex.len() {
+            var tex = _iconTex[src]; _iconTex.remove(src); _iconTex.insert(dst, tex)
+        }
+        if src < _iconLoaded.len() and dst < _iconLoaded.len() {
+            string lp = _iconLoaded[src]; _iconLoaded.remove(src); _iconLoaded.insert(dst, lp)
+        }
+        if src < pages.len() and dst < pages.len() {
+            var pg = pages[src]; pages.remove(src); pages.insert(dst, pg)
+        }
+        if src < _pageLayouts.len() and dst < _pageLayouts.len() {
+            var pl = _pageLayouts[src]; _pageLayouts.remove(src); _pageLayouts.insert(dst, pl)
+        }
+        if src < _hasLayout.len() and dst < _hasLayout.len() {
+            bool hl = _hasLayout[src]; _hasLayout.remove(src); _hasLayout.insert(dst, hl)
+        }
+        if src < rel.len() and dst < rel.len() {
+            var rr = rel[src]; rel.remove(src); rel.insert(dst, rr)
+        }
+        if src < mixWarned.len() and dst < mixWarned.len() {
+            bool mw = mixWarned[src]; mixWarned.remove(src); mixWarned.insert(dst, mw)
+        }
+        if src < _tabBadges.len() and dst < _tabBadges.len() {
+            string bd = _tabBadges[src]; _tabBadges.remove(src); _tabBadges.insert(dst, bd)
+        }
+        if _active == src { _active = dst }
+        else {
+            if src < _active and dst >= _active { _active = _active - 1 }
+            eif src > _active and dst <= _active { _active = _active + 1 }
+        }
+        tabDirty = true
+        core.markFrameRedraw()
+    }
 
     // ==================== 焦点与键盘（供窗口的"焦点链"调用 ✓ 2026-10-13 第六批）====================
     //   语义：←/→ 切页签（走 `set_active` ⇒ 与鼠标点页签**同一个入口** ⇒ `on_change` / 页内容切换都不漂 ✓）
@@ -739,6 +791,11 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
                 int prevClose = hoverClose
                 hoverClose = hitClose
                 if cursor >= 0 and hover >= 0 { core.requestCursor(cursor) }
+                // ★ 2026-12-11：拖拽中记录落点（只更新指示位置，不切页）
+                if dragFrom >= 0 and hitTab >= 0 and hitTab != dragTo {
+                    dragTo = hitTab
+                    core.markFrameRedraw()
+                }
                 if hover != prevHover or hoverClose != prevClose { core.markFrameRedraw() }
                 else { core.markFrameMotion() }
             }
@@ -759,9 +816,26 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
             // 切页本身仍由 set_active 内部的 closePopups 负责，避免弹层残留/错位 ✓
             if ev.isMouseButtonDown() and hitTab >= 0 and hitClose < 0 {
                 if core.inPopupCapture(mx, my) { return }
+                // ★ 2026-12-11：右键 = 应用自定义菜单（关闭其他/右侧…）
+                if ev.mouseButton() == 2 {
+                    if onTabRight != null { onTabRight(hitTab) }
+                    return
+                }
                 set_active(hitTab)
+                dragFrom = hitTab      // 记下拖拽起点；松手时若换了位置才 on_reorder
+                dragTo = hitTab
                 return
             }
+        }
+
+        // ★ 拖拽重排：松手时结算（拖出/拖回原位 = 什么都不做）
+        if dragFrom >= 0 and ev.isMouseButtonUp() {
+            if dragTo >= 0 and dragTo != dragFrom and onReorder != null {
+                onReorder(dragFrom, dragTo)
+            }
+            dragFrom = -1
+            dragTo = -1
+            core.markFrameRedraw()
         }
 
         // 转发事件给当前页子控件（隐藏页不参与，避免误触）。
@@ -845,6 +919,11 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
                 r.setColor(bC)
                 if tabRadius > 0.0 { r.fillRoundedRect(rr[0], rr[1], rr[2], rr[3], tabRadius) }
                 else { r.fillRect(rr[0], rr[1], rr[2], rr[3]) }
+            }
+            // ★ 2026-12-11：拖拽重排的落点指示（目标标签左缘一条竖线）
+            if dragFrom >= 0 and i == dragTo and dragFrom != dragTo {
+                r.setColor(accColor)
+                r.fillRect(rr[0] - 1.0, rr[1] + 3.0, 2.0, rr[3] - 6.0)
             }
 
             // 标签文字（居中裁剪）—— `show_header:false` 时**必须跳过** ✗

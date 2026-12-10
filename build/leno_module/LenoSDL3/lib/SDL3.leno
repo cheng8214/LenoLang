@@ -153,6 +153,11 @@ export func createLabel(Dict opts): Label            { return lbl.createLabel(op
           "tab_size:num", "soft_tabs:bool", "auto_indent:bool", "auto_pairs:bool",
           "current_line:bool", "indent_guides:bool", "fold_arrows:bool",
           "comment_prefix:string", "bracket_color:bool", "placeholder_always:bool"])
+// ★ 2026-12-11：行号栏书签（Edit 方法数已满 ⇒ 走模块级自由函数，见 sdl_edit 文件尾）
+export func edit_set_marks(Edit e, Array[int] ls) { edt.set_marks(e, ls) }
+export func edit_set_marks_color(Edit e, Color c) { edt.set_marks_color(e, c) }
+export func edit_on_gutter(Edit e, func(int, int):void cb) { edt.edit_on_gutter(e, cb) }
+
 export func createEdit(Dict opts): Edit              { return edt.createEdit(opts) }
 @optkeys(["border_color:color", "box:int", "checked:bool", "checked_color:color", "cursor", "enabled:bool", "font_path:string",
           "font_size:num", "font_style:int", "gap:num", "group:string", "text:string", "text_color:color", "tip:string",
