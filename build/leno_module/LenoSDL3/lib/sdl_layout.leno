@@ -742,7 +742,11 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
         return 2.0 * padY + maxB
     }
 
-    pri func relayout() {
+    // ★ 2026-12-11：去掉 pri —— VBox/HBox 的 relayout 一直是公有的（设计器就是靠
+    //   "先 set_pos/set_size 容器、再 relayout()、再回读子控件矩形" 来做预览 = 运行时），
+    //   AnchorBox 私有一份等于同一套用法对它失效（LenoIDE 设计页 .ui 预览踩到：
+    //   `AnchorBox.relayout` 是 pri 私有方法）。
+    func relayout() {
         if not _loaded { return }
         float bx = x + padX
         float by = y + padY

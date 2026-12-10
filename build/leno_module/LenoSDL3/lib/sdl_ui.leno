@@ -321,6 +321,7 @@ export struct UiWindow {
     Dict[string, bool] applied = {}      // 已兑现的 pending 项（id|事件|handler），避免重复注册同一回调
     Dict[string, bool] reported = {}     // 已报过错的名字，避免每次 bind 重复刷屏
     bool _checked_unbound = false        // show() 里做过一次"未绑定对账"（见 show 的说明）
+    bool _checkedUnused = false          // 反方向对账（代码 bind 了但 .ui 没声明）只报一次
 
     func find(string id): any { return byId.get(id, null) }
 
@@ -334,6 +335,7 @@ export struct UiWindow {
         if not self._checked_unbound {
             self._checked_unbound = true
             self.report_unbound()
+            self.report_unused()
         }
         if self.ov is OverlayDialog => d { d.show(); return }
         if self.isDialogWin { _dialog_show(self) }
@@ -514,6 +516,31 @@ export struct UiWindow {
         }
     }
 
+    // 反方向对账：代码 w.bind({...}) 注册了、但 .ui 里**没有任何控件**声明这个事件名。
+    // ★ 2026-12-11 补：这是「点了没反应且不报错」的另一半 —— 上面 report_unbound 只覆盖
+    //   「.ui 声明了、代码没绑」；反过来（.ui 忘了写 "on"）此前完全是静默的，用户实测
+    //   点「选择目录」毫无反应，查了半天才发现 .ui 里漏了 on。
+    //   ⚠ 只在 beforeRun / 首次 show 报一次；同名只报一次（reported 里没有位置，单独给名字）。
+    //   ⚠ 不报 "代码里 bind 了但那就是给动态控件 on_click 用的" 这种：那些不走 bind，
+    //     走的是 w.on_click(id, cb)，不会进 handlers ⇒ 不会误报 ✓
+    func report_unused() {
+        if self._checkedUnused { return }
+        self._checkedUnused = true
+        Array[string] out = []
+        for self.handlers.keys() to k {
+            string nm = _str(k)
+            bool used = false
+            for self.pending to b {
+                if b[2] == nm { used = true; break }
+            }
+            if not used { _add_once(out, nm) }
+        }
+        if out.len() == 0 { return }
+        print("[LenoSDL3] 提示：代码里 bind 了、但 .ui 里没有任何控件声明这些事件名：")
+        for out to nm2 { print("  " + nm2 + "\n") }
+        print("  ⇒ 多半是 .ui 里漏了 \"on\": {\"click\": \"...\"}（两边缺一个都是「点了没反应」且不报错）。\n")
+    }
+
     // .ui 里声明了但还没被 bind 兑现的名字（IDE 可拿来显示问题）
     func unbound(): Array[string] {
         Array[string] out = []
@@ -656,7 +683,7 @@ export func load(string path): UiWindow {
     ui.win = wnd.createWindow({title: title, w: w, h: h, flags: flags})
     if not ui.win.ok { return ui }
     // 运行前对账：闭包按引用捕获 ui（已实测），run 时 pending 已填好、多次 w.bind 也都执行完了
-    ui.win.setBeforeRun(func() { ui.report_unbound() })
+    ui.win.setBeforeRun(func() { ui.report_unbound(); ui.report_unused() })
 
     var kids = doc.get("children", null)
     if kids is Array {
@@ -783,7 +810,7 @@ func _dialog_build(UiWindow ui) {
     }
     dw.setRootAt(body, 0.0, top)
     tb.on_close(func() { _dialog_close(ui) })
-    dw.setBeforeRun(func() { ui.report_unbound() })
+    dw.setBeforeRun(func() { ui.report_unbound(); ui.report_unused() })
 
     // 重建（关闭后再次 show）：把之前 bind 过的 handler 重新挂到新控件
     if ui.handlers.len() > 0 {
