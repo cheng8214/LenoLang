@@ -1,0 +1,67 @@
+// sdl_edit_undo.leno —— 编辑器的撤销/重做栈（★ 2026-12-11 从 sdl_edit.leno 拆出）
+//
+// 只管"压帧 / 弹帧 / 能不能撤销"；真正把行与光标写回编辑器仍是 sdl_edit 的事
+//   （要清脏、重算布局、发 onChange，那些属于编辑器状态）。
+// 一帧同时带 **行内容 + 光标**（cursor = line*10000+col）—— 旧实现两条平行数组，
+// 靠"同步摘"维持一致，合成一帧后不可能出现"行出了、光标没跟上"。
+import "Containers" as ct
+
+export struct UndoFrame {
+    Array[string] lines = []
+    int cursor = 0
+}
+
+export struct UndoStore {
+    // 懒建（struct 字段默认值不能调用构造函数）
+    pri ct.Deque[UndoFrame]? _u = null
+    pri ct.Deque[UndoFrame]? _r = null
+
+    pri func uq(): ct.Deque[UndoFrame] {
+        var q = _u
+        if q != null { return q }
+        var n = new ct.Deque[UndoFrame]()
+        _u = n
+        return n
+    }
+    pri func rq(): ct.Deque[UndoFrame] {
+        var q = _r
+        if q != null { return q }
+        var n = new ct.Deque[UndoFrame]()
+        _r = n
+        return n
+    }
+
+    // 压一帧撤销点（同时清空重做栈：新编辑让旧的 redo 失效 ✓）
+    // clearRedo：正常编辑必须清（新编辑让旧 redo 失效）；**重做时不能清**（否则刚压的
+    //   undo 帧把 redo 栈清空 ⇒ Ctrl+Y 永远弹不出来，实测踩到）。
+    func push_undo(Array[string] ls, int cursor, int cap, bool clearRedo = true) {
+        if cap <= 0 { cap = 200 }
+        var u = uq()
+        u.push_back(new UndoFrame(lines = ls, cursor = cursor))
+        if u.len() > cap { u.pop_front() }      // 超上限丢最旧（O(1)，不搬整条数组）
+        if clearRedo { rq().clear() }
+    }
+
+    func push_redo(Array[string] ls, int cursor) {
+        rq().push_back(new UndoFrame(lines = ls, cursor = cursor))
+    }
+
+    func pop_undo(): UndoFrame? {
+        var u = uq()
+        if u.is_empty() { return null }
+        return u.pop_back()
+    }
+
+    func pop_redo(): UndoFrame? {
+        var r = rq()
+        if r.is_empty() { return null }
+        return r.pop_back()
+    }
+
+    func can_undo(): bool { return not uq().is_empty() }
+    func can_redo(): bool { return not rq().is_empty() }
+    func clear_redo() { rq().clear() }
+    // 整份重置（set_text 换内容时：旧历史对新内容没意义）
+    func clear() { _u = null; _r = null }
+    func undo_depth(): int { return uq().len() }
+}

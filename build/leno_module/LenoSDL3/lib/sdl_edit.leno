@@ -16,6 +16,8 @@ import "sdl_edit_gutter.leno" as gtr
 import "sdl_edit_search.leno" as fsr
 import "sdl_edit_picker.leno" as pkr
 import "sdl_edit_completion.leno" as comp
+import "sdl_edit_undo.leno" as eundo
+use eundo.UndoFrame
 use comp.CompletionItem
 use sw.ColorHit; use theme.(Theme, Themeable)
 use theme.Color
@@ -32,10 +34,7 @@ const string HEXCH = "0123456789ABCDEF"
 
 // 一帧撤销快照：行内容 + 光标。光标沿用旧口径打包成 line*10000+col（两处原来各存一条
 // 平行数组，靠"同步摘"维持一致；合成一帧后这类隐患不存在）。
-struct UndoFrame {
-    Array[string] lines = []
-    int cursor = 0
-}
+
 
 // 语法高亮片段（2026-12-05）：行内 [start, end) 区间用 color 绘制。
 // 由应用提供 highlighter 回调按行返回，控件只负责缓存与绘制，不内嵌任何语言规则。
@@ -252,13 +251,15 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int  cachedLen = -1              // 缓存总字符数（不含换行符）
     pri float cachedMaxW = 0.0            // 缓存最大行宽（脏时重算）
 
-    // 撤销/重做
-    // ★ 2026-11-24：原来是 4 条平行数组（行栈 + 光标栈 ×2），"超过 200 丢最旧"用 remove(0)
-    //   ⇒ 每次 save_undo 都要搬一遍整条数组。换成 ct.Deque[UndoFrame]：
-    //   尾进（新快照）/ 尾出（撤销/重做）/ 头出（丢最旧）全部 O(1)，且行 + 光标合并成一帧
-    //   （原来那种"两条平行数组必须同步摘"的隐患也没了）。
-    pri ct.Deque[UndoFrame]? _undoQ = null
-    pri ct.Deque[UndoFrame]? _redoQ = null
+    // 撤销/重做栈：容器与压/弹逻辑在 sdl_edit_undo.leno（懒建，struct 字段默认值不能 new）
+    pri eundo.UndoStore? _hist = null
+    pri func hist(): eundo.UndoStore {
+        var h = _hist
+        if h != null { return h }
+        var n = new eundo.UndoStore()
+        _hist = n
+        return n
+    }
     pri bool mergeUndo = false              // 连续输入可合并为一次撤销
     // ★ 2026-12-06（给可视化设计器）：一次交互要改多个属性（拖一下 = 改 x 和 y），
     //   不分组就是两条撤销记录 ⇒ 用户按一次 Ctrl+Z 只回退一半，看着像"撤销坏了"。
@@ -585,7 +586,7 @@ _drawBorder = opts.get("border", true)
         dirty      = true
         cachedLen  = -1
         _lastClickTime = -100000; lastClickX = 0; lastClickY = 0
-        _uq().clear(); _rq().clear()
+        hist().clear()
         mergeUndo = false; mergePos = 0
         undoGrouped = false
         selStart   = -1; selEnd = 0; selActive = false
@@ -1585,43 +1586,22 @@ _drawBorder = opts.get("border", true)
         if was and _os() == "android" and hwnd != null { core.stopTextInput(hwnd) }
     }
 
-    // 撤销/重做队列（懒建，struct 字段默认值不能调用构造函数）
-    pri func _uq(): ct.Deque[UndoFrame] {
-        var q = _undoQ
-        if q != null { return q }
-        var n = new ct.Deque[UndoFrame]()
-        _undoQ = n
-        return n
-    }
-    pri func _rq(): ct.Deque[UndoFrame] {
-        var q = _redoQ
-        if q != null { return q }
-        var n = new ct.Deque[UndoFrame]()
-        _redoQ = n
-        return n
-    }
 
-    // 保存当前状态到撤销栈
+    // 保存当前状态到撤销栈（压帧逻辑在 sdl_edit_undo.leno）
     pri func save_undo() {
-        // ★ 分组编辑中：后续 save_undo 全部跳过（组内只留 begin_undo_group 那一个还原点）
         if undoGrouped { return }
-        // 单行模式：text 是源，_lines 仅惰性同步，撤销依赖 _lines，故先同步；
-        // 光标统一折成“行0 + 字符位置”，与 _undo/_redo 的 _col_to_pos 还原一致
         if not multiline {
             rebuild_lines()
             cursorLine = 0
             cursorCol = cursorPos
         }
-        var u = _uq()
-        u.push_back(new UndoFrame(lines = lines.copy(), cursor = cursorLine * 10000 + cursorCol))
-        if u.len() > 200 { u.pop_front() }      // 超上限丢最旧（O(1)，不再是 remove(0) 搬数组）
-        _rq().clear()
+        hist().push_undo(lines.copy(), cursorLine * 10000 + cursorCol, 200)
     }
 
     // Ctrl+Z
     pri func undo() {
-        var u = _uq()
-        if u.is_empty() { return }
+        var h = hist()
+        if not h.can_undo() { return }
         undoGrouped = false          // 撤销打断分组：别让残留的 true 吃掉下一次编辑的历史
         // 单行模式：先把当前 text 同步进 _lines（数据源是 text，缓存可能陈旧），
         // 保证 redo 栈存的是真实当前状态；并折出正确光标。
@@ -1631,12 +1611,16 @@ _drawBorder = opts.get("border", true)
             cursorCol = cursorPos
         }
         // 保存当前状态到 redo 栈
-        _rq().push_back(new UndoFrame(lines = lines.copy(), cursor = cursorLine * 10000 + cursorCol))
+        h.push_redo(lines.copy(), cursorLine * 10000 + cursorCol)
         // 恢复（一帧里同时带行与光标 ⇒ 不可能出现"行出了、光标没跟上"）
-        var fr = u.pop_back()
-        lines = fr.lines
-        cursorLine = fr.cursor / 10000
-        cursorCol = fr.cursor % 10000
+        var pop = h.pop_undo()
+        if pop is UndoFrame => f0 {
+            lines = f0.lines
+            cursorLine = f0.cursor / 10000
+            cursorCol = f0.cursor % 10000
+        } else {
+            return
+        }
         textDirty = true; cachedLen = -1; cachedMaxW = -1; mergeUndo = false
         clear_sel()
         if lines.len() > 0 {
@@ -1663,8 +1647,8 @@ _drawBorder = opts.get("border", true)
 
     // Ctrl+Y
     pri func redo() {
-        var r = _rq()
-        if r.is_empty() { return }
+        var h2 = hist()
+        if not h2.can_redo() { return }
         // 单行模式：先把当前 text 同步进 _lines，保证 undo 栈存的是真实当前状态
         if not multiline {
             rebuild_lines()
@@ -1672,12 +1656,16 @@ _drawBorder = opts.get("border", true)
             cursorCol = cursorPos
         }
         // 保存当前状态到 undo 栈
-        _uq().push_back(new UndoFrame(lines = lines.copy(), cursor = cursorLine * 10000 + cursorCol))
+        h2.push_undo(lines.copy(), cursorLine * 10000 + cursorCol, 200, false)
         // 恢复（一帧带行 + 光标）
-        var fr = r.pop_back()
-        lines = fr.lines
-        cursorLine = fr.cursor / 10000
-        cursorCol = fr.cursor % 10000
+        var pop2 = h2.pop_redo()
+        if pop2 is UndoFrame => f1 {
+            lines = f1.lines
+            cursorLine = f1.cursor / 10000
+            cursorCol = f1.cursor % 10000
+        } else {
+            return
+        }
         textDirty = true; cachedLen = -1; cachedMaxW = -1; mergeUndo = false
         clear_sel()
         if lines.len() > 0 {
@@ -1709,8 +1697,8 @@ _drawBorder = opts.get("border", true)
     pri func open_ctx_menu(float x, float y) {
         if ctxMenu == null { return }
         focus()
-        ctxMenu.setContextItemEnabled(ctxMenuH, "undo", not _uq().is_empty())
-        ctxMenu.setContextItemEnabled(ctxMenuH, "redo", not _rq().is_empty())
+        ctxMenu.setContextItemEnabled(ctxMenuH, "undo", hist().can_undo())
+        ctxMenu.setContextItemEnabled(ctxMenuH, "redo", hist().can_redo())
         bool hasSel = selActive and selStart >= 0 and selStart != selEnd
         ctxMenu.setContextItemEnabled(ctxMenuH, "cut", not readOnly and hasSel)
         ctxMenu.setContextItemEnabled(ctxMenuH, "copy", hasSel)
