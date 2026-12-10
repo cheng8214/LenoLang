@@ -73,6 +73,10 @@ import "sdl_ring.leno" as ring
 import "sdl_groupbox.leno" as gbx
 import "sdl_card.leno" as crd
 import "sdl_tab.leno" as tab
+// ★ 2026-12-11：Table 进 .ui —— 以前 .ui 里声明 Table 会被 Panel 兜底（"设计器里是表格、
+//   跑起来变一块空面板"），应用只能代码里 createTable 再手工挂上去（CacheSweep 就是这么绕的）。
+import "sdl_table.leno" as tbl
+use tbl.Table
 import "sdl_overlay_dialog.leno" as ovd
 use ovd.OverlayDialog
 // ★ 2026-12-08：.ui 也能加载成**真对话框窗口**（OS 级弹窗，可拖出主窗口）
@@ -213,6 +217,39 @@ func _widget_opts(Dict d): Dict[string, any] {
             o.set(ak, arr)
         }
     }
+    // ★ 2026-12-11：Table 的数组键（schema 里是 data 作用域，上面的通用循环不收）：
+    //   headers = 表头文字；col_widths / col_ratios = 列宽（像素 / 比例）；rows = 初始行。
+    //   Table.set 对这几个键都有 `is Array[float]` / `Array[Array[string]]` 的类型守卫，
+    //   这里按守卫口径转好再给，避免"类型不符 ⇒ 静默丢弃"。
+    if typ == "Table" {
+        if d.get("headers", null) is Array => hs {
+            Array[string] hh = []
+            for hs to h { hh.add(_str(h)) }
+            o.set("headers", hh)
+        }
+        for ["col_widths", "col_ratios"] to wk {
+            if d.get(wk, null) is Array => ws {
+                Array[float] ff = []
+                for ws to v { ff.add(_num(v, 0.0)) }
+                o.set(wk, ff)
+            }
+        }
+        if d.get("rows", null) is Array => rws {
+            Array[Array[string]] rr2 = []
+            for rws to one {
+                if not (one is Array) { continue }
+                Array[string] cells = []
+                for one as Array to c { cells.add(_str(c)) }
+                rr2.add(cells)
+            }
+            o.set("rows", rr2)
+        }
+        if d.get("row_images", null) is Array => ris {
+            Array[string] imgs = []
+            for ris to v { imgs.add(_str(v)) }
+            o.set("row_images", imgs)
+        }
+    }
     return o
 }
 
@@ -283,6 +320,8 @@ func _create(string typ, Dict o): Widget? {
     if typ == "GroupBox" { return gbx.createGroupBox(o) }
     if typ == "Card" { return crd.createCard(o) }
     if typ == "TabControl" { return tab.createTabControl(o) }
+    // ★ 2026-12-11：Table（表格）—— 列/表头/行都是数组键，见 _widget_opts 的 Table 分支
+    if typ == "Table" { return tbl.createTable(o) }
     // Panel 及未知类型都用 Panel 兜底（至少能看到一个框、不崩）
     return pnl.createPanel(o)
 }
@@ -404,6 +443,12 @@ export struct UiWindow {
     func panel(string id): Panel? {
         var v = byId.get(id, null)
         if v is Panel => p { return p }
+        return null
+    }
+    // ★ 2026-12-11：.ui 里的 Table 现在能建出来了，配套给个类型化取回
+    func table(string id): Table? {
+        var v = byId.get(id, null)
+        if v is Table => t { return t }
         return null
     }
 
@@ -560,6 +605,10 @@ func _attach(any parent, Widget w, Dict ad, Window win) {
     if parent is AnchorBox => a { a.add(w, ad); return }
     if parent is Panel => p { p.add(w); return }
     if parent is ScrollView => s { s.set_content(w); return }
+    // ★ 2026-12-11：分组框 / 卡片原本没有分支 ⇒ 子项被 `win.add` 挂到**窗口**上，
+    //   看起来像"没进卡片"（实机错位）。GroupBox 收绝对坐标子项，Card 只有单个内容槽 ⇒ 后者取第一个。
+    if parent is gbx.GroupBox => g { g.add(w); return }
+    if parent is crd.Card => c { c.set_content(w); return }
     win.add(w)
 }
 
@@ -682,6 +731,10 @@ export func load(string path): UiWindow {
     ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
     ui.win = wnd.createWindow({title: title, w: w, h: h, flags: flags})
     if not ui.win.ok { return ui }
+    // ★ 2026-12-11：.ui 也能声明最小尺寸（以前只能代码里 win.setMinSize）
+    float mnw = _num(doc.get("min_w", null), 0.0)
+    float mnh = _num(doc.get("min_h", null), 0.0)
+    if mnw > 0.0 or mnh > 0.0 { ui.win.setMinSize(_int(mnw), _int(mnh)) }
     // 运行前对账：闭包按引用捕获 ui（已实测），run 时 pending 已填好、多次 w.bind 也都执行完了
     ui.win.setBeforeRun(func() { ui.report_unbound(); ui.report_unused() })
 
