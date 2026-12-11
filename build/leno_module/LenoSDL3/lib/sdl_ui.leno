@@ -30,6 +30,7 @@ import strings
 
 import "sdl_core.leno" as core
 use core.(Color, WindowFlag)
+import "sdl_image.leno" as img       // 2026-12-12：窗口图标（icon 属性）要真的设到窗口上
 import "sdl_window.leno" as wnd
 use wnd.(Window)
 import "sdl_widget.leno" as wgt
@@ -731,14 +732,37 @@ export func load(string path): UiWindow {
     bool resizable = true
     if doc.get("resizable", true) is bool { resizable = doc.get("resizable", true) as bool }
     int flags = 0
-    if resizable { flags = WindowFlag.RESIZABLE }
+    // ★ 2026-12-12：窗口属性原来在设计器只有 5 项，根因是 sdl_schema 的 Window 条目
+    //   被生成器写死成 5 键（createWindow 明明支持 flags/aa/icon，load 已支持 min_w/min_h）。
+    //   现在 schema 补齐，这里也要把每个属性**真正落地**，否则设计器写了 .ui 但运行没变化。
+    //   flags 是 SDL 位掩码：resizable 只补 RESIZABLE 位，其它位照抄 .ui
+    if resizable { flags = flags | WindowFlag.RESIZABLE }
+    if doc.has("flags") { flags = flags | _int(_num(doc.get("flags", null), 0.0)) }
     ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
-    ui.win = wnd.createWindow({title: title, w: w, h: h, flags: flags})
+    Dict[string, any] wo = {"title": title, "w": w, "h": h, "flags": flags}
+    if doc.has("aa") { wo.set("aa", _num(doc.get("aa", null), 0.0)) }
+    ui.win = wnd.createWindow(wo)
     if not ui.win.ok { return ui }
+    // icon 是 SDL3.createWindow 门面收的键，这里直调 wnd.createWindow ⇒ 自己按同样方式设一次。
+    // 相对路径按 .ui 文件所在目录解析（和图片控件一致：写 .ui 时旁边放图片最省事）。
+    string iconPath = _str(doc.get("icon", ""))
+    if iconPath != "" {
+        if not iconPath.starts_with("/") and not (iconPath.len() >= 2 and iconPath[1] == ':') {
+            iconPath = dirs.join(dirs.dirname(real), iconPath)
+        }
+        var surf = img.load(iconPath)
+        if surf != null { ui.win.setIcon(surf) }
+    }
+    // 位置：createWindow 没有 x/y 选项，只能建完窗再 setPosition
+    float wx = _num(doc.get("x", null), 0.0)
+    float wy = _num(doc.get("y", null), 0.0)
+    if wx != 0.0 or wy != 0.0 { ui.win.setPosition(_int(wx), _int(wy)) }
     // ★ 2026-12-11：.ui 也能声明最小尺寸（以前只能代码里 win.setMinSize）
     float mnw = _num(doc.get("min_w", null), 0.0)
     float mnh = _num(doc.get("min_h", null), 0.0)
     if mnw > 0.0 or mnh > 0.0 { ui.win.setMinSize(_int(mnw), _int(mnh)) }
+    // 透明度：0=全透明，1=不透明；不写则保持框架默认（doc.has 才能让 opacity=0 生效）
+    if doc.has("opacity") { ui.win.setOpacity(_num(doc.get("opacity", null), 1.0)) }
     // 运行前对账：闭包按引用捕获 ui（已实测），run 时 pending 已填好、多次 w.bind 也都执行完了
     ui.win.setBeforeRun(func() { ui.report_unbound(); ui.report_unused() })
 

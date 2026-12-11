@@ -5,7 +5,9 @@
 //   缺键、默认值写错、面板比手写少、truncate 类型错、align_box 语义漂移……全从这里来 ✗
 // 现在只维护这一份：.ui 加载（sdl_ui）、设计器属性行/默认值/中文名、文档 都从它派生。
 //
-// 键/默认值由 tools/gen_schema.py 从框架源码生成；改默认值先改控件源码再重跑脚本。
+// ★ 2026-12-12：原 tools/gen_schema.py 已删除——整份重跑会重写 Edit/CodeEdit 段
+//   并丢 key_choices_for（sdl_ui 依赖它 ⇒ 实测编译失败）。本文件现在是唯一维护点；
+//   改键/默认值后请手工同步 build/leno_module/LenoSDL3/docs/控件属性表.md。
 export struct KeySpec {
     string name = ""
     string kind = "float"      // float / int / bool / string / color / array / dict
@@ -33,12 +35,27 @@ func _e(string name, string def, string label, string scope, Array[string] ch, A
 }
 
 Array[ControlSpec] _SPECS = [
+    // ★ 2026-12-12：Window 原来只有 5 键，是旧 gen_schema.py 写死的列表漏了：
+    //   createWindow 明明支持 flags/aa/icon，sdl_ui.load 早已支持 min_w/min_h，
+    //   窗口还能 setPosition/setOpacity ⇒ LenoIDE 属性面板只显示 5 项不是设计如此。
+    //   flags 是十进制位掩码（16 无边框 / 32 可缩放 / 48 两者），不用下拉枚举框限制组合。
+    //   x/y/min_* 不是 createWindow 的选项，由 sdl_ui.load 建窗后 setPosition/setMinSize 落地。
+    //   旧生成器已删除（重跑会重写 Edit/CodeEdit 段且丢 key_choices_for）；本文件是
+    //   唯一来源，新增/改键请同步 docs/控件属性表.md。
     new ControlSpec(typ = "Window", keys = [
         _k("title", "string", "", "标题", "widget"),
         _k("w", "float", "800", "宽", "size"),
         _k("h", "float", "600", "高", "size"),
+        _k("x", "float", "0", "X", "widget"),
+        _k("y", "float", "0", "Y", "widget"),
+        _k("min_w", "float", "0", "最小宽", "widget"),
+        _k("min_h", "float", "0", "最小高", "widget"),
         _k("bg", "color", "", "背景色", "widget"),
         _k("resizable", "bool", "true", "可调窗口", "widget"),
+        _k("flags", "int", "0", "窗口标志", "widget"),
+        _k("aa", "float", "0", "超采样倍率", "widget"),
+        _k("icon", "string", "", "图标", "widget"),
+        _k("opacity", "float", "1", "透明度", "widget"),
     ]),
     new ControlSpec(typ = "CheckBox", keys = [
         _k("border_color", "color", "", "边框色", "widget"),
