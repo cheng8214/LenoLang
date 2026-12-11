@@ -33,6 +33,14 @@ func _e(string name, string def, string label, string scope, Array[string] ch, A
     s.choices = ch; s.labels = lbs
     return s
 }
+// ★ 2026-12-12：字符串枚举（title_align/btn_align 这类 "left"/"center"）不能用 _e ——
+//   _e 把 kind 写成 int，sdl_ui._widget_opts 会把 "center" 转成 0，控件那边 `is string`
+//   守卫不成立 ⇒ 静默退回默认值（实测：标题被挤到菜单和按钮之间，偏右一大截）。
+func _es(string name, string def, string label, string scope, Array[string] ch, Array[string] lbs): KeySpec {
+    KeySpec s = _k(name, "string", def, label, scope)
+    s.choices = ch; s.labels = lbs
+    return s
+}
 
 Array[ControlSpec] _SPECS = [
     // ★ 2026-12-12：Window 原来只有 5 键，是旧 gen_schema.py 写死的列表漏了：
@@ -56,6 +64,48 @@ Array[ControlSpec] _SPECS = [
         _k("aa", "float", "0", "超采样倍率", "widget"),
         _k("icon", "string", "", "图标", "widget"),
         _k("opacity", "float", "1", "透明度", "widget"),
+        // 2026-12-12：自绘标题栏联动（.ui 根级开关，不是子控件）。titlebar_h 传给
+        // TitleBar 的键是 `h`（组件只认 h，写 height 不生效——文件头注释老坑）。
+        _k("titlebar", "bool", "false", "自绘标题栏", "widget"),
+        _k("titlebar_h", "float", "32", "标题栏高", "widget"),
+    ]),
+    // ★ 2026-12-12：TitleBar 属性表 —— 给 .ui 根级自绘标题栏用（不是普通子控件）。
+    //   .ui 里统一写成 `titlebar_<键>`（如 titlebar_show_close）；h/title/resizable
+    //   仍由窗口根 h/title/resizable 提供，不在这里重复暴露。x/y/w 是 @optkeys 里的
+    //   假属性（set() 不读），height 是文件头错键 ⇒ 都故意不列。
+    new ControlSpec(typ = "TitleBar", keys = [
+        _k("h", "float", "32", "高度", "widget"),
+        _k("title", "string", "", "标题", "widget"),
+        _k("resizable", "bool", "true", "可缩放", "widget"),
+        _k("font_size", "float", "15", "字号", "widget"),
+        _k("font_path", "string", "", "字体文件", "widget"),
+        _es("title_align", "left", "标题对齐", "widget", ["left", "center"], ["左对齐", "居中"]),
+        _es("btn_align", "right", "按钮位置", "widget", ["right", "left"], ["右侧", "左侧"]),
+        _k("btn_width", "float", "40", "按钮宽", "widget"),
+        _k("btn_spacing", "float", "0", "按钮间距", "widget"),
+        _k("action_gap", "float", "0", "动作间距", "widget"),
+        _k("title_pad", "float", "12", "标题内边距", "widget"),
+        _k("show_minimize", "bool", "true", "最小化按钮", "widget"),
+        _k("show_maximize", "bool", "true", "最大化按钮", "widget"),
+        _k("show_close", "bool", "true", "关闭按钮", "widget"),
+        _k("show_separator", "bool", "true", "底部分隔线", "widget"),
+        _k("bg_color", "color", "", "背景色", "widget"),
+        _k("text_color", "color", "", "文字色", "widget"),
+        _k("hover_color", "color", "", "悬停色", "widget"),
+        _k("close_hover_color", "color", "", "关闭悬停色", "widget"),
+        _k("icon_color", "color", "", "图标色", "widget"),
+        _k("sep_color", "color", "", "分隔线色", "widget"),
+        _k("icon_minimize", "string", "", "最小化图标", "widget"),
+        _k("icon_maximize", "string", "", "最大化图标", "widget"),
+        _k("icon_restore", "string", "", "还原图标", "widget"),
+        _k("icon_close", "string", "", "关闭图标", "widget"),
+        _k("title_icon", "string", "", "标题图标", "widget"),
+        _k("title_icon_size", "float", "0", "标题图标尺寸", "widget"),
+        _k("title_icon_gap", "float", "6", "标题图标间距", "widget"),
+        _k("icon_size", "float", "16", "图标尺寸", "widget"),
+        _k("actions", "array", "", "动作按钮", "widget"),
+        // 2026-12-12：嵌入式菜单也走 .ui（表现为 titlebar_menus）；handler 仍用 w.bind 兑现
+        _k("menus", "array", "", "标题栏菜单", "widget"),
     ]),
     new ControlSpec(typ = "CheckBox", keys = [
         _k("border_color", "color", "", "边框色", "widget"),

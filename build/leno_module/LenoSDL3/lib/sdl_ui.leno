@@ -22,6 +22,7 @@
 //     ]
 //   }
 //   · 布局容器（HBox/VBox）的子项可以用 "basis"/"grow"/"shrink"/"align"/"expand" 控制尺寸
+//   · "titlebar": true + "titlebar_h": 32 → 挂自绘标题栏（sdl_titlebar），内容自动从下方开始
 //   · 颜色写成 "#RRGGBB" 或 "#RRGGBBAA"
 import dirs
 import files
@@ -82,6 +83,11 @@ import "sdl_overlay_dialog.leno" as ovd
 use ovd.OverlayDialog
 // ★ 2026-12-08：.ui 也能加载成**真对话框窗口**（OS 级弹窗，可拖出主窗口）
 import "sdl_dialog.leno" as dlgw
+// ★ 2026-12-12：.ui 根级 titlebar:true → 给窗口挂自绘标题栏（和对话框同款联动）
+import "sdl_titlebar.leno" as tbar
+use tbar.TitleBar
+import "sdl_menu.leno" as menuLib
+use menuLib.MenuBar
 import "sdl_event.leno" as evt
 use evt.Event
 import "sdl_renderer.leno" as rr
@@ -342,6 +348,11 @@ export struct UiWindow {
     Window win
     // .ui overlay（kind: "overlay"）加载出来的浮层；普通窗口为 null
     OverlayDialog? ov = null
+    // ★ 2026-12-12：.ui 根 titlebar:true 时挂上的自绘标题栏（代码里可继续改标题/动作按钮）
+    TitleBar? titleBar = null
+    // 根 titlebar_menus 建出来的嵌入式菜单；菜单项 handler 走和控件一样的 pending/bind 对账
+    MenuBar? menuBar = null
+    Dict[string, string] menuItemHandler = {}
     // ★ 2026-12-08：真对话框窗口（load_ui_dialog）——OS 级弹窗；普通窗口/浮层为 null
     Window? dlgWin = null
     bool isDialogWin = false
@@ -511,11 +522,20 @@ export struct UiWindow {
             bool done = false
             var v = self.byId.get(id, null)
             if ev == "click" {
-                if v is Button => w { w.on_click(f); done = true }
-                eif v is LinkButton => w { w.on_click(f); done = true }
-                eif v is ImageView => w { w.on_click(f); done = true }
-                eif v is RingProgress => w { w.on_click(f); done = true }
-                eif v is Edit => w { w.on_click(f); done = true }
+                // 2026-12-12：标题栏菜单项不是 byId 里的控件，按 id 找到 MenuItem 塞 action
+                if self.menuItemHandler.has(id) {
+                    var mbv = self.menuBar
+                    if mbv is MenuBar => mb {
+                        if mb.setItemAction(id, f) { done = true }
+                    }
+                }
+                if not done {
+                    if v is Button => w { w.on_click(f); done = true }
+                    eif v is LinkButton => w { w.on_click(f); done = true }
+                    eif v is ImageView => w { w.on_click(f); done = true }
+                    eif v is RingProgress => w { w.on_click(f); done = true }
+                    eif v is Edit => w { w.on_click(f); done = true }
+                }
             } eif ev == "text" {
                 if v is Edit => w { w.on_change(f); done = true }
             } eif ev == "change" {
@@ -695,6 +715,49 @@ func _build_overlay_children(Array children, AnchorBox body, UiWindow ui) {
     }
 }
 
+// ★ 2026-12-12：根级 titlebar_menus → 嵌入式 MenuBar（字段口径与 sdl_menu 一致：
+//   顶层 title，菜单项 label/id/shortcut/image/separator/checkable/checked，
+//   子菜单统一写 items）。菜单项的 on.click 和控件一样进 pending，交给 w.bind 兑现。
+func _build_menus(Array src, MenuBar bar, UiWindow ui) {
+    for src to mv {
+        if not (mv is Dict) { continue }
+        Dict md = mv as Dict
+        int mi = bar.addMenu(_str(md.get("title", "")))
+        if mi < 0 { continue }
+        var items = md.get("items", null)
+        if items is Array { _build_menu_items(items as Array, mi, -1, bar, ui) }
+    }
+}
+
+func _build_menu_items(Array src, int menuIdx, int parentIdx, MenuBar bar, UiWindow ui) {
+    for src to iv {
+        if not (iv is Dict) { continue }
+        Dict d = iv as Dict
+        Dict[string, any] opts = {}
+        for ["label", "id", "shortcut", "image", "enabled", "separator", "checkable", "checked"] to k {
+            if d.has(k) { opts.set(k, d.get(k, null)) }
+        }
+        string id = _str(d.get("id", d.get("label", "")))
+        var onv = d.get("on", null)
+        if id != "" {
+            if onv is Dict => od {
+                string hname = _str(od.get("click", ""))
+                if hname != "" {
+                    ui.pending.add([id, "click", hname])
+                    ui.menuItemHandler.set(id, hname)
+                }
+            }
+        }
+        int idx = -1
+        if parentIdx < 0 { idx = bar.addItem(menuIdx, opts) }
+        else { idx = bar.addSubmenuItem(menuIdx, parentIdx, opts) }
+        var sub = d.get("items", d.get("submenu", null))
+        if idx >= 0 and sub is Array {
+            _build_menu_items(sub as Array, menuIdx, idx, bar, ui)
+        }
+    }
+}
+
 // 相对 .ui 路径解析（★ 2026-12-09 修）：
 //   未打包时按入口脚本目录找；单文件打包后 `_script()` = exe 自身路径，
 //   资源则被 VM 解包到 `dirs.res_dir()` 的哈希缓存目录 ⇒ 必须回退到那里，
@@ -767,6 +830,61 @@ export func load(string path): UiWindow {
     ui.win.setBeforeRun(func() { ui.report_unbound(); ui.report_unused() })
 
     var kids = doc.get("children", null)
+    // ★ 2026-12-12：窗口联动自绘标题栏（sdl_titlebar）—— 和 _dialog_build 同款：
+    //   TitleBar 挂上后自己会去原生边框并恢复可缩放；内容必须放进 setRootAt(body,0,h)
+    //   的内容区，否则第一个控件会压在标题栏下面。原生 flags/resizable 仍照常生效。
+    var tbv = doc.get("titlebar", false)
+    bool wantTB = false
+    if tbv is bool => tb { wantTB = tb }
+    if tbv is int => ti { wantTB = ti != 0 }
+    if _str(tbv) == "true" { wantTB = true }
+    if wantTB {
+        float tbh = _num(doc.get("titlebar_h", null), 32.0)
+        if tbh < 16.0 { tbh = 16.0 }
+        // 2026-12-12：TitleBar 的其余能力走 .ui 根级 `titlebar_<键>`（设计器属性页
+        // 写的就是这些键）。按 schema 转成 createTitleBar 的 opts，类型口径和控件一致。
+        // h/title/resizable 仍以窗口根为准，避免两处写同一个东西互相打架。
+        Dict[string, any] tbd = {}
+        // ★ _widget_opts 用 dict 的 "type" 查 schema；漏了它全部键都会被当未知键跳过
+        //   （实测 title_align 没进 tbOpts ⇒ 标题一直是 left，被菜单挤到偏右）
+        tbd.set("type", "TitleBar")
+        for sch.keys_of("TitleBar") to tk {
+            string rk = "titlebar_" + tk
+            if doc.has(rk) { tbd.set(tk, doc.get(rk, null)) }
+        }
+        Dict[string, any] tbOpts = _widget_opts(tbd)
+        tbOpts.set("title", title)
+        tbOpts.set("h", tbh)
+        tbOpts.set("resizable", resizable)
+        // actions 是 Array[Dict]，_widget_opts 只转标量 ⇒ 单独收窄后透传
+        if doc.get("titlebar_actions", null) is Array => av {
+            Array[Dict] acts = []
+            for av to ae { if ae is Dict => ad { acts.add(ad) } }
+            tbOpts.set("actions", acts)
+        }
+        var tbarW = tbar.createTitleBar(tbOpts)
+        ui.win.add(tbarW)
+        ui.titleBar = tbarW
+        // 自绘 × 不发系统 close 事件，必须显式关窗（对话框路径也是这么接的）
+        tbarW.on_close(func() { ui.win.requestClose() })
+        // 2026-12-12：titlebar_menus → 嵌入式菜单。必须先 setWindowHandle 再 set_center_menu，
+        // 否则下拉会被画到别的窗口、边界也夹不准（sdl_menu 按窗口句柄隔离弹层）。
+        var menus = doc.get("titlebar_menus", null)
+        if menus is Array {
+            var bar = menuLib.createMenuBar({
+                x: 0, y: 0, w: 0, h: tbh - 8.0,
+                font_size: 14, transparent: true, auto_width: true
+            })
+            bar.setWindowHandle(ui.win.handle)
+            _build_menus(menus as Array, bar, ui)
+            tbarW.set_center_menu(bar)
+            ui.menuBar = bar
+        }
+        var body = lay.createAnchorBox({pad_x: 0.0, pad_y: 0.0})
+        if kids is Array { _build_overlay_children(kids as Array, body, ui) }
+        ui.win.setRootAt(body, 0.0, tbarW.get_h())
+        return ui
+    }
     if kids is Array {
         _build_children(kids as Array, null, ui)
     }

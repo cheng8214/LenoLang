@@ -102,6 +102,20 @@ export func parseMenuItems(Array[Dict] src): Array[MenuItem] {
     return out
 }
 
+// ★ 2026-12-12：按 id 递归设置菜单项点击回调（含子菜单）。
+//   .ui 里的菜单项只写 handler 名，sdl_ui.bind 兑现时要把 func():void 塞进来；
+//   MenuItem.action 是函数字段，menus 是 struct 私有数组 ⇒ 只能在模块内这样改。
+func _set_item_action(Array[MenuItem] items, string id, func():void f): bool {
+    for items.len() to i {
+        if items[i].id == id {
+            items[i].action = f
+            return true
+        }
+        if _set_item_action(items[i].submenu, id, f) { return true }
+    }
+    return false
+}
+
 // ==================== 几何辅助（模块级，供命中判定/绘制共用） ====================
 // 菜单里是否有可勾选项 ⇒ 决定要不要整列预留勾位
 func _hasCheck(Array[MenuItem] items): bool {
@@ -520,6 +534,15 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         for menus[menuIdx].len() to i {
             if menus[menuIdx][i].id == id { menus[menuIdx][i].enabled = en; return }
         }
+    }
+    // ★ 2026-12-12：.ui 声明式菜单用 —— 按 id 给菜单项（含子菜单）接零参回调。
+    //   返回是否找到，方便上层在 bind() 里判断事件是否兑现。
+    func setItemAction(string id, func():void f): bool {
+        for menus.len() to mi {
+            if ctxFlag[mi] { continue }
+            if _set_item_action(menus[mi], id, f) { return true }
+        }
+        return false
     }
     // 按 id 动态启用/禁用某个上下文菜单项（供调用方按当前状态刷新）
     func setContextItemEnabled(int ctxIdx, string id, bool en) {
