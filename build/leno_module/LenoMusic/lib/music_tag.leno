@@ -31,6 +31,18 @@ const string OWNER = "LenoMusic"
 const int PAD_ADD = 16384
 const int MINPAD = 2048
 
+// ★ 2026-12-11（实测：内嵌「高清封面」后歌曲无法播放，WMP 报 0xC00D36C4）：
+//   FLAC 的**整个元数据区**（STREAMINFO…PICTURE…PADDING 之和）超过 4 MiB 时，
+//   Windows 的 Media Foundation FLAC 解码器直接失败 —— WMP / 电影和电视 /
+//   资源管理器预览全打不开，而音频本体完好无损。
+//   同一首 flac 只改元数据实测：
+//     · 3.98MB PICTURE → 能播；4.26MB PICTURE → 打不开
+//     · 音频一个字节没动、只在末尾加 5MB PADDING → 也打不开（⇒ 卡的是元数据区**总长**，
+//       不是"封面尺寸/格式"，也不是 MIME 标签写错）
+//   ⇒ 写标签前先核一遍元数据区总长；超了**不动文件**（原文件若本来能播就仍然能播），
+//     由调用方先把封面压到安全体积再内嵌（Aria 的 downloads.leno 就是这么做的 ✓）。
+const int MAX_META = 3900000    // 4 MiB 上限下留 ~300KB 余量
+
 // ==================== 读取结果 ====================
 export struct TagInfo {
     string title = ""
@@ -145,7 +157,10 @@ func id3_text(string s): string { return from_bytes([3]) + s }      // 编码 0x
 
 func id3_apic(string coverPath): string {
     if coverPath == "" or not files.exists(coverPath) { return "" }
-    string mimeType = mimeLib.byExt(coverPath)
+    // ★ 2026-12-11：改成**按内容**认 MIME。小易（ff）的"高清封面"实测是 PNG 数据
+    //   存成 `.jpg`（2000×2000 RGBA，5.7MB）⇒ byExt 会写成 image/jpeg 而内容是 PNG，
+    //   标签自相矛盾（部分播放器/工具会当成坏图）。detect 先看文件头、认不出才退回扩展名。
+    string mimeType = mimeLib.detect(coverPath)
     if mimeType == "" { mimeType = "image/png" }      // 认不出扩展名 ⇒ 保持原默认（不猜）
     string img = ""
     try { img = files.read(coverPath) } catch e { print("[tag] 读封面失败：" + _str(e)) }
@@ -281,7 +296,8 @@ func flac_vorbis(string title, string artist, string lyricText): string {
 
 func flac_picture(string coverPath): string {
     if coverPath == "" or not files.exists(coverPath) { return "" }
-    string mimeType = mimeLib.byExt(coverPath)
+    // ★ 2026-12-11：与 id3_apic 同一处修正 —— 按**内容**认 MIME（PNG 存成 .jpg 的情况）
+    string mimeType = mimeLib.detect(coverPath)
     if mimeType == "" { mimeType = "image/png" }      // 认不出扩展名 ⇒ 保持原默认（不猜）
     string img = ""
     try { img = files.read(coverPath) } catch e { print("[tag] 读封面失败：" + _str(e)) }
@@ -377,10 +393,29 @@ func embed_flac(string path, string title, string artist, string coverPath, stri
         int oldInner = m.vcLen + m.picLen
         int delta = newInner - oldInner
         int oldMetaLen = m.audioStart - 4
+        // keep 块（STREAMINFO / SEEKTABLE / APPLICATION …）原样保留 ⇒ 先把它们的总长算出来
+        int keepTotal = 0
+        int ki = 0
+        while ki < m.keepLen.len() {
+            keepTotal = keepTotal + 4 + m.keepLen[ki]
+            ki = ki + 1
+        }
+        int baseLen = 4 + keepTotal + newInner      // 不含 padding 的文件头总长（含 "fLaC" 4 字节）
+        // ★ 见 MAX_META 的说明：元数据区一旦超 4 MiB，Windows 上整首打不开 ⇒ 宁可不动文件
+        if baseLen + 4 + PAD_ADD > MAX_META {
+            r.close()
+            string why = if hasPic then "封面过大（" + _str((pic.byte_len() + 1023) / 1024) + " KB）" else "元数据过大"
+            return why + "：内嵌后 FLAC 元数据会超过 4MB，Windows 播放器将无法播放（请先缩小封面）"
+        }
 
         // ★ 路径①：padding 够 ⇒ **原地只改头部**（音频一个字节都不搬）
         //   要求剩下至少 MINPAD 的 padding：否则这次用光了，下次改歌词又得全量重写 ✗
-        if m.padLen - delta >= MINPAD {
+        //   ★ 2026-12-11：还要求**改完的元数据区总长 ≤ MAX_META**。否则"旧文件里有巨大的
+        //     PICTURE/PADDING、这次封面变小"时，delta 为负会把差额全变成 padding，
+        //     元数据区照样超 4MB ⇒ 文件仍然打不开（之前正是这样：重嵌小封面也救不回来 ✗）。
+        //     这种情形落到下面的全量重写（padding 只留 16KB）即可收干净 ✓
+        int inPlaceTotal = baseLen + 4 + (m.padLen - delta)
+        if m.padLen - delta >= MINPAD and inPlaceTotal <= MAX_META {
             int newPad = m.padLen - delta
             // 组装整段 metadata（keep 块原样 + 新 VC + 新 PICTURE + 剩余 padding）
             string area = ""
