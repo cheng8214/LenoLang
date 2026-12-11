@@ -3010,6 +3010,12 @@ pri func _tickDt(int wid): float {
         string _trLog = ""
         Array[int] _trN = []
         Array[int] _trUs = []
+        // ★ 2026-12-11：把"控件树绘制 / present"从整帧里拆出来 —— 只有整帧 us/f 时
+        //   分不清是"这一页画得重"还是"卡在 present/节流上"（Aria 发现页滚动卡顿就卡在这）
+        int _trDrawUs = 0
+        int _trPresUs = 0
+        int _trDrawMax = 0
+        int _trPresMax = 0
 
         while true {
             core.resetFrameCursor()   // 每帧开始：清空本帧光标请求
@@ -3837,11 +3843,21 @@ pri func _tickDt(int wid): float {
                                                          / _float(core.getPerfFrequency()))
                         _profDrawFrames = _profDrawFrames + 1
                     }
+                    if _trOn {
+                        int _du = _int(_float(core.getPerfCounter() - _profT0) * 1000000.0
+                                       / _float(core.getPerfFrequency()))
+                        _trDrawUs = _trDrawUs + _du
+                        if _du > _trDrawMax { _trDrawMax = _du }
+                    }
                     int _profP0 = core.getPerfCounter()
                     _runRens[i].present()
                     if _benchFrames > 0 {
                         _profPresentUs = _profPresentUs + _int(_float(core.getPerfCounter() - _profP0) * 1000000.0
                                                                / _float(core.getPerfFrequency()))
+                    }
+                    if _trOn {
+                        _trPresUs = _trPresUs + _int(_float(core.getPerfCounter() - _profP0) * 1000000.0
+                                                     / _float(core.getPerfFrequency()))
                     }
                     _frameTotal = _frameTotal + 1      // ★ 诊断：累计渲染帧数（供 frameTotal() 查）
                     while _lastDrawAt.len() <= i { _lastDrawAt.add(0) }
@@ -3904,13 +3920,19 @@ pri func _tickDt(int wid): float {
                         + " evs=" + _str(_trEvs) + " spin=" + _str(_trSpin) + " skip=" + _str(_trSkip)
                         + " thr=" + _str(_throttleMs) + " maxfps=" + _str(maxFPS)
                         + " globReq=" + _str(core._dbgGlobalReqs - _trG0) + " winReq=" + _str(core._dbgWinReqs - _trW0c)
-                        + " gapSkip=" + _str(_trGapSkip) + " gapCalls=" + _str(core._dbgGapCalls - _trGC0) + "\n"
+                        + " gapSkip=" + _str(_trGapSkip) + " gapCalls=" + _str(core._dbgGapCalls - _trGC0)
+                        // 绘制 / present 的分摊（所有窗口合计，除以总帧数）—— 判断"画得重"还是"卡在呈现"
+                        + " draw=" + _str(if _trFrames > 0 then _trDrawUs / _trFrames else 0) + "us"
+                        + " drawMax=" + _str(_trDrawMax) + "us"
+                        + " pres=" + _str(if _trFrames > 0 then _trPresUs / _trFrames else 0) + "us"
+                        + "\n"
                     _trLog = _trLog + _trS
                     try { files.write(_trPath, _trLog) } catch e { print("[FRAME] 写 trace 失败：" + _str(e) + "\n") }
                     print(_trS)
                     _trN = []; _trUs = []
                     _trIters = 0; _trFrames = 0; _trFull = 0; _trTimerUs = 0; _trEvUs = 0
                     _trEvs = 0; _trSpin = 0; _trSkip = 0; _trGapSkip = 0
+                    _trDrawUs = 0; _trPresUs = 0; _trDrawMax = 0; _trPresMax = 0
                     _trG0 = core._dbgGlobalReqs; _trW0c = core._dbgWinReqs; _trGC0 = core._dbgGapCalls
                     _trNext = _trNow + 1000
                 }

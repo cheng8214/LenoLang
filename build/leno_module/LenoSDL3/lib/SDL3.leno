@@ -743,6 +743,10 @@ export func getBatchOutSubmits(): int { return r.getBatchOutSubmits() }
 export func getBatchOutBatched(): int { return r.getBatchOutBatched() }
 export func getBatchLineSubmits(): int { return r.getBatchLineSubmits() }
 export func getBatchLineBatched(): int { return r.getBatchLineBatched() }
+// ★ 2026-12-11：文字/图片批（tex）的提交次数也要能读 —— 滚动卡顿定位时
+//   "每帧多少个 draw call"是关键指标（Aria 发现页实测 ~140 次/帧 ✗）
+export func getBatchTexSubmits(): int { return r.getBatchTexSubmits() }
+export func getBatchTexBatched(): int { return r.getBatchTexBatched() }
 
 // 调试：暴露行批处理缓冲（供坐标级回归测试读回 float 比对，验证后可删除）
 export func _dbgLinePtr(Renderer r): Ptr[f32] { return r._dbgLinePtr(r) }

@@ -8,7 +8,7 @@ import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, sdl3)
 import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_tooltip.leno" as tip
-import "sdl_image.leno" as img
+import "sdl_texcache.leno" as tcx    // ★ 2026-12-11：按钮图片走共享纹理缓存（与 ImageView 同一套）
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
@@ -141,22 +141,26 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     }
 
     // 懒加载图片纹理（需要有效渲染器，render 时调用）
+    //   ★ 2026-12-11：改走**共享纹理缓存**（sdl_texcache），与 ImageView 同一套 ——
+    //     原来每个按钮自己 loadTexture / dispose 时真销毁 ⇒ 滚动里"回收再填"的行
+    //     每次都要重新解码（500px 封面实测 14ms/张，一次填 6 张就是 ~84ms 的卡顿 ✗）。
+    //     现在按"渲染器 + 路径"共享 + 引用计数：同一张图只解码一次，重建/滚动回来立刻可用 ✓
     pri func ensure_image(Renderer r) {
         Ptr[u8] h = r.handle
         if imagePath != "" and imgTex == null and imgLoadPath != imagePath {
-            imgTex = img.loadTexture(h, imagePath); imgLoadPath = imagePath
+            imgTex = tcx.acquire(h, imagePath); imgLoadPath = imagePath
         }
         if imgPathHover != "" and imgTexHover == null and imgLoadHover != imgPathHover {
-            imgTexHover = img.loadTexture(h, imgPathHover); imgLoadHover = imgPathHover
+            imgTexHover = tcx.acquire(h, imgPathHover); imgLoadHover = imgPathHover
         }
         if imgPathPressed != "" and imgTexPressed == null and imgLoadPressed != imgPathPressed {
-            imgTexPressed = img.loadTexture(h, imgPathPressed); imgLoadPressed = imgPathPressed
+            imgTexPressed = tcx.acquire(h, imgPathPressed); imgLoadPressed = imgPathPressed
         }
         if imgPathDisabled != "" and imgTexDisabled == null and imgLoadDisabled != imgPathDisabled {
-            imgTexDisabled = img.loadTexture(h, imgPathDisabled); imgLoadDisabled = imgPathDisabled
+            imgTexDisabled = tcx.acquire(h, imgPathDisabled); imgLoadDisabled = imgPathDisabled
         }
         if bgImagePath != "" and bgTex == null and bgLoadPath != bgImagePath {
-            bgTex = img.loadTexture(h, bgImagePath); bgLoadPath = bgImagePath
+            bgTex = tcx.acquire(h, bgImagePath); bgLoadPath = bgImagePath
         }
     }
 
@@ -373,37 +377,37 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     func set_image_for_state(string path, string state) {
         switch state {
             case "hover" {
-                if imgTexHover != null { core.lib().SDL_DestroyTexture(imgTexHover); imgTexHover = null }
+                if imgTexHover != null { tcx.release(imgTexHover); imgTexHover = null }
                 imgPathHover = path; imgLoadHover = ""
             }
             case "pressed" {
-                if imgTexPressed != null { core.lib().SDL_DestroyTexture(imgTexPressed); imgTexPressed = null }
+                if imgTexPressed != null { tcx.release(imgTexPressed); imgTexPressed = null }
                 imgPathPressed = path; imgLoadPressed = ""
             }
             case "disabled" {
-                if imgTexDisabled != null { core.lib().SDL_DestroyTexture(imgTexDisabled); imgTexDisabled = null }
+                if imgTexDisabled != null { tcx.release(imgTexDisabled); imgTexDisabled = null }
                 imgPathDisabled = path; imgLoadDisabled = ""
             }
             default {
-                if imgTex != null { core.lib().SDL_DestroyTexture(imgTex); imgTex = null }
+                if imgTex != null { tcx.release(imgTex); imgTex = null }
                 imagePath = path; imgLoadPath = ""
             }
         }
     }
     // 背景图（对齐 iOS setBackgroundImage / Android background）
     func set_background_image(string path) {
-        if bgTex != null { core.lib().SDL_DestroyTexture(bgTex); bgTex = null }
+        if bgTex != null { tcx.release(bgTex); bgTex = null }
         bgImagePath = path; bgLoadPath = ""
     }
     pri func release_image() {
-        if imgTex != null { core.lib().SDL_DestroyTexture(imgTex); imgTex = null }
+        if imgTex != null { tcx.release(imgTex); imgTex = null }
     }
     pri func release_all_images() {
-        if imgTex != null { core.lib().SDL_DestroyTexture(imgTex); imgTex = null }
-        if imgTexHover != null { core.lib().SDL_DestroyTexture(imgTexHover); imgTexHover = null }
-        if imgTexPressed != null { core.lib().SDL_DestroyTexture(imgTexPressed); imgTexPressed = null }
-        if imgTexDisabled != null { core.lib().SDL_DestroyTexture(imgTexDisabled); imgTexDisabled = null }
-        if bgTex != null { core.lib().SDL_DestroyTexture(bgTex); bgTex = null }
+        if imgTex != null { tcx.release(imgTex); imgTex = null }
+        if imgTexHover != null { tcx.release(imgTexHover); imgTexHover = null }
+        if imgTexPressed != null { tcx.release(imgTexPressed); imgTexPressed = null }
+        if imgTexDisabled != null { tcx.release(imgTexDisabled); imgTexDisabled = null }
+        if bgTex != null { tcx.release(bgTex); bgTex = null }
     }
 
     // 应用预设类型
