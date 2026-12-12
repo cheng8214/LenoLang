@@ -6,9 +6,25 @@
 // 安全断言尽量比较完整输出，而不是只查 "<script>"：
 // 转义后的文本本身就包含 "script"，只有 &lt;script&gt; / 无 href 等正向形状才能证明策略生效。
 import strings
+import threads
 import "Markdown" as md
 
 var fails = 0
+
+// ⑩ 用：在子线程里渲染带同名标题的文本（标题去重依赖模块级的"已用锚点"）。
+//   异常也要回传，否则主线程 receive() 会一直等（探针踩过）。
+func render_in_thread(any ch) {
+    var out = ""
+    try {
+        out = md.to_html_safe("# 标题\n\n# 标题\n")
+    } catch e {
+        out = "ERR: " + _str(e)
+    }
+    if ch is Channel {
+        var c = ch
+        c.send(out)
+    }
+}
 
 func eq(string got, string want, string tag) {
     if got != want {
@@ -153,6 +169,20 @@ main() {
     not_contains(safe_raw, "<form", "⑨ 无活 form 标签")
     not_contains(safe_raw, "<style", "⑨ 无活 style 标签")
     not_contains(safe_raw, "<meta", "⑨ 无活 meta 标签")
+
+    // ⑩ 子线程渲染（线上论坛 500 的回归）：模块级"已用锚点"必须每线程一份。
+    //   以前是普通模块级 var ⇒ 子线程读到主线程堆里那份（跨线程只读 ⇒ 冻结），
+    //   渲染带标题的文本会在 add() 抛「冻结对象（frozen）不可修改」。
+    var ch = threads.channel(1)
+    var th = threads.start(render_in_thread, ch)
+    var got = ch.receive()
+    th.join()
+    if got is string => s {
+        eq(s, "<h1 id=\"标题\">标题</h1>\n<h1 id=\"标题_1\">标题</h1>\n", "⑩ 子线程渲染与标题去重")
+    } else {
+        fails += 1
+        print("[FAIL] ⑩ 子线程未返回字符串：" + _str(got) + "\n")
+    }
 
     if fails > 0 {
         print("test_markdown_safe: " + _str(fails) + " 项失败\n")

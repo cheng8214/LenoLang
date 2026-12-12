@@ -979,8 +979,12 @@ func render_list(Array[string] lines, int start, int base_indent, bool ordered, 
 
 // ⚠ 参数名不能叫 `to`（保留字，语法错误）；用 end_idx
 // ★ 2026-12-01：渲染期"已用过的标题锚点"。render 是递归的，用局部变量会在每层重置 ⇒ 用模块级，
-//   由 to_html() 在每次渲染前清空（本模块单线程使用；build_html 也是单线程）。
-Array[string] g_seen_ids = []
+//   由 to_html()/to_html_safe() 在每次渲染前清空。
+// ★ 2026-12-12：改成 `thread_local` —— 模块级 var 是全线程共享的同一份槽，文档站的
+//   HTTP worker 是子线程，读到的仍是主线程堆里那份（跨线程只读 ⇒ 运行期被冻住），
+//   渲染带标题的文本会在 `g_seen_ids.add(...)` 抛「冻结对象（frozen）不可修改」（实测）。
+//   每线程一份各建各的，才是这个"渲染期临时状态"的正确语义。
+thread_local Array[string] g_seen_ids = []
 
 func render(Array[string] lines, int from, int end_idx, bool safe):string {
     Array[string] out = []
