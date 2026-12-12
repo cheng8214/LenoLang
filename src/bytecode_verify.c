@@ -151,7 +151,7 @@ static int scan_struct_def(const Chunk* c, int base, int checks, Cur* k) {
     int flags = cur_u8(k);
     if (flags & 1) cur_u16(k);                        // ctor 下标（u16，2026-12-13）
     if (flags & 2) cur_u16(k);                        // dtor 下标（u16，2026-12-13）
-    int consts = cur_u8(k);
+    int consts = cur_u16(k);                              // 关联常量数（u16，2026-12-13）
     for (int i = 0; i < consts && !k->bad; i++) {
         int name_idx = cur_u16(k);
         int value_idx = cur_u16(k);
@@ -174,7 +174,7 @@ static int scan_struct_def(const Chunk* c, int base, int checks, Cur* k) {
 // OP_FACE_DEF：方法签名表
 static int scan_face_def(const Chunk* c, int base, int checks, Cur* k) {
     k->c = c; k->p = base; k->bad = 0;
-    int methods = cur_u8(k);
+    int methods = cur_u16(k);                             // face 方法数（u16，2026-12-13）
     int tps = cur_u8(k);
     for (int i = 0; i < tps && !k->bad; i++) {
         int idx = cur_u16(k);
@@ -193,7 +193,7 @@ static int scan_face_def(const Chunk* c, int base, int checks, Cur* k) {
 // OP_ENUM_DEF：成员表（名字常量 + 值常量）
 static int scan_enum_def(const Chunk* c, int base, int checks, Cur* k) {
     k->c = c; k->p = base; k->bad = 0;
-    int members = cur_u8(k);
+    int members = cur_u16(k);                             // enum 成员数（u16，2026-12-13）
     for (int i = 0; i < members && !k->bad; i++) {
         int name_idx = cur_u16(k);
         int value_idx = cur_u16(k);

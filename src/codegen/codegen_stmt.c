@@ -3098,7 +3098,7 @@ static void gen_struct_def(CodeGen* gen, Ast* ast) {
     if (dtor_idx >= 0) cw_u16(gen, dtor_idx, ast->line);
 
     // 关联常量
-    cw_u8(gen, ast->u.struct_def.const_count, ast->line);
+    cw_u16(gen, ast->u.struct_def.const_count, ast->line);   // ★ 2026-12-13：u8 → u16（上限 65535）
     for (int i = 0; i < ast->u.struct_def.const_count; i++) {
         ObjString* cn = str_copy(ast->u.struct_def.const_names[i],
                                  (int)strlen(ast->u.struct_def.const_names[i]));
@@ -3138,7 +3138,7 @@ static void gen_enum_def(CodeGen* gen, Ast* ast) {
     int name_const = make_constant(gen, val_obj((Object*)nm));
 
     reg_encode_iABx(gen->chunk, OP_ENUM_DEF, r, name_const, ast->line);
-    cw_u8(gen, ast->u.enum_def.member_count, ast->line);
+    cw_u16(gen, ast->u.enum_def.member_count, ast->line);   // ★ 2026-12-13：u8 → u16（上限 65535）
     for (int i = 0; i < ast->u.enum_def.member_count; i++) {
         ObjString* mn = str_copy(ast->u.enum_def.member_names[i],
                                  (int)strlen(ast->u.enum_def.member_names[i]));
@@ -3164,7 +3164,7 @@ static void gen_face_def(CodeGen* gen, Ast* ast) {
     int name_const = make_constant(gen, val_obj((Object*)nm));
 
     reg_encode_iABx(gen->chunk, OP_FACE_DEF, 0, name_const, ast->line);
-    cw_u8(gen, ast->u.face_def.method_count, ast->line);
+    cw_u16(gen, ast->u.face_def.method_count, ast->line);   // ★ 2026-12-13：u8 → u16（上限 65535）
     cw_u8(gen, ast->u.face_def.type_param_count, ast->line);
 
     for (int i = 0; i < ast->u.face_def.type_param_count && ast->u.face_def.type_params; i++) {

@@ -216,7 +216,9 @@
         if (def->has_ctor) { def->ctor_index = ((int)p[0] << 8) | (int)p[1]; p += 2; }
         if (def->has_dtor) { def->dtor_index = ((int)p[0] << 8) | (int)p[1]; p += 2; }
 
-        uint8_t const_count = *p++;
+        // ★ 2026-12-13：关联常量数 u8 → u16（与 codegen 的 cw_u16 对称）
+        int const_count = ((int)p[0] << 8) | (int)p[1];
+        p += 2;
         def->const_count = const_count;
         if (const_count > 0) {
             def->const_names = (char**)malloc(sizeof(char*) * const_count);
@@ -363,7 +365,9 @@
         ObjString* fname = (ObjString*)val_as_obj(name_val);
 
         uint8_t* p = frame->ip;
-        uint8_t method_count = *p++;
+        // ★ 2026-12-13：face 方法数 u8 → u16（type_param_count 仍是 u8）
+        int method_count = ((int)p[0] << 8) | (int)p[1];
+        p += 2;
         uint8_t type_param_count = *p++;
 
         ObjFaceDef* def = face_def_new(fname->chars, method_count);
@@ -438,7 +442,9 @@
         ObjString* ename = (ObjString*)val_as_obj(name_val);
 
         uint8_t* p = frame->ip;
-        uint8_t member_count = *p++;
+        // ★ 2026-12-13：enum 成员数 u8 → u16（与 codegen 的 cw_u16 对称）
+        int member_count = ((int)p[0] << 8) | (int)p[1];
+        p += 2;
         ObjEnumDef* def = enum_def_new(ename->chars, member_count);
         if (unlikely(!def)) {
             runtime_error("枚举定义内存分配失败", line);

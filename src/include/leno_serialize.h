@@ -226,8 +226,12 @@
 //   若按新布局读会把方法表当成指令流 ⇒ 必须整体失效重编。
 // v3.2.46（2026-12-13）：`OP_STRUCT_DEF` 的 **ctor/dtor 下标**由 u8 改为 u16。
 //   方法数抬到 65535 后，下标若仍是 1 字节，ctor 排在第 256 个之后会被截断（实测 300 方法
-//   时 `new C300()` 静默不跑 init）⇒ 必须与 method_count 同宽。
-#define LENO_BIN_VERSION    0x0003022E  // v3.2.46（2026-12-13）—— struct ctor/dtor 下标 u8 ⇒ u16
+//   时 `new C300()` 静默不执行构造函数）⇒ 必须与 method_count 同宽。
+// v3.2.47（2026-12-13）：`OP_ENUM_DEF` 成员数、`OP_STRUCT_DEF` 关联常量数、`OP_FACE_DEF`
+//   方法数由 u8 改为 u16（上限 255 → 65535）。三处定义头各多 1 字节 ⇒ 旧 .lenb / .lenomc
+//   必须整体失效重编（否则方法/成员表会被当成指令流）。
+#define LENO_BIN_VERSION    0x0003022F  // v3.2.47（2026-12-13）—— enum 成员 / struct 常量 / face 方法数 u8 ⇒ u16
+                                        // v3.2.46（2026-12-13）—— struct ctor/dtor 下标 u8 ⇒ u16
                                         // v3.2.45（2026-12-13）—— struct 方法数 u8 ⇒ u16
                                         // v3.2.44（2026-11-20）—— RegexMatch.end ⇒ last（闭区间）
                                         // v3.2.43（2026-11-17）—— 类型规格新增 TYPE_FUNCTION
@@ -487,8 +491,9 @@
 //   刚刷新的快照 ⇒ 判"成立" ⇒ 父模块旧字节码被复用（IdeApp 中间加一个字段后，读新字段
 //   拿到的是 console 的 Edit）。闭包快照是父模块**编译时**的事实，与 import 顺序无关。
 //   旧缓存里没有这段 ⇒ 必须整体失效重编。
-// v63（2026-12-13）：同 LENO_BIN_VERSION v3.2.46 —— OP_STRUCT_DEF 的 ctor/dtor 下标 u8 ⇒ u16。
-#define LENO_MODCACHE_VERSION  0x00000040  // v63 - struct ctor/dtor 下标 u8 ⇒ u16
+// v64（2026-12-13）：同 LENO_BIN_VERSION v3.2.47 —— enum 成员 / struct 常量 / face 方法数 u8 ⇒ u16。
+#define LENO_MODCACHE_VERSION  0x00000041  // v64 - enum 成员 / struct 常量 / face 方法数 u8 ⇒ u16
+                                           // v63 - struct ctor/dtor 下标 u8 ⇒ u16
                                            // v62 - struct/extend 方法数 u8 ⇒ u16
                                            // v61 - 依赖段改为「源码闭包快照」（路径+大小+哈希）
                                            // v60 - 别名符号新增泛型形参名

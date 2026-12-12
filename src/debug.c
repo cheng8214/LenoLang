@@ -270,7 +270,7 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
             int flags = dbg_take_u8(chunk, base, &p, &over);
             if (flags & 1) dbg_take_u16(chunk, base, &p, &over);
             if (flags & 2) dbg_take_u16(chunk, base, &p, &over);
-            int consts = dbg_take_u8(chunk, base, &p, &over);
+            int consts = dbg_take_u16(chunk, base, &p, &over);
             for (int i = 0; i < consts; i++) {
                 dbg_take_u16(chunk, base, &p, &over);
                 dbg_take_u16(chunk, base, &p, &over);
@@ -299,7 +299,7 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
             break;
         }
         case OP_FACE_DEF: {
-            int methods = dbg_take_u8(chunk, base, &p, &over);
+            int methods = dbg_take_u16(chunk, base, &p, &over);
             int tps = dbg_take_u8(chunk, base, &p, &over);
             for (int i = 0; i < tps; i++) dbg_take_u16(chunk, base, &p, &over);
             for (int i = 0; i < methods; i++) {
@@ -312,7 +312,7 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
             break;
         }
         case OP_ENUM_DEF: {
-            int members = dbg_take_u8(chunk, base, &p, &over);
+            int members = dbg_take_u16(chunk, base, &p, &over);
             for (int i = 0; i < members; i++) {
                 dbg_take_u16(chunk, base, &p, &over);
                 dbg_take_u16(chunk, base, &p, &over);

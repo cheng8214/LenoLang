@@ -507,11 +507,11 @@
                     //   （codegen 的 OP_STRUCT_DEF 依次 `cw_u8(const_count)` / `impl_count` /
                     //   `type_param_count`）⇒ >255 静默截断，后面的元数据被当成字节码
                     //   （实测 256 个 const：--check 全绿，运行报「内存反序列化失败(6)」✗）。
-                    if (ast->u.struct_def.const_count > 255) {
+                    // ★ 2026-12-13：关联常量数 u8 → u16（上限 255 → 65535）。
+                    if (ast->u.struct_def.const_count > 65535) {
                         error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                         "struct '%s' 有 %d 个关联常量，超出上限（最多 255 个）："
-                                         "常量数在 struct 定义头里是 1 字节，超出会截断（运行期反序列化失败）；"
-                                         "请拆成多个 struct，或改用模块级 const",
+                                         "struct '%s' 有 %d 个关联常量，超出上限（最多 65535 个）："
+                                         "常量数在 struct 定义头里是 u16；请拆成多个 struct，或改用模块级 const",
                                          ast->u.struct_def.name, ast->u.struct_def.const_count);
                     }
                     if (ast->u.struct_def.impl_count > 255) {
@@ -1393,15 +1393,13 @@
                 TypeInfo* face_type = type_new(TYPE_FACE);
                 face_type->struct_name = strdup(ast->u.face_def.name);
 
-                // ★ 2026-11-04：face 的**方法数 / 泛型参数数**在 `OP_FACE_DEF` 里都是 u8 编码
-                //   （`cw_u8(method_count)` / `cw_u8(type_param_count)`）⇒ 超 255 直接报。
+                // ★ 2026-12-13：face 方法数 u8 → u16（上限 255 → 65535）；泛型参数数仍是 u8。
                 //   ⚠ 必须写在**预注册复用分支之外**：预注册已建好 TYPE_FACE 符号时走
-                //   `if (existing && TYPE_FACE)` 那条，原先把检查塞在 else 里根本执行不到
-                //   （实测 256 个泛型参数：--check 全绿，未触发检查 ✗）。
-                if (ast->u.face_def.method_count > 255) {
+                //   `if (existing && TYPE_FACE)` 那条，原先把检查塞在 else 里根本执行不到。
+                if (ast->u.face_def.method_count > 65535) {
                     error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                     "face '%s' 定义了 %d 个方法，超出上限（最多 255 个）："
-                                     "方法数在 face 定义头里是 1 字节，超出的方法会丢失",
+                                     "face '%s' 定义了 %d 个方法，超出上限（最多 65535 个）："
+                                     "方法数在 face 定义头里是 u16；请拆成几个 face",
                                      ast->u.face_def.name, ast->u.face_def.method_count);
                 }
                 if (ast->u.face_def.type_param_count > 255) {
