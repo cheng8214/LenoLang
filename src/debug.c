@@ -268,8 +268,8 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
                 dbg_take_u16(chunk, base, &p, &over);
             }
             int flags = dbg_take_u8(chunk, base, &p, &over);
-            if (flags & 1) dbg_take_u8(chunk, base, &p, &over);
-            if (flags & 2) dbg_take_u8(chunk, base, &p, &over);
+            if (flags & 1) dbg_take_u16(chunk, base, &p, &over);
+            if (flags & 2) dbg_take_u16(chunk, base, &p, &over);
             int consts = dbg_take_u8(chunk, base, &p, &over);
             for (int i = 0; i < consts; i++) {
                 dbg_take_u16(chunk, base, &p, &over);

@@ -1387,6 +1387,19 @@ main() { }
         "struct + 同文件 extend 共 300 个方法（旧 255 上限之上）应能编译并跑通",
         "200,100")
 
+    // ⑮b 构造/析构下标（2026-12-13：u8 → u16）：ctor 排在 255 之后不能被截断
+    //   构造是 `func 结构体名()`（`init` 只是普通方法）；旧编码会把下标 260 截成 4
+    var mc300 = "struct MC {\n    int v = 0\n"
+    var mci = 1
+    while mci <= 260 {
+        mc300 = mc300 + "    func x" + mci + "(): int { return " + mci + " }\n"
+        mci = mci + 1
+    }
+    mc300 = mc300 + "    func MC() {\n        v = 42\n    }\n}\n\nmain() {\n    var o = new MC()\n    print(_str(o.v))\n}\n"
+    var mc300f = dirs.join(ulim, "struct_ctor_260.leno")
+    files.write(mc300f, mc300)
+    ce.expect_ok(mc300f, "ctor 排在 255 个方法之后（下标 u16）应正常执行", "42")
+
     // ⑯ 模块导出项上限（2026-11-04）：导出名清单原先固定 512 且**静默截断** ⇒
     //    600 个 `export func` 的模块里，第 600 个在导入方报「模块 'm' 中没有方法」
     //    （看起来像名字拼错，实际是清单被截到前 512 个 ✗）⇒ 上限提到 4096 ✓

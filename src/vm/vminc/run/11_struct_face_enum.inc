@@ -212,8 +212,9 @@
         uint8_t ctor_dtor_flags = *p++;
         def->has_ctor = (ctor_dtor_flags & 1) != 0;
         def->has_dtor = (ctor_dtor_flags & 2) != 0;
-        if (def->has_ctor) def->ctor_index = *p++;
-        if (def->has_dtor) def->dtor_index = *p++;
+        // ★ 2026-12-13：ctor/dtor 下标 u8 → u16（方法数已抬到 65535，下标不能被截断）
+        if (def->has_ctor) { def->ctor_index = ((int)p[0] << 8) | (int)p[1]; p += 2; }
+        if (def->has_dtor) { def->dtor_index = ((int)p[0] << 8) | (int)p[1]; p += 2; }
 
         uint8_t const_count = *p++;
         def->const_count = const_count;

@@ -3094,8 +3094,8 @@ static void gen_struct_def(CodeGen* gen, Ast* ast) {
     if (ctor_idx >= 0) flags |= 1;
     if (dtor_idx >= 0) flags |= 2;
     cw_u8(gen, flags, ast->line);
-    if (ctor_idx >= 0) cw_u8(gen, ctor_idx, ast->line);
-    if (dtor_idx >= 0) cw_u8(gen, dtor_idx, ast->line);
+    if (ctor_idx >= 0) cw_u16(gen, ctor_idx, ast->line);   // ★ 2026-12-13：u8 → u16（>255 方法时下标不截断）
+    if (dtor_idx >= 0) cw_u16(gen, dtor_idx, ast->line);
 
     // 关联常量
     cw_u8(gen, ast->u.struct_def.const_count, ast->line);

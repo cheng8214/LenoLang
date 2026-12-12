@@ -149,8 +149,8 @@ static int scan_struct_def(const Chunk* c, int base, int checks, Cur* k) {
         }
     }
     int flags = cur_u8(k);
-    if (flags & 1) cur_u8(k);                         // ctor 下标
-    if (flags & 2) cur_u8(k);                         // dtor 下标
+    if (flags & 1) cur_u16(k);                        // ctor 下标（u16，2026-12-13）
+    if (flags & 2) cur_u16(k);                        // dtor 下标（u16，2026-12-13）
     int consts = cur_u8(k);
     for (int i = 0; i < consts && !k->bad; i++) {
         int name_idx = cur_u16(k);
