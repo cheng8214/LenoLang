@@ -230,12 +230,14 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         // 字号变了 ⇒ 行宽/行高全变 ⇒ 必须重排（`_ensure_font` 先补回字体，否则 `_relayout_lines` 会空转 ✓）
         ensure_font()
+        _remeasure()             // ★ 自然尺寸也必须按新字号重测（见 _remeasure 注释）
         relayout_lines()
     }
     func set_font_path(string p) {
         fontPath = p
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         ensure_font()
+        _remeasure()
         relayout_lines()
     }
     // 换样式 = 换一个池里的 Font（见 ensure_font 的注释）：
@@ -244,7 +246,32 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
         fontStyle = style
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         ensure_font()
-        relayout_lines()         // 加粗会改字宽 ⇒ 重排 ✓
+        _remeasure()             // 加粗会改字宽 ⇒ 自然宽必须重测（漏了就是"标题莫名被截断"✗）
+        relayout_lines()
+    }
+
+    // ★ 2026-12-11（Aria 实测：榜单详情里加粗的歌名全都变成 "如..." / "黄..."）：
+    //   换字体（字号 / 路径 / 样式）**只换字体不够** —— `_w` 有两个身份：
+    //     ① 布局的 flex basis（`add` 时按 `get_w()` 捕获为自然宽）
+    //     ② 截断上限（`truncLimit()` 在 `max_w<=0` 时就是 `_w`）
+    //   加粗前 `_w` = 常规字宽（比加粗窄 ~5~8%），加粗后 `truncLimit() < msw`
+    //   ⇒ **每个加粗标题都必然截断**，而且是"两三个字 + ..."，与列宽无关 ✗
+    //   ⇒ 三个 set_font_* 都必须在换字体后重测一次（并且让 `textWidth()` 的缓存失效 ✓）
+    pri func _remeasure() {
+        cachedTextKey = "\x01"
+        cachedTruncKey = "\x01"
+        if _font != null and _font.ok {
+            if text != "" {
+                var[float, float](_mw, _mh) = _font.measureString(text)
+                _w = _mw
+            } else {
+                _w = 0.0
+            }
+            var[float, float](_agw, _agh) = _font.measureString("Ag")
+            _h = _agh
+        } else {
+            _w = 0.0; _h = 16.0
+        }
     }
     func set_align(int a) { textAlign = a }
     func set_align_box(bool b) { alignBox = b }
