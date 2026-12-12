@@ -353,6 +353,38 @@ export func set_cookie(Dict res, string name, string value, string path, int max
     return res
 }
 
+// 可配置属性的 Cookie 写法（2026-12-12）：
+//   secure=true 加 Secure（HTTPS 下才会回传）；httpOnly=false 可省略 HttpOnly；
+//   sameSite 只允许 "Lax" / "Strict" / "None"。按现代浏览器规则，None 必须同时 Secure。
+//   maxAge=0 与旧接口一致：不输出 Max-Age（会话 cookie）；>0 输出 Max-Age 秒。
+// ⚠ 参数顺序固定，httpOnly 没有默认值上的“跳过前参”魔法；门面提供相同默认值。
+export func set_cookie_opts(Dict res, string name, string value, string path, int maxAge,
+                            bool secure, bool httpOnly, string sameSite): Dict {
+    if sameSite != "Lax" and sameSite != "Strict" and sameSite != "None" {
+        throw "Set-Cookie：sameSite 只允许 Lax / Strict / None，收到 " + sameSite
+    }
+    if sameSite == "None" and not secure {
+        throw "Set-Cookie：SameSite=None 必须同时设置 Secure=true"
+    }
+
+    string line = name + "=" + value + "; Path=" + path
+    if maxAge > 0 { line = line + "; Max-Age=" + _str(maxAge) }
+    if secure { line = line + "; Secure" }
+    if httpOnly { line = line + "; HttpOnly" }
+    line = line + "; SameSite=" + sameSite
+
+    Dict hs = res["headers"] as Dict
+    var existing = hs.get("Set-Cookie", null)
+    if existing is Array {
+        (existing as Array[string]).add(line)
+    } else {
+        Array[string] arr = []
+        arr.add(line)
+        hs.set("Set-Cookie", arr)
+    }
+    return res
+}
+
 // 删除 cookie（Max-Age=0 + 空值）
 export func clear_cookie(Dict res, string name): Dict {
     return set_cookie(res, name, "", "/", 0)

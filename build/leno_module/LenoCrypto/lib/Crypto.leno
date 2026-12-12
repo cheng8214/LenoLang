@@ -105,6 +105,119 @@ export func pbkdf2_sha1_bytes(Array[int] password, Array[int] salt, int iteratio
     return fast.pbkdf2(1, password, salt, iterations, dk_len)
 }
 
+// ==================== 口令哈希（PBKDF2-HMAC-SHA256）====================
+// 编码：pbkdf2-sha256$<iterations>$<16 字节随机盐的 hex>$<32 字节摘要的 hex>
+// 注意：PBKDF2 的 salt 输入是编码里的 saltHex 文本（32 个 ASCII 字符），不是 hex 解码后的字节。
+// 诊断信息只说明哪一段不合法，不回显 encoded，避免把口令验证器写进日志。
+func _password_check_iterations(int iterations, string where) {
+    // 原生 PBKDF2 的 iterations 形参是 i32；超出范围不能靠截断后的次数运行。
+    if iterations <= 0 or iterations > 2147483647 {
+        throw where + "：迭代次数必须在 1..2147483647 范围内"
+    }
+}
+
+func _password_iteration_text(string text): int {
+    int n = text.byte_len()
+    if n == 0 { throw "LenoCrypto 口令编码无效：迭代次数为空" }
+    for 0:n - 1 to i {
+        int b = text.byte(i)
+        if b < 48 or b > 57 {
+            throw "LenoCrypto 口令编码无效：迭代次数必须是正十进制整数"
+        }
+    }
+    int value = 0
+    try {
+        value = _int(text)
+    } catch ex {
+        throw "LenoCrypto 口令编码无效：迭代次数超出可处理范围"
+    }
+    _password_check_iterations(value, "LenoCrypto 口令编码无效")
+    return value
+}
+
+func _password_is_hex(string text, int want_bytes): bool {
+    if text.byte_len() != want_bytes * 2 { return false }
+    for 0:text.byte_len() - 1 to i {
+        int b = text.byte(i)
+        bool digit = b >= 48 and b <= 57
+        bool lower = b >= 97 and b <= 102
+        bool upper = b >= 65 and b <= 70
+        if not (digit or lower or upper) { return false }
+    }
+    return true
+}
+
+// 完整解析并校验编码；格式错误和不支持的算法都明确抛出，绝不伪装成“密码不匹配”。
+func _password_parts(string encoded): Array[string] {
+    Array[string] parts = strings.split(encoded, "$")
+    if parts.len() != 4 {
+        throw "LenoCrypto 口令编码无效：应为 pbkdf2-sha256$迭代次数$盐$摘要 四段"
+    }
+    if parts[0] != "pbkdf2-sha256" {
+        throw "LenoCrypto 不支持该口令哈希算法或编码（仅支持 pbkdf2-sha256）"
+    }
+    _password_iteration_text(parts[1])
+    if not _password_is_hex(parts[2], 16) {
+        throw "LenoCrypto 口令编码无效：盐必须是 32 位十六进制字符（16 字节）"
+    }
+    if not _password_is_hex(parts[3], 32) {
+        throw "LenoCrypto 口令编码无效：摘要必须是 64 位十六进制字符（32 字节）"
+    }
+    return parts
+}
+
+// 常量时间比较：等长时逐字节累计所有差异；长度不同立即返回（长度本身不是秘密）。
+// 接受 string（按原始字节）或 Array[int]，便于比较 hex 文本或解码后的摘要。
+export func constant_time_equal(any a, any b): bool {
+    Array[int] x = []
+    Array[int] y = []
+    if a is string {
+        x = strings.to_bytes(a as string)
+    } else if a is Array[int] {
+        x = a as Array[int]
+    } else {
+        throw "LenoCrypto constant_time_equal：参数必须是 string 或 Array[int]"
+    }
+    if b is string {
+        y = strings.to_bytes(b as string)
+    } else if b is Array[int] {
+        y = b as Array[int]
+    } else {
+        throw "LenoCrypto constant_time_equal：参数必须是 string 或 Array[int]"
+    }
+    if x.len() != y.len() { return false }
+    if x.len() == 0 { return true }
+    int diff = 0
+    for 0:x.len() - 1 to i { diff = diff | (x[i] ^ y[i]) }
+    return diff == 0
+}
+
+export func hash_password(string password, int iterations = 600000): string {
+    _need()
+    _password_check_iterations(iterations, "LenoCrypto hash_password")
+    string salt_hex = random_hex(16)
+    string digest_hex = pbkdf2_sha256(password, salt_hex, iterations, 32)
+    return "pbkdf2-sha256$" + _str(iterations) + "$" + salt_hex + "$" + digest_hex
+}
+
+export func verify_password(string password, string encoded): bool {
+    // 先验证编码再检查原生库：畸形/不支持格式始终得到明确的格式错误。
+    Array[string] parts = _password_parts(encoded)
+    int iterations = _password_iteration_text(parts[1])
+    _need()
+    Array[int] actual = pbkdf2_sha256_bytes(strings.to_bytes(password),
+        strings.to_bytes(parts[2]), iterations, 32)
+    Array[int] expected = _hb(parts[3])
+    return constant_time_equal(actual, expected)
+}
+
+export func password_needs_rehash(string encoded, int iterations = 600000): bool {
+    _password_check_iterations(iterations, "LenoCrypto password_needs_rehash")
+    Array[string] parts = _password_parts(encoded)
+    int old_iterations = _password_iteration_text(parts[1])
+    return old_iterations < iterations
+}
+
 // HKDF-SHA256：extract = HMAC(salt, ikm)；expand 按 RFC 5869 在门面组合（不是新算法）
 export func hkdf_sha256_extract(Array[int] salt, Array[int] ikm):Array[int] {
     _need()

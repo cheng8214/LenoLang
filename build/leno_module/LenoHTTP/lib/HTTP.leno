@@ -23,6 +23,7 @@
 //   · 静态文件 256KB 以下整读，以上分块发（不整进内存）
 import "http_app.leno" as a
 import "http_server.leno" as srv
+import "http_parse.leno" as parse
 // 结构化层（2026-11-10）：`func(Req): Res` handler + Route 表，见 http_typed.leno 顶部
 import "http_typed.leno" as typed
 use typed.(Req, Res, Route)
@@ -148,8 +149,17 @@ export func view(Dict app, string name, Dict vars): Dict { return a.view(app, na
 // ==================== Cookie（2026-10-20）====================
 // `cookie(req, "sid", "")` 读；`setCookie(res, "sid", tok, "/", 0)` 写（0 = 会话 cookie）
 export func cookie(Dict req, string name, string def = ""): string { return a.cookie(req, name, def) }
+// RFC 3986 percent-encoding；文件名 filename*=、查询参数和跳转地址都可复用。
+export func urlEncode(string s, bool plusAsSpace = false): string { return parse.url_encode(s, plusAsSpace) }
 export func setCookie(Dict res, string name, string value, string path = "/", int maxAge = 0): Dict {
     return a.set_cookie(res, name, value, path, maxAge)
+}
+// 新代码尤其 HTTPS 会话 cookie 用这个：默认 Secure + HttpOnly + SameSite=Lax。
+// 旧 setCookie 的输出保持不变（不自动加 Secure），避免破坏既有 HTTP 本地部署。
+export func setCookieOpts(Dict res, string name, string value, string path = "/", int maxAge = 0,
+                          bool secure = true, bool httpOnly = true,
+                          string sameSite = "Lax"): Dict {
+    return a.set_cookie_opts(res, name, value, path, maxAge, secure, httpOnly, sameSite)
 }
 export func clearCookie(Dict res, string name): Dict { return a.clear_cookie(res, name) }
 

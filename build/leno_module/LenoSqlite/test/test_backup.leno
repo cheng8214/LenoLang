@@ -1,0 +1,56 @@
+// test_backup.leno —— 在线备份（VACUUM INTO）+ 完整性检查 + 拒绝覆盖
+//   跑：build\leno.exe build\leno_module\LenoSqlite\test\test_backup.leno
+//   为什么补：备份逻辑原本写在站点 server/db.leno 里（私有实现），
+//   按"通用能力补回模块"移到 sqlite3.backup；这里守住三条契约：
+//   ①数据完整拷贝（WAL 里的已提交内容也在）②产物通过 integrity_check ③目标已存在就抛错。
+import "sqlite3" as db
+import dirs
+import files
+use db.(Database, Statement)
+
+func scalar_text(Database d, string sql): string {
+    Statement st = d.prepare(sql)
+    if not st.isOk() { return "" }
+    string out = ""
+    if st.step() == db.ROW { out = st.column_text(0) }
+    st.finalize()
+    return out
+}
+
+main() {
+    string tmp = dirs.join(_str(dirs.script_dir()), "_test_backup_tmp")
+    if dirs.exists(tmp) { dirs.delete(tmp) }
+    dirs.mkdir_p(tmp)
+    string src = dirs.join(tmp, "src.db")
+    string dst = dirs.join(tmp, "bak.db")
+
+    var d = db.open(src)
+    assert_true(d.isOk(), "①打开源库")
+    d.exec("PRAGMA journal_mode=WAL")
+    d.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)")
+    d.exec("INSERT INTO t(name) VALUES ('中文内容'),('second')")
+
+    // ②备份：源库仍开着（不停写）也能得到一致副本
+    db.backup(d, dst)
+    assert_true(files.exists(dst), "②备份文件已生成")
+
+    var b = db.openReadonly(dst)
+    assert_true(b.isOk(), "②备份库可打开")
+    assert_true(db.integrity_ok(b), "②备份库 integrity_check 通过")
+    assert_eq(scalar_text(b, "SELECT COUNT(*) FROM t"), "2", "②行数一致")
+    assert_eq(scalar_text(b, "SELECT name FROM t WHERE id=1"), "中文内容", "②中文内容一致")
+    b.close()
+
+    // ③目标已存在 ⇒ 抛错（SQLite 的 VACUUM INTO 规定），不静默覆盖
+    bool threw = false
+    try {
+        db.backup(d, dst)
+    } catch e {
+        threw = true
+    }
+    assert_true(threw, "③拒绝覆盖已存在的备份")
+
+    d.close()
+    dirs.delete(tmp)
+    print("test_backup passed")
+}

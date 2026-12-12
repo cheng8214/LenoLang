@@ -93,6 +93,27 @@ export func url_decode(string s, bool plusAsSpace): string {
     return strings.from_bytes(out)
 }
 
+// 通用 percent-encoding（RFC 3986）：默认保留 unreserved 字符，其余按 UTF-8 字节编码。
+// plusAsSpace=false 时空格为 %20（URL 路径 / filename* 用）；true 时空格为 +（表单查询用）。
+export func url_encode(string s, bool plusAsSpace = false): string {
+    Array[int] hex = [48,49,50,51,52,53,54,55,56,57,65,66,67,68,69,70]
+    Array[int] out = []
+    for s.to_bytes() to b {
+        bool keep = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+            or b == 45 or b == 46 or b == 95 or b == 126
+        if keep {
+            out.add(b)
+        } else if b == 32 and plusAsSpace {
+            out.add(43)
+        } else {
+            out.add(37)
+            out.add(hex[(b >> 4) & 15])
+            out.add(hex[b & 15])
+        }
+    }
+    return strings.from_bytes(out)
+}
+
 // "a=1&b=2" → {a:"1", b:"2"}（同键后者覆盖前者；空值保留为 ""）
 export func parse_kv(string s): Dict {
     Dict d = {}

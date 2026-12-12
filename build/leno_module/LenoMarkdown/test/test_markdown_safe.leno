@@ -1,0 +1,162 @@
+// LenoMarkdown 不可信内容安全模式自测
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build\leno_module\LenoMarkdown\test\test_markdown_safe.leno
+//
+// 安全断言尽量比较完整输出，而不是只查 "<script>"：
+// 转义后的文本本身就包含 "script"，只有 &lt;script&gt; / 无 href 等正向形状才能证明策略生效。
+import strings
+import "Markdown" as md
+
+var fails = 0
+
+func eq(string got, string want, string tag) {
+    if got != want {
+        print("[FAIL] " + tag + "\n  得到: [" + got + "]\n  期望: [" + want + "]\n")
+        fails += 1
+    }
+}
+
+func contains(string haystack, string needle, string tag) {
+    if strings.find(haystack, needle) < 0 {
+        print("[FAIL] " + tag + "：缺少 [" + needle + "]\n  得到: [" + haystack + "]\n")
+        fails += 1
+    }
+}
+
+func not_contains(string haystack, string needle, string tag) {
+    if strings.find(haystack, needle) >= 0 {
+        print("[FAIL] " + tag + "：不应包含 [" + needle + "]\n  得到: [" + haystack + "]\n")
+        fails += 1
+    }
+}
+
+main() {
+    // ① 块级原始 HTML：整段转义为文本，不能形成任何活标签。
+    eq(md.to_html_safe("<script>alert(1)</script>"),
+       "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n", "① script 块转义")
+    eq(md.to_html_safe("<iframe src=\"https://evil.example/\"></iframe>"),
+       "<p>&lt;iframe src=\"https://evil.example/\"&gt;&lt;/iframe&gt;</p>\n", "① iframe 块转义")
+    eq(md.to_html_safe("<svg onload=\"alert(1)\"></svg>"),
+       "<p>&lt;svg onload=\"alert(1)\"&gt;&lt;/svg&gt;</p>\n", "① svg 块转义")
+
+    // ② 行内原始 HTML：起始/结束标签分别转义，onerror 只作为文本出现。
+    eq(md.to_html_safe("x<img src=x onerror=alert(1)>y"),
+       "<p>x&lt;img src=x onerror=alert(1)&gt;y</p>\n", "② img onerror 行内转义")
+    eq(md.to_html_safe("<img src=x onerror=alert(1)>"),
+       "<p>&lt;img src=x onerror=alert(1)&gt;</p>\n", "② img onerror 块级转义")
+    eq(md.to_html_safe("x<svg onload=alert(1)>y</svg>"),
+       "<p>x&lt;svg onload=alert(1)&gt;y&lt;/svg&gt;</p>\n", "② svg onload 行内转义")
+    eq(md.to_html_safe("a <b>bold</b>"),
+       "<p>a &lt;b&gt;bold&lt;/b&gt;</p>\n", "② 普通原始标签也转义")
+
+    // ③ 危险链接：保留 <a> 与可见文字，但完全不生成 href。
+    eq(md.to_html_safe("[x](javascript:alert(1))"),
+       "<p><a>x</a></p>\n", "③ javascript 链接无 href")
+    eq(md.to_html_safe("[x](data:text/html,<script>alert(1)</script>)"),
+       "<p><a>x</a></p>\n", "③ data HTML 链接无 href")
+    eq(md.to_html_safe("[x](vbscript:msgbox(1))"),
+       "<p><a>x</a></p>\n", "③ vbscript 链接无 href")
+    eq(md.to_html_safe("[x](file:///C:/Windows/win.ini)"),
+       "<p><a>x</a></p>\n", "③ file 链接无 href")
+    eq(md.to_html_safe("[x]( JAVA&#x0A;SCRIPT:alert(1))"),
+       "<p><a>x</a></p>\n", "③ 实体/控制字符混淆协议拒绝")
+    eq(md.to_html_safe("[x](java%73cript:alert(1))"),
+       "<p><a>x</a></p>\n", "③ 百分号编码协议拒绝")
+    eq(md.to_html_safe("[x](JaVaScRiPt:alert(1))"),
+       "<p><a>x</a></p>\n", "③ 大小写混合协议拒绝")
+    eq(md.to_html_safe("[x](javascript&colon;alert(1))"),
+       "<p><a>x</a></p>\n", "③ 命名实体冒号拒绝")
+    eq(md.to_html_safe("[x](//evil.example/path)"),
+       "<p><a>x</a></p>\n", "③ 协议相对链接拒绝")
+
+    // ④ 危险图片：不生成 <img>（因此不会请求 data/svg），只保留 alt 文本。
+    eq(md.to_html_safe("![x](data:image/svg+xml,<svg onload=alert(1)>)"),
+       "<p>x</p>\n", "④ data SVG 图片不生成 img")
+    eq(md.to_html_safe("![x](javascript:alert(1))"),
+       "<p>x</p>\n", "④ javascript 图片不生成 img")
+    eq(md.to_html_safe("![x](data&#58;image/png;base64,AAAA)"),
+       "<p>x</p>\n", "④ 实体冒号 data 图片拒绝")
+    eq(md.to_html_safe("![x](//evil.example/x.png)"),
+       "<p>x</p>\n", "④ 协议相对图片拒绝")
+    eq(md.to_html_safe("![x](https://example.com/a.png \"说明\")"),
+       "<p><img alt=\"x\" src=\"https://example.com/a.png\" title=\"说明\" /></p>\n", "④ https 图片允许")
+    eq(md.to_html_safe("![x](./a.png)"),
+       "<p><img alt=\"x\" src=\"./a.png\" /></p>\n", "④ 相对图片允许")
+
+    // ⑤ 正常链接：http/https/mailto/相对路径；仅绝对 http(s) 加统一 rel。
+    eq(md.to_html_safe("[https](https://example.com/a?x=1&y=2)"),
+       "<p><a href=\"https://example.com/a?x=1&amp;y=2\" rel=\"noopener noreferrer nofollow ugc\">https</a></p>\n",
+       "⑤ https 链接与 rel/查询参数转义")
+    eq(md.to_html_safe("[http](http://example.com/)"),
+       "<p><a href=\"http://example.com/\" rel=\"noopener noreferrer nofollow ugc\">http</a></p>\n",
+       "⑤ http 链接与 rel")
+    eq(md.to_html_safe("[mail](mailto:user@example.com)"),
+       "<p><a href=\"mailto:user@example.com\">mail</a></p>\n", "⑤ mailto 允许但不加外链 rel")
+    eq(md.to_html_safe("[wiki](https://example.com/a_(b))"),
+       "<p><a href=\"https://example.com/a_(b)\" rel=\"noopener noreferrer nofollow ugc\">wiki</a></p>\n",
+       "⑤ 合法成对括号 URL 完整解析")
+    eq(md.to_html_safe("[/a](/a) [../b](../b) [c.html](c.html) [./d](./d)"),
+       "<p><a href=\"/a\">/a</a> <a href=\"../b\">../b</a> <a href=\"c.html\">c.html</a> <a href=\"./d\">./d</a></p>\n",
+       "⑤ 本站相对链接允许")
+
+    // ⑥ 代码块与代码 span：原有转义不回退，且代码中的标签不会变成 HTML。
+    eq(md.to_html_safe("```html\n<script>alert(1)</script>\n```"),
+       "<pre><code class=\"language-html\">&lt;script&gt;alert(1)&lt;/script&gt;\n</code></pre>\n",
+       "⑥ 围栏代码中的 script 转义")
+    eq(md.to_html_safe("    <iframe src=x>"),
+       "<pre><code>&lt;iframe src=x&gt;\n</code></pre>\n", "⑥ 缩进代码中的 iframe 转义")
+    eq(md.to_html_safe("`<img src=x onerror=alert(1)>`"),
+       "<p><code>&lt;img src=x onerror=alert(1)&gt;</code></p>\n", "⑥ 行内代码转义")
+    eq(md.to_html_safe("```x\" onerror=\"alert(1)\"\ncode\n```"),
+       "<pre><code class=\"language-x&quot; onerror=&quot;alert(1)&quot;\">code\n</code></pre>\n",
+       "⑥ 围栏语言属性不能逃逸")
+
+    // ⑦ 正常 Markdown 结构仍渲染，嵌套/递归路径也使用同一 safe 上下文。
+    eq(md.to_html_safe("# 标题 **粗体**\n\n| a | b |\n|---|---|\n| 1 | [x](javascript:alert(1)) |"),
+       "<h1 id=\"标题-粗体\">标题 <strong>粗体</strong></h1>\n"
+       + "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n"
+       + "<tr>\n<td>1</td>\n<td><a>x</a></td>\n</tr>\n</tbody>\n</table>\n",
+       "⑦ 标题/粗体/表格正常且表格链接安全")
+    eq(md.to_html_safe("> [x](data:text/html,x)\n\n- [y](javascript:x)\n  - **[z](https://example.com)**"),
+       "<blockquote>\n<p><a>x</a></p>\n</blockquote>\n"
+       + "<ul>\n<li><a>y</a><ul>\n<li><strong><a href=\"https://example.com\" rel=\"noopener noreferrer nofollow ugc\">z</a></strong></li>\n</ul>\n</li>\n</ul>\n",
+       "⑦ 引用/列表/嵌套强调正常且安全")
+    eq(md.to_html_safe("---\n\n正常文本 `code` ~~删除~~"),
+       "<hr>\n<p>正常文本 <code>code</code> <del>删除</del></p>\n", "⑦ 分隔线/段落/删除线正常")
+    eq(md.to_html_safe("a  \nb"), "<p>a<br>\nb</p>\n", "⑦ 硬换行仍正常")
+    eq(md.to_html_safe("a\u0002b"), "<p>a\uFFFDb</p>\n", "⑦ 用户输入的内部哨兵不会变成 br")
+
+    // ⑧ 旧入口行为不变：仍透传原始 HTML，仍允许旧 URL；headings 不受 safe 状态影响。
+    eq(md.to_html("<script>alert(1)</script>"),
+       "<script>alert(1)</script>\n", "⑧ to_html 原始 HTML 行为保留")
+    eq(md.to_html("[x](javascript:alert(1))"),
+       "<p><a href=\"javascript:alert(1\">x</a>)</p>\n", "⑧ to_html 旧链接行为保留")
+    var hs = md.headings("# 一\n# 一\n")
+    if hs.len() == 2 {
+        eq(hs[1].id, "一_1", "⑧ headings 锚点去重不变")
+    } else {
+        fails += 1
+        print("[FAIL] ⑧ headings 数量\n")
+    }
+
+    // ⑨ 额外危险标签/属性：明确检查转义后的文本，防止只覆盖 script。
+    var raw = "<object data=x></object><embed src=x><form action=x><style>body{}</style><meta http-equiv=refresh>"
+    var safe_raw = md.to_html_safe(raw)
+    contains(safe_raw, "&lt;object", "⑨ object 为转义文本")
+    contains(safe_raw, "&lt;embed", "⑨ embed 为转义文本")
+    contains(safe_raw, "&lt;form", "⑨ form 为转义文本")
+    contains(safe_raw, "&lt;style", "⑨ style 为转义文本")
+    contains(safe_raw, "&lt;meta", "⑨ meta 为转义文本")
+    not_contains(safe_raw, "<object", "⑨ 无活 object 标签")
+    not_contains(safe_raw, "<embed", "⑨ 无活 embed 标签")
+    not_contains(safe_raw, "<form", "⑨ 无活 form 标签")
+    not_contains(safe_raw, "<style", "⑨ 无活 style 标签")
+    not_contains(safe_raw, "<meta", "⑨ 无活 meta 标签")
+
+    if fails > 0 {
+        print("test_markdown_safe: " + _str(fails) + " 项失败\n")
+        _exit(1)
+    }
+    print("test_markdown_safe passed")
+}

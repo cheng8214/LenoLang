@@ -9,7 +9,8 @@
 //   行内：`code` / **粗** / *斜* / [链接](url) / ![图](src) / \转义
 //
 // API：
-//   md.to_html(text)      → HTML 片段
+//   md.to_html(text)      → HTML 片段（保留原始 HTML 透传的旧行为，只用于可信内容）
+//   md.to_html_safe(text) → 不可信 Markdown 的固定安全策略渲染（不透传原始 HTML / URL allowlist）
 //   md.headings(text)     → Array[Heading]（level/text/id，给目录用）
 //   md.slug(text)         → 锚点名（保留中文，与文档里手写的 `#基础语法` 一致）
 //   md.escape(text)       → HTML 转义
@@ -47,6 +48,219 @@ func esc_code(string s):string {
 
 export func escape(string s):string {
     return esc_code(s)
+}
+
+// ---------------------------------------------------------------- 安全 URL
+
+const int URL_HTTP = 1
+const int URL_HTTPS = 2
+const int URL_MAILTO = 3
+
+struct MarkdownUrlEntity {
+    bool ok = false
+    int next = 0
+    int cp = 0
+}
+
+func url_hex_value(int b):int {
+    if b >= 48 and b <= 57 { return b - 48 }
+    if b >= 65 and b <= 70 { return b - 55 }
+    if b >= 97 and b <= 102 { return b - 87 }
+    return -1
+}
+
+func url_ascii_lower(int b):int {
+    if b >= 65 and b <= 90 { return b + 32 }
+    return b
+}
+
+// 在 i='&' 处识别一个命名实体；故意也接受省略分号的形式（比浏览器更保守）。
+func url_named_entity_end(string s, int i, string name):int {
+    var m = name.byte_len()
+    var n = s.byte_len()
+    if i + 1 + m > n { return 0 }
+    var k = 0
+    while k < m {
+        var a = url_ascii_lower(s.byte(i + 1 + k))
+        var b = url_ascii_lower(name.byte(k))
+        if a != b { return 0 }
+        k += 1
+    }
+    var end = i + 1 + m
+    if end < n and s.byte(end) == 59 { end += 1 }       // ';'
+    return end
+}
+
+func url_entity(string s, int i):MarkdownUrlEntity {
+    MarkdownUrlEntity r = new MarkdownUrlEntity()
+    var n = s.byte_len()
+    if i >= n or s.byte(i) != 38 { return r }            // '&'
+
+    // 数字字符引用：&#58; / &#x3a;（分号可省略，保守识别）
+    if i + 2 < n and s.byte(i + 1) == 35 {                // '#'
+        var j = i + 2
+        var radix = 10
+        if s.byte(j) == 120 or s.byte(j) == 88 {         // x/X
+            radix = 16
+            j += 1
+        }
+        var cp = 0
+        var digits = 0
+        while j < n {
+            var d = url_hex_value(s.byte(j))
+            if d < 0 or d >= radix { break }
+            if cp <= 0x10FFFF { cp = cp * radix + d }
+            digits += 1
+            j += 1
+        }
+        if digits > 0 {
+            if j < n and s.byte(j) == 59 { j += 1 }
+            r.ok = true
+            r.next = j
+            r.cp = cp
+            return r
+        }
+    }
+
+    var end = url_named_entity_end(s, i, "colon")
+    var cp = 58
+    if end == 0 {
+        end = url_named_entity_end(s, i, "tab")
+        cp = 9
+    }
+    if end == 0 {
+        end = url_named_entity_end(s, i, "newline")
+        cp = 10
+    }
+    if end == 0 {
+        end = url_named_entity_end(s, i, "sol")
+        cp = 47
+    }
+    if end == 0 {
+        end = url_named_entity_end(s, i, "bsol")
+        cp = 92
+    }
+    if end > 0 {
+        r.ok = true
+        r.next = end
+        r.cp = cp
+    }
+    return r
+}
+
+// 仅用于安全判定：把 HTML 字符引用解开。非 ASCII 实体替换成 '?'，避免无意义的 UTF-8 重建。
+func url_decode_entities(string s):string {
+    var n = s.byte_len()
+    Array[int] out = []
+    var i = 0
+    while i < n {
+        if s.byte(i) == 38 {
+            var ent = url_entity(s, i)
+            if ent.ok {
+                if ent.cp >= 0 and ent.cp <= 127 {
+                    out.add(ent.cp)
+                } else {
+                    out.add(63)
+                }
+                i = ent.next
+                continue
+            }
+        }
+        out.add(s.byte(i))
+        i += 1
+    }
+    return strings.from_bytes(out)
+}
+
+func url_decode_percent(string s):string {
+    var n = s.byte_len()
+    Array[int] out = []
+    var i = 0
+    while i < n {
+        if s.byte(i) == 37 and i + 2 < n {                // '%'
+            var hi = url_hex_value(s.byte(i + 1))
+            var lo = url_hex_value(s.byte(i + 2))
+            if hi >= 0 and lo >= 0 {
+                out.add(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.add(s.byte(i))
+        i += 1
+    }
+    return strings.from_bytes(out)
+}
+
+func url_scheme_kind_at(string s, int start, int colon):int {
+    Array[int] scheme = []
+    var i = start
+    while i < colon {
+        scheme.add(url_ascii_lower(s.byte(i)))
+        i += 1
+    }
+    var lower = strings.from_bytes(scheme)
+    if lower == "http" { return URL_HTTP }
+    if lower == "https" { return URL_HTTPS }
+    if lower == "mailto" { return URL_MAILTO }
+    return 0
+}
+
+// 返回第一个 scheme 冒号的字节位置；-1 = 相对 URL；-2 = 含危险字符。
+// 一旦遇到 '/'、'?' 或 '#'，后面的 ':' 属于路径/查询，不再是 scheme。
+func url_scheme_colon(string s, int start):int {
+    var n = s.byte_len()
+    var colon = -1
+    var scheme_done = false
+    var i = start
+    while i < n {
+        var b = s.byte(i)
+        if b < 32 or b == 127 { return -2 }               // NUL / TAB / CR / LF 等
+        if b == 92 { return -2 }                          // '\'：防止 /\、\\ 与浏览器纠偏
+        if b == 47 or b == 63 or b == 35 { scheme_done = true }
+        if b == 58 and not scheme_done and colon < 0 { colon = i }
+        i += 1
+    }
+    return colon
+}
+
+func decoded_url(string raw):string {
+    // 浏览器先解 HTML 实体，再处理百分号编码；这里多解一层只更保守，不用于输出。
+    return url_decode_percent(url_decode_entities(raw))
+}
+
+// 固定 allowlist。allow_mailto=false 用于图片。
+func safe_url(string raw, bool allow_mailto):bool {
+    var s = decoded_url(raw)
+    var n = s.byte_len()
+    var start = 0
+    while start < n and s.byte(start) == 32 { start += 1 }  // 前导普通空格
+    if start >= n { return true }                         // 空链接/纯空格：不跳转
+
+    var colon = url_scheme_colon(s, start)
+    if colon == -2 { return false }
+
+    // //host、///host：协议相对 URL，不属于本站相对路径。
+    if start + 1 < n and s.byte(start) == 47 and s.byte(start + 1) == 47 { return false }
+
+    if colon >= 0 {
+        var kind = url_scheme_kind_at(s, start, colon)
+        if kind == URL_HTTP or kind == URL_HTTPS { return true }
+        if kind == URL_MAILTO and allow_mailto { return true }
+        return false
+    }
+    return true
+}
+
+func external_http_url(string raw):bool {
+    var s = decoded_url(raw)
+    var start = 0
+    var n = s.byte_len()
+    while start < n and s.byte(start) == 32 { start += 1 }
+    var colon = url_scheme_colon(s, start)
+    if colon < 0 { return false }
+    var kind = url_scheme_kind_at(s, start, colon)
+    return kind == URL_HTTP or kind == URL_HTTPS
 }
 
 // ---------------------------------------------------------------- 锚点
@@ -136,7 +350,7 @@ func find_from(string s, string needle, int from):int {
     return from + idx
 }
 
-func inline(string s):string {
+func inline(string s, bool safe):string {
     Array[string] out = []
     var i = 0
     var n = s.len()
@@ -176,7 +390,12 @@ func inline(string s):string {
         if c == "<" {
             var gt = find_from(s, ">", i + 1)
             if gt > i + 1 and looks_like_tag(s.slice(i + 1, gt - 1)) {
-                out.add(s.slice(i, gt))
+                var tag_text = s.slice(i, gt)
+                if safe {
+                    out.add(esc_text(tag_text))
+                } else {
+                    out.add(tag_text)
+                }
                 i = gt + 1
                 continue
             }
@@ -184,7 +403,7 @@ func inline(string s):string {
 
         // 图片 ![alt](src) / ![alt](src "标题")
         if c == "!" and i + 1 < n and s.slice(i + 1, i + 1) == "[" {
-            var img = parse_link(s, i + 1)
+            var img = parse_link(s, i + 1, safe)
             if img.ok {
                 // `src "title"`：地址后面跟一个**引号串**是 title（CommonMark）
                 var src_url = img.url
@@ -194,7 +413,12 @@ func inline(string s):string {
                     title = " title=\"" + esc_code(src_url.slice(q + 2, src_url.len() - 2)) + "\""
                     src_url = src_url.slice(0, q - 1)
                 }
-                out.add("<img alt=\"" + esc_code(img.text) + "\" src=\"" + esc_code(src_url) + "\"" + title + " />")
+                if safe and not safe_url(src_url, false) {
+                    // 不生成 <img>，因此危险 src（data:image/svg+xml 等）连请求都不会发出。
+                    out.add(esc_code(img.text))
+                } else {
+                    out.add("<img alt=\"" + esc_code(img.text) + "\" src=\"" + esc_code(src_url) + "\"" + title + " />")
+                }
                 i = img.next
                 continue
             }
@@ -202,9 +426,17 @@ func inline(string s):string {
 
         // 链接 [text](url)
         if c == "[" {
-            var lk = parse_link(s, i)
+            var lk = parse_link(s, i, safe)
             if lk.ok {
-                out.add("<a href=\"" + esc_code(lk.url) + "\">" + inline(lk.text) + "</a>")
+                var attrs = ""
+                var href_ok = not safe or safe_url(lk.url, true)
+                if href_ok {
+                    attrs = " href=\"" + esc_code(lk.url) + "\""
+                    if safe and external_http_url(lk.url) {
+                        attrs += " rel=\"noopener noreferrer nofollow ugc\""
+                    }
+                }
+                out.add("<a" + attrs + ">" + inline(lk.text, safe) + "</a>")
                 i = lk.next
                 continue
             }
@@ -215,7 +447,7 @@ func inline(string s):string {
         if c == "~" and i + 1 < n and s.slice(i + 1, i + 1) == "~" {
             var close_t = find_from(s, "~~", i + 2)
             if close_t > i + 2 {
-                out.add("<del>" + inline(s.slice(i + 2, close_t - 1)) + "</del>")
+                out.add("<del>" + inline(s.slice(i + 2, close_t - 1), safe) + "</del>")
                 i = close_t + 2
                 continue
             }
@@ -230,7 +462,7 @@ func inline(string s):string {
             if after_ok {
                 var close2 = find_em_close(s, "**", i + 2)
                 if close2 > i + 2 {
-                    out.add("<strong>" + inline(s.slice(i + 2, close2 - 1)) + "</strong>")
+                    out.add("<strong>" + inline(s.slice(i + 2, close2 - 1), safe) + "</strong>")
                     i = close2 + 2
                     continue
                 }
@@ -248,7 +480,7 @@ func inline(string s):string {
             if prev_ok and after_ok2 {
                 var close3 = find_em_close(s, "*", i + 1)
                 if close3 > i + 1 {
-                    out.add("<em>" + inline(s.slice(i + 1, close3 - 1)) + "</em>")
+                    out.add("<em>" + inline(s.slice(i + 1, close3 - 1), safe) + "</em>")
                     i = close3 + 1
                     continue
                 }
@@ -363,7 +595,7 @@ struct LinkParts {
 }
 
 // 从 `[` 开始解析 `[text](url)`；失败返回 ok=false
-func parse_link(string s, int open):LinkParts {
+func parse_link(string s, int open, bool balanced_parens):LinkParts {
     LinkParts r = new LinkParts()
     r.ok = false
     r.text = ""
@@ -390,6 +622,30 @@ func parse_link(string s, int open):LinkParts {
     }
     if rb < 0 or rb + 1 >= n or s.slice(rb + 1, rb + 1) != "(" { return r }
     var rp = find_from(s, ")", rb + 2)
+    if balanced_parens {
+        // CommonMark 允许目的地址里出现成对括号；安全模式必须读完整个 URL，
+        // 否则 `javascript:alert(1)` 会在第一个 ')' 被截断，残余 ')' 漏到正文。
+        var depth_p = 1
+        var j = rb + 2
+        while j < n {
+            var pc = s.slice(j, j)
+            if pc == "\\" and j + 1 < n {
+                j += 2
+                continue
+            }
+            if pc == "(" {
+                depth_p += 1
+            } else if pc == ")" {
+                depth_p -= 1
+                if depth_p == 0 {
+                    rp = j
+                    break
+                }
+            }
+            j += 1
+        }
+        if depth_p != 0 { rp = -1 }
+    }
     if rp < 0 { return r }
     r.ok = true
     r.text = s.slice(open + 1, rb - 1)
@@ -557,7 +813,7 @@ func align_of(string sep_cell):string {
 }
 
 // 从第 i 行（表头）开始渲染表格，返回 HTML（调用方负责推进下标）
-func render_table(Array[string] lines, int start, int end):string {
+func render_table(Array[string] lines, int start, int end, bool safe):string {
     var head = split_row(lines[start])
     var seps = split_row(lines[start + 1])
     Array[string] tv = []
@@ -565,7 +821,7 @@ func render_table(Array[string] lines, int start, int end):string {
     while k < head.len() {
         var al = ""
         if k < seps.len() { al = align_of(seps[k]) }
-        tv.add("<th" + al + ">" + inline(head[k]) + "</th>\n")
+        tv.add("<th" + al + ">" + inline(head[k], safe) + "</th>\n")
         k += 1
     }
     Array[string] out = ["<table>\n<thead>\n<tr>\n"]
@@ -581,7 +837,7 @@ func render_table(Array[string] lines, int start, int end):string {
             if c < seps.len() { al2 = align_of(seps[c]) }
             var val = ""
             if c < cells.len() { val = cells[c] }
-            tr.add("<td" + al2 + ">" + inline(val) + "</td>\n")
+            tr.add("<td" + al2 + ">" + inline(val, safe) + "</td>\n")
             c += 1
         }
         out.add("<tr>\n" + strings.join(tr, "") + "</tr>\n")
@@ -630,7 +886,7 @@ func indent_of(string l):int {
 }
 
 // 从 start 开始解析一个列表（同一缩进、同一种 marker），返回 html 与下一行下标
-func render_list(Array[string] lines, int start, int base_indent, bool ordered):ListResult {
+func render_list(Array[string] lines, int start, int base_indent, bool ordered, bool safe):ListResult {
     // 项内容先收起来：松散与否（项之间有没有空行）要到**扫完**才知道
     Array[string] item_text = []
     Array[string] item_nested = []
@@ -690,7 +946,7 @@ func render_list(Array[string] lines, int start, int base_indent, bool ordered):
         var nested = ""
         while i < n and not is_blank(lines[i]) and not is_fence(lines[i])
               and indent_of(lines[i]) > base_indent and list_marker_len(lines[i]) > 0 {
-            var sub = render_list(lines, i, indent_of(lines[i]), is_ordered(lines[i]))
+            var sub = render_list(lines, i, indent_of(lines[i]), is_ordered(lines[i]), safe)
             nested = nested + sub.html
             i = sub.next
         }
@@ -704,9 +960,9 @@ func render_list(Array[string] lines, int start, int base_indent, bool ordered):
     while k < item_text.len() {
         if loose {
             // 松散列表：python-markdown 的形状是 `<li>\n<p>…</p>\n</li>`
-            items.add("<li>\n<p>" + item_prefix[k] + inline(item_text[k]) + "</p>\n" + item_nested[k] + "</li>\n")
+            items.add("<li>\n<p>" + item_prefix[k] + inline(item_text[k], safe) + "</p>\n" + item_nested[k] + "</li>\n")
         } else {
-            items.add("<li>" + item_prefix[k] + inline(item_text[k]) + item_nested[k] + "</li>\n")
+            items.add("<li>" + item_prefix[k] + inline(item_text[k], safe) + item_nested[k] + "</li>\n")
         }
         k += 1
     }
@@ -726,7 +982,7 @@ func render_list(Array[string] lines, int start, int base_indent, bool ordered):
 //   由 to_html() 在每次渲染前清空（本模块单线程使用；build_html 也是单线程）。
 Array[string] g_seen_ids = []
 
-func render(Array[string] lines, int from, int end_idx):string {
+func render(Array[string] lines, int from, int end_idx, bool safe):string {
     Array[string] out = []
     var i = from
     while i < end_idx {
@@ -752,7 +1008,11 @@ func render(Array[string] lines, int from, int end_idx):string {
             }
             if i < end_idx { i += 1 }
             var cls = ""
-            if lang != "" { cls = " class=\"language-" + lang + "\"" }
+            if lang != "" {
+                var lang_attr = lang
+                if safe { lang_attr = esc_code(lang) }
+                cls = " class=\"language-" + lang_attr + "\""
+            }
             var body = strings.join(code, "\n")
             if body == "" {
                 out.add("<pre><code" + cls + "></code></pre>\n")
@@ -798,7 +1058,7 @@ func render(Array[string] lines, int from, int end_idx):string {
             var id = unique_id(g_seen_ids, slug(strip_inline(raw)))
             g_seen_ids.add(id)
             var tagl = _str(lvl)
-            out.add("<h" + tagl + " id=\"" + id + "\">" + inline(raw) + "</h" + tagl + ">\n")
+            out.add("<h" + tagl + " id=\"" + id + "\">" + inline(raw, safe) + "</h" + tagl + ">\n")
             i += 1
             continue
         }
@@ -814,7 +1074,7 @@ func render(Array[string] lines, int from, int end_idx):string {
         if strings.starts_with(strings.trim(line), "|") and i + 1 < end_idx and is_table_sep(lines[i + 1]) {
             var stop = i + 2
             while stop < end_idx and not is_blank(lines[stop]) and is_table_row(lines[stop]) { stop += 1 }
-            out.add(render_table(lines, i, stop))
+            out.add(render_table(lines, i, stop, safe))
             i = stop
             continue
         }
@@ -840,13 +1100,13 @@ func render(Array[string] lines, int from, int end_idx):string {
                 inner.add(lines[i])
                 i += 1
             }
-            out.add("<blockquote>\n" + render(inner, 0, inner.len()) + "</blockquote>\n")
+            out.add("<blockquote>\n" + render(inner, 0, inner.len(), safe) + "</blockquote>\n")
             continue
         }
 
         // 列表
         if list_marker_len(line) > 0 {
-            var res = render_list(lines, i, indent_of(line), is_ordered(line))
+            var res = render_list(lines, i, indent_of(line), is_ordered(line), safe)
             out.add(res.html)
             i = res.next
             continue
@@ -859,7 +1119,12 @@ func render(Array[string] lines, int from, int end_idx):string {
                 raw_html.add(lines[i])
                 i += 1
             }
-            out.add(strings.join(raw_html, "\n") + "\n")
+            var raw_text = strings.join(raw_html, "\n")
+            if safe {
+                out.add("<p>" + esc_text(raw_text) + "</p>\n")
+            } else {
+                out.add(raw_text + "\n")
+            }
             continue
         }
 
@@ -877,10 +1142,15 @@ func render(Array[string] lines, int from, int end_idx):string {
         Array[string] clean = []
         for para to pl {
             var tline = strip_upto3(pl)
+            if safe {
+                // U+0002 是下面硬换行替换的内部哨兵；先消除用户输入里的同字符，
+                // 安全模式就不会把用户控制字符变成额外的 <br>。旧模式保持原行为。
+                tline = strings.replace(tline, "\u0002", "\uFFFD")
+            }
             if strings.ends_with(pl, "  ") { tline = strings.trim_end(tline) + "\u0002" }
             clean.add(tline)
         }
-        var phtml = inline(strings.join(clean, "\n"))
+        var phtml = inline(strings.join(clean, "\n"), safe)
         phtml = strings.replace(phtml, "\u0002", "<br>")
         out.add("<p>" + phtml + "</p>\n")
     }
@@ -890,7 +1160,15 @@ func render(Array[string] lines, int from, int end_idx):string {
 export func to_html(string text):string {
     var lines = strings.split(normalize(text), "\n")
     g_seen_ids = []                      // ★ 2026-12-01：每次渲染重置"已用锚点"（同名标题编号用）
-    return render(lines, 0, lines.len())
+    return render(lines, 0, lines.len(), false)
+}
+
+// 不可信用户内容：固定策略 = 原始 HTML 全部转义；链接/图片 URL allowlist；
+// 绝对 http(s) 链接加 noopener/noreferrer/nofollow/ugc。不是通用 HTML sanitizer。
+export func to_html_safe(string text):string {
+    var lines = strings.split(normalize(text), "\n")
+    g_seen_ids = []
+    return render(lines, 0, lines.len(), true)
 }
 
 func normalize(string text):string {

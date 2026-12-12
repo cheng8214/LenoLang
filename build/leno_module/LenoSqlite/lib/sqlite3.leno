@@ -686,6 +686,38 @@ export func quickExec(string path, string sql): int {
     return rc
 }
 
+// ==================== 在线备份 / 完整性检查（2026-12-12）====================
+// 为什么用 `VACUUM INTO`：不需要停写、不需要 sqlite3_backup_* 句柄，
+//   产出一个独立、事务一致的库文件（WAL 里的内容也包含在内）。
+//   ⚠ 目标文件**必须不存在**（SQLite 规定），所以调用方自己保证路径唯一。
+// 之前这段逻辑是站点 `server/db.leno` 里的私有实现，按"通用能力补回模块"移到这里。
+export func integrity_ok(Database db): bool {
+    if not db.isOk() { return false }
+    Statement stmt = db.prepare("PRAGMA integrity_check")
+    if not stmt.isOk() { return false }
+    bool ok = false
+    if stmt.step() == ResultCode.ROW { ok = stmt.column_text(0) == "ok" }
+    stmt.finalize()
+    return ok
+}
+
+// 备份到 dest（dest 必须不存在）；成功后**打开备份库再检查一次**，失败抛错。
+export func backup(Database db, string dest): bool {
+    if files.exists(dest) { throw "备份目标已存在，拒绝覆盖：" + dest }
+    string dir = dirs.dirname(dest)
+    if dir != "" and not dirs.exists(dir) { dirs.mkdir_p(dir) }
+    string q = strings.replace(dest, "'", "''")
+    int rc = db.exec("VACUUM INTO '" + q + "'")
+    if rc != ResultCode.OK { throw "VACUUM INTO 失败 rc=" + _str(rc) + "：" + db.errmsg() }
+    if not files.exists(dest) { throw "备份命令完成但文件不存在：" + dest }
+    Database chk = openReadonly(dest)
+    if not chk.isOk() { throw "备份库无法打开：" + chk.errmsg() }
+    bool ok = integrity_ok(chk)
+    chk.close()
+    if not ok { throw "备份库完整性检查失败：" + dest }
+    return true
+}
+
 // 查询并收集所有行到数组
 // ★ 2026-11-09（P2）：**值不再压平成字符串**，NULL 保留为 null ——
 //   旧行为是 INTEGER → `"123"`、FLOAT → `"1.5"`、NULL → `""`，于是

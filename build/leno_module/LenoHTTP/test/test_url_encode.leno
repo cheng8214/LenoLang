@@ -1,0 +1,35 @@
+// test_url_encode.leno —— RFC 3986 percent-encoding（文件名 filename*=、查询参数、跳转地址复用）
+//   跑：build\leno.exe build\leno_module\LenoHTTP\test\test_url_encode.leno
+import "HTTP" as http
+
+main() {
+    // ① unreserved 字符原样保留（ALPHA / DIGIT / - . _ ~）
+    assert_eq(http.urlEncode("abcXYZ019-._~"), "abcXYZ019-._~", "①unreserved 不动")
+
+    // ② 空格：默认编码成 %20；plusAsSpace=true 时按表单口径变 '+'
+    assert_eq(http.urlEncode("a b"), "a%20b", "②空格默认 %20")
+    assert_eq(http.urlEncode("a b", true), "a+b", "②表单口径空格转 +")
+    assert_eq(http.urlEncode("+"), "%2B", "②真正的加号必须编码，不能被当成空格")
+
+    // ③ 保留字符一律编码（/ ? & = # % 等）
+    assert_eq(http.urlEncode("/?&=#%"), "%2F%3F%26%3D%23%25", "③保留字符全部编码")
+
+    // ④ 中文按 UTF-8 逐字节编码（3 字节/汉字）
+    assert_eq(http.urlEncode("中文"), "%E4%B8%AD%E6%96%87", "④中文走 UTF-8")
+    assert_eq(http.urlEncode("Leno 文档"), "Leno%20%E6%96%87%E6%A1%A3", "④中英混排")
+
+    // ⑤ 大写十六进制（RFC 3986 允许小写，但响应头里的文件名惯例用大写）
+    assert_eq(http.urlEncode("~!*'()"), "~%21%2A%27%28%29", "⑤十六进制大写且 ~ 保留")
+
+    // ⑥ 空串 / 纯 ASCII 单词
+    assert_eq(http.urlEncode(""), "", "⑥空串")
+    assert_eq(http.urlEncode("readme.txt"), "readme.txt", "⑥普通文件名不动")
+
+    // ⑦ filename* 的完整拼装形态（站点下载响应头就是这么用的）
+    string name = "发行说明 v1.0.zip";
+    assert_eq("filename*=UTF-8''" + http.urlEncode(name),
+        "filename*=UTF-8''%E5%8F%91%E8%A1%8C%E8%AF%B4%E6%98%8E%20v1.0.zip",
+        "⑦下载头 filename* 形态")
+
+    print("test_url_encode passed")
+}

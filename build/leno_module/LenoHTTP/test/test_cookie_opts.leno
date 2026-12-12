@@ -1,0 +1,95 @@
+// test_cookie_opts.leno —— 可配置 Set-Cookie 属性 + 旧接口兼容（不起网络服务）
+//   跑：build\leno.exe build\leno_module\LenoHTTP\test\test_cookie_opts.leno
+import "HTTP" as http
+import "../lib/http_app.leno" as app
+
+func cookie_lines(Dict res): Array[string] {
+    Dict hs = res["headers"] as Dict
+    return hs.get("Set-Cookie", null) as Array[string]
+}
+
+func cookie_count(Dict res): int {
+    Dict hs = res["headers"] as Dict
+    var lines = hs.get("Set-Cookie", null)
+    if lines == null { return 0 }
+    return (lines as Array[string]).len()
+}
+
+main() {
+    // ① 旧接口逐字保持原属性顺序：Path; HttpOnly; SameSite=Lax; Max-Age（最后追加），无 Secure。
+    var old = http.setCookie(http.text("ok"), "sid", "old", "/", 60)
+    Array[string] old_lines = cookie_lines(old)
+    assert_eq(old_lines.len(), 1, "①旧接口写入 1 枚")
+    assert_eq(old_lines[0], "sid=old; Path=/; HttpOnly; SameSite=Lax; Max-Age=60",
+        "①旧 Set-Cookie 完全不变")
+    assert_true(not old_lines[0].has("Secure"), "①旧接口不自动加 Secure")
+
+    var old_session = http.setCookie(http.text("ok"), "sid", "session")
+    assert_eq(cookie_lines(old_session)[0], "sid=session; Path=/; HttpOnly; SameSite=Lax",
+        "①旧接口 maxAge=0 仍是会话 cookie")
+
+    // ② 新门面默认值：path=/、maxAge=0、secure=true、httpOnly=true、sameSite=Lax。
+    var def = http.setCookieOpts(http.text("ok"), "sid", "v")
+    assert_eq(cookie_lines(def)[0], "sid=v; Path=/; Secure; HttpOnly; SameSite=Lax",
+        "②新接口默认 Secure/HttpOnly/Lax")
+
+    // ③ Secure 可关、HttpOnly 可关、Path/Max-Age/Strict 均按参数输出。
+    var strict = http.setCookieOpts(http.text("ok"), "pref", "1", "/admin", 120, false, false, "Strict")
+    string strict_line = cookie_lines(strict)[0]
+    assert_eq(strict_line, "pref=1; Path=/admin; Max-Age=120; SameSite=Strict",
+        "③关闭 Secure/HttpOnly + Strict + Max-Age")
+    assert_true(not strict_line.has("Secure"), "③Secure 可关闭")
+    assert_true(not strict_line.has("HttpOnly"), "③HttpOnly 可关闭")
+
+    var none = http.setCookieOpts(http.text("ok"), "cross", "abc", "/", 0, true, false, "None")
+    assert_eq(cookie_lines(none)[0], "cross=abc; Path=/; Secure; SameSite=None",
+        "③SameSite=None 可与 Secure 一起使用")
+
+    // ④ None 但非 Secure：明确抛错，且不往响应里追加半枚 Cookie。
+    var rejected = http.text("ok")
+    bool threw = false
+    string msg = ""
+    try {
+        http.setCookieOpts(rejected, "bad", "1", "/", 0, false, true, "None")
+    } catch e {
+        threw = true
+        msg = _str(e)
+    }
+    assert_true(threw, "④SameSite=None 非 Secure 必须抛错")
+    assert_true(msg.has("SameSite=None") and msg.has("Secure"), "④错误信息说明约束")
+    assert_eq(cookie_count(rejected), 0, "④校验失败不写 Set-Cookie")
+
+    var bad_site = http.text("ok")
+    threw = false
+    try {
+        http.setCookieOpts(bad_site, "bad", "1", "/", 0, true, true, "lax")
+    } catch e {
+        threw = true
+        msg = _str(e)
+    }
+    assert_true(threw, "④sameSite 只接受精确的 Lax/Strict/None")
+    assert_true(msg.has("Lax / Strict / None"), "④非法 sameSite 错误明确")
+    assert_eq(cookie_count(bad_site), 0, "④非法 sameSite 不写头")
+
+    // ⑤ 同一响应可追加多枚，旧/新接口共存且互不覆盖。
+    var multi = http.text("ok")
+    http.setCookie(multi, "old", "1", "/", 0)
+    http.setCookieOpts(multi, "new", "2", "/", 300, true, true, "Lax")
+    Array[string] multi_lines = cookie_lines(multi)
+    assert_eq(multi_lines.len(), 2, "⑤两枚 Set-Cookie 保留为数组")
+    assert_true(multi_lines[0].has("old=1;"), "⑤第一枚是旧 cookie")
+    assert_true(multi_lines[1].has("new=2;") and multi_lines[1].has("Max-Age=300"),
+        "⑤第二枚是新 cookie")
+
+    // ⑥ 内部蛇形导出函数同样可用（无默认参数，8 个参数显式传）。
+    var direct = app.set_cookie_opts(http.text("ok"), "direct", "3", "/", 0, true, true, "Strict")
+    assert_eq(cookie_lines(direct)[0], "direct=3; Path=/; Secure; HttpOnly; SameSite=Strict",
+        "⑥http_app.set_cookie_opts 可用")
+
+    // ⑦ 旧删除接口保持原行为。
+    var cleared = http.clearCookie(http.text("ok"), "sid")
+    assert_eq(cookie_lines(cleared)[0], "sid=; Path=/; HttpOnly; SameSite=Lax",
+        "⑦clearCookie 仍调用旧接口")
+
+    print("test_cookie_opts passed")
+}

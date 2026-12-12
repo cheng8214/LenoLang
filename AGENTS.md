@@ -34,14 +34,25 @@ D:\CLeno\LenoDocsSrc\
 
 1. 改内容：文档改 `*.md`；页面/样式改 `_tpl/*`；版本/下载改 `_tpl/dl_data.leno`
 2. 生成：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
+   **改过 `*.md` 的标题/签名/参数表 ⇒ 再建检索库**：`d:\CLeno\Leno\build\leno.exe --no-cache tools\api_index.leno`
+   （产物 `data\docs.db`，`/api/reference`、`/api/search` 只读它；建索引时先停站点进程，否则改名会失败）
 3. 推站点（增量；重建后所有文件都重写，所以约等于全量 0.8s）：
    `cd D:\CLeno\AriaDeployd && d:\CLeno\Leno\build\leno.exe pushdir.leno -host 192.168.1.150 -token <token> -src D:\CLeno\LenoDocsSrc\site -dst D:\AriaServer\docs\site`
+   **社区数据单独推，别覆盖**：`data\docs.db` 推到 `docs\data\`；
+   `community.db`、`storage\`、`backups\` 属于线上运行数据，**只备份、不从本机覆盖**
 4. **只有改了 `lenodocs.leno`** 才需要：`-p --onefile lenodocs.leno` → pushdir 传 `dist\lenodocs.exe`
    → deployd 停/起（`X-Name: lenodocs.exe`，`X-Args: 8095 0.0.0.0 4`）
 5. 发新版：zip 放 `LenoDocsSrc\dl\`（**不进仓库**）→ 改 `_tpl\dl_data.leno`（VERSION/DATE/TITLE/NOTES/FILES.sha256）
    → 重新 build → 第 3 步推 `site`，再推一次 `dl`（`-src D:\CLeno\LenoDocsSrc\dl -dst D:\AriaServer\docs\dl`）
 6. 应用安装包（如 Aria）同样放 `dl\`；页面下载按钮用 `/dlc/<文件名>`（记一次数再 302 到 `/dl/...`），
    次数由 exe 旁的 `downloads.log` 汇总、`/api/stats` 输出；页面上写 `<span data-dl="文件名">` 即自动填
+7. **首次上线社区功能**：服务器只开了 deployd（上传/停/启，**没有远程执行**），所以不能远程跑 `create-admin`。
+   启动时服务会自己迁移并同步官方资源；管理员用**引导文件**创建：
+   本机写 `LenoDocsSrc\data\admin_bootstrap.txt`，内容一行 `用户名:密码`（用户名不能是保留名
+   `admin/administrator/moderator/leno/system`；密码 ≥10 位）→ pushdir 推到 `D:\AriaServer\docs\data\`
+   → 重启服务；日志出现 `[bootstrap] 已创建管理员：xxx` 且该文件被自动删除。
+   已有用户时它只删文件、不动账号（重复推送安全）。
+   维护命令 `migrate` / `backup` 只能在服务器本机跑（`lenodocs.exe backup` 走 `VACUUM INTO` + `integrity_check`）。
 
 访问：局域网 `http://192.168.1.150:8095/` · 公网 `https://s4.v100.vip:19416/`
 （TLS 在隧道服务商侧终结，回源 `127.0.0.1:8095`；服务绑 `0.0.0.0`，两边都通）
@@ -54,6 +65,8 @@ D:\CLeno\LenoDocsSrc\
 - 深色首帧：`theme-init.js` 必须在 `style.css` 之前、且**不能 defer**（否则打开文档先白一帧）
 - `site/` 是产物别手改；`dl/`（安装包）与 `images/`（截图）都是**站点资源、不入库**，部署时从本机推
   （`dl/` 别放进 `site/`：构建整目录替换会删掉；`images/` 放在仓库根，构建时拷进 `site/images/`）
+- **`data/`、`storage/`、`backups/` 是运行数据，不入库、不随站点整目录替换**：
+  `community.db` 里是用户/文章/评论/资源，`storage/` 是上传文件（不在 Web 根下），覆盖即丢数据
 
 ---
 

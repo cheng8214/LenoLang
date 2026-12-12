@@ -159,9 +159,14 @@ export const SQLITE_TRANSIENT = -1
 //     · `src/gc.c` 的 sweep_young / sweep_old：`OBJ_FFI_LIBRARY` **永不回收**；
 //     · `src/module/ffi/ffi.c` 的 ffi_library_free_resources：**不再 FreeLibrary/dlclose**。
 //   因此这里的模块级缓存（所有线程共用同一个句柄）现在是安全的 ✓
-sqlite3 g_lib = null
+//
+// 2026-12-12 修正：库对象本身虽不会被 GC 回收，但**首次 ffi.load 发生在 worker 线程**时，
+//   给普通模块级槽写入 clib 仍会触发跨线程写保护（句柄属于该线程堆，直接抛异常）。
+//   所以缓存改为 thread_local：每个线程首次使用时各加载/取得一次，原生 SQLite 库仍由
+//   操作系统只加载一份；Database / Statement 本来就不能跨线程共享。
+thread_local sqlite3 g_lib = null
 
-// 加载 SQLite3 动态库（全局缓存，避免重复加载）
+// 加载 SQLite3 动态库（每线程缓存，避免重复解析模块路径）
 //
 // ★ 2026-11-18：库文件按**平台分目录**存放（原来是平铺在 lib/ 下）：
 //     lib/win/sqlite3.dll                  Windows

@@ -27,6 +27,24 @@ Windows 的 dll 与 Linux 的 so 也本就不同格式，混放只会互相踩�
 - Android：`android/<abi>/libsqlite3.so` → `libsqlite3.so`（**APK 里真正生效的那条**）
 - 其他 POSIX：`linux/sqlite3.so` → `sqlite3.so` → `libsqlite3.so.0` → `libsqlite3.so`
 
+## 多 worker / 多线程
+
+`sqlite3_core.leno` 的动态库句柄缓存是 `thread_local`：每个线程首次使用时自行加载/取得。
+**不要**把首次 `ffi.load` 得到的 `Ptr` 写进普通模块级 var——HTTP worker 首次初始化时会触发跨堆写保护并返回 500。
+`Database`、`Statement` 仍不能跨线程共享；每个 worker / 请求独立打开连接，并设置 `busy_timeout`。
+回归测试：`test/test_worker_initialize.leno`（子线程首次 initialize + 建表 + 查询）。
+
+## 在线备份
+
+```leno
+import "sqlite3" as db
+db.backup(db_handle, "D:/backups/community_20261212.db")   // 目标必须不存在
+bool ok = db.integrity_ok(db_handle)                        // PRAGMA integrity_check == "ok"
+```
+
+`backup` 走 `VACUUM INTO`：不停写也能得到事务一致的独立库文件，写完会**打开备份再检查一次**，
+任何一步失败都抛错（不静默产出坏备份）。测试：`test/test_backup.leno`。
+
 ## 怎么换 SQLite 版本
 
 三个平台的库要一起换，否则会出现"桌面 3.53、设备 3.46"这种版本不一致。

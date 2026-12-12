@@ -87,8 +87,30 @@ build\leno.exe build\leno_module\LenoHTTP\examples\music_api.leno 8090
 | `views(app, dir)` | 指定视图目录 **0.2.1 新增** |
 | `view(app, name, vars)` | 渲染 `dir/name.html`，自动套 `dir/layout.html`（`{{{body}}}`） |
 | `cookie(req, name, def)` | 读 cookie（`Cookie: a=1; b=2`） |
-| `setCookie(res, name, value, path, maxAge)` | 写 `Set-Cookie`（`maxAge=0` = 会话 cookie；可多次调用，逐行发出） |
-| `clearCookie(res, name)` | 删除 cookie |
+| `setCookie(res, name, value, path="/", maxAge=0)` | 旧版写 `Set-Cookie`：固定 `HttpOnly; SameSite=Lax`、**不加 Secure**，行为完全不变 |
+| `setCookieOpts(res, name, value, path="/", maxAge=0, secure=true, httpOnly=true, sameSite="Lax")` | 可配置 Cookie 属性；`sameSite` 仅允许 `Lax` / `Strict` / `None`，`None` 必须 `secure=true` |
+| `clearCookie(res, name)` | 删除 cookie（仍走旧 `setCookie` 的属性） |
+| `urlEncode(s, plusAsSpace=false)` | RFC 3986 percent-encoding；`plusAsSpace=true` 时空格转 `+`（表单口径）。用于 `filename*=UTF-8''…`、查询参数与跳转地址 **2026-12-12 新增** |
+
+**安全 Cookie（2026-12-12）**：生产环境经 HTTPS 提供服务时，会话 Cookie 建议
+`Secure + HttpOnly + SameSite=Lax`（或按跨站场景选 `None`，此时必须 `Secure`）。
+本地纯 HTTP 开发需要显式传 `secure=false`；旧 `setCookie` 不会自动升级为 Secure，
+以免改变现有 HTTP 部署的行为。`maxAge=0` 与旧接口一致，表示会话 Cookie、不输出 `Max-Age`；
+`maxAge>0` 输出秒数。可在同一响应多次调用，`headers["Set-Cookie"]` 以字符串数组逐行发送。
+
+```leno
+// HTTPS：安全会话 cookie，2 小时
+res = http.setCookieOpts(res, "sid", token, "/", 7200, true, true, "Lax")
+
+// 本地 HTTP 开发：关闭 Secure；其余仍为 HttpOnly + Lax
+res = http.setCookieOpts(res, "sid", token, "/", 0, false, true, "Lax")
+
+// 跨站嵌入：SameSite=None 必须同时 Secure，否则函数 throw 且不写入该 Cookie
+res = http.setCookieOpts(res, "cross", token, "/", 0, true, true, "None")
+```
+
+内部蛇形导出口为 `http_app.set_cookie_opts(res, name, value, path, maxAge, secure, httpOnly, sameSite)`
+（无默认参数）；门面 `HTTP.leno` 的 `setCookieOpts` 提供上述默认值。
 
 **流式响应（★ 0.2.9，2026-11-06）**：`http.sse(producer)` 走 `Transfer-Encoding: chunked`，
 producer 每调一次发一段（`data: {...}\n\n`），返回 `""` 收尾；头里带 `X-Accel-Buffering: no`
@@ -386,6 +408,12 @@ build\leno.exe build\leno_module\LenoHTTP\test\test_keepalive_idle.leno
 
 :: 视图文件：渲染 / layout 生效 / 默认转义 / 缺文件报错（不起网络）
 build\leno.exe build\leno_module\LenoHTTP\test\test_view.leno
+
+:: Cookie options：Secure / HttpOnly 开关 / SameSite / Max-Age / 多 Cookie / 旧接口逐字兼容（不起网络）
+build\leno.exe build\leno_module\LenoHTTP\test\test_cookie_opts.leno
+
+:: urlEncode：unreserved 保留 / 空格两种口径 / 保留字符 / 中文 UTF-8 / filename* 拼装（不起网络）
+build\leno.exe build\leno_module\LenoHTTP\test\test_url_encode.leno
 
 :: 鉴权接口：401 / 登录拿 token / 带 token 搜索 / SQL 注入当字符串 / 空参 400 / cookie 鉴权
 build\leno.exe build\leno_module\LenoHTTP\test\test_music_api.leno

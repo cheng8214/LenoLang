@@ -1,7 +1,8 @@
 # LenoCrypto
 
-Leno 通用加密库：**MD5 / SHA-256 / SHA-512 / HMAC-SHA256 / AES-128 与 AES-256（ECB 单块 + CBC + PKCS7 + GCM/AEAD）**，
-纯 Leno 实现，无外部依赖。
+Leno 通用加密库：**口令哈希 PBKDF2-HMAC-SHA256 / MD5 / SHA-1 / SHA-256 / SHA-512 /
+HMAC / HKDF / AES-128 与 AES-256（ECB 单块 + CBC + PKCS7 + GCM/AEAD）及其它算法**。
+算法原语由随包的 `crypto_native` 原生库提供；缺少原生库时会明确报错，不会静默退回不安全实现。
 
 > **base64 与"文本 ⇄ 字节"不在这里**：它们是标量编解码、不是密码学原语（无密钥、无安全性质），
 > 已归**核心标准库** `strings.to_base64` / `strings.from_base64` / `strings.to_bytes` /
@@ -38,6 +39,17 @@ var m16 = crypto.md5_bytes(strings.to_bytes("abc"))    // ⇒ 16 原始字节
 // HMAC-SHA256
 var mac = crypto.hmac_sha256("key", "msg")
 
+// 口令存储（不要把用户密码直接 sha256 后入库）
+string encoded = crypto.hash_password("用户密码")       // 默认 600000 次迭代
+if crypto.verify_password("用户登录时输入的密码", encoded) {
+    if crypto.password_needs_rehash(encoded) {
+        encoded = crypto.hash_password("用户登录时输入的密码")  // 登录成功后平滑升级
+        // 随后把新 encoded 写回用户记录
+    }
+}
+// 测试或旧数据可显式降低迭代数；新部署不要把 1000 这类测试值用于生产。
+string test_hash = crypto.hash_password("secret", 1000)
+
 // AES-128-CBC（**内置 PKCS7**：加密自动补、解密自动去）
 var key = strings.to_bytes("0123456789abcdef")   // 16 字节
 var iv  = strings.to_bytes("abcdef0123456789")   // 16 字节
@@ -65,6 +77,38 @@ var tag    = crypto.gcm_tag_bytes(k32, nonce, aad, ct_bytes)           // 只算
 
 > `strings.from_base64` 比手工实现**更宽容**：两种字母表都认（`+/` 与 `-_`）、缺 `=`
 > padding 也收、空白字符忽略；非法字符则**报错并指出第几位**（不静默截断 ✓）。
+
+### 口令哈希 API（PBKDF2-HMAC-SHA256）
+
+```text
+pbkdf2-sha256$<iterations>$<saltHex>$<hashHex>
+```
+
+| API | 说明 |
+|---|---|
+| `hash_password(password, iterations=600000)` | 生成 16 字节 CSPRNG 盐；PBKDF2-HMAC-SHA256 派生 32 字节；返回上述编码 |
+| `verify_password(password, encoded)` | 正常密码不匹配返回 `false`；格式坏、算法不支持、迭代/salt/摘要长度或 hex 非法时 **throw**，不会静默当成密码错误 |
+| `password_needs_rehash(encoded, iterations=600000)` | 编码迭代数低于目标返回 `true`；编码坏同样 **throw** |
+| `constant_time_equal(a, b)` | 等长 `string` / `Array[int]` 逐字节累计差异；长度不同立即返回 `false`（长度不属于秘密），参数类型非法时 throw |
+
+- **salt 口径**：编码中的 `saltHex` 是 32 个 ASCII 十六进制字符，PBKDF2 直接以这段文本为 salt 输入；
+  不是先 hex 解码成 16 字节再输入。摘要为 64 个 hex 字符，比较前解码成 32 字节。
+- **迭代数**必须是十进制整数，有效范围 `1..2147483647`（与原生 `i32` 形参一致）；
+  `hash_password` / `password_needs_rehash` 的目标值也在此范围。前导零允许，`0` / 负数 / 溢出均明确报错。
+- **安全边界**：这是 PBKDF2，**不是 Argon2 / bcrypt / scrypt**。每用户独立随机盐可防彩虹表，
+  但不能替代 HTTPS、登录限流、账号枚举防护与强密码策略。不要记录密码或完整编码；
+  验证失败的账号可执行一次虚拟哈希以降低时序枚举风险。
+- **性能实测**（Windows x64，本机，2026-12-12）：默认 600000 次，3 次哈希约
+  **576 / 553 / 538 ms**，对应校验约 **550 / 565 / 537 ms**。部署后按自己的 CPU 与并发重新评估，
+  不要在每请求热路径上重复哈希。
+
+独立测试使用 1000 次迭代，并含 Python `hashlib` 生成的已知向量、随机盐、重哈希、
+畸形/不支持编码抛错及常量时间比较：
+
+```bat
+build\leno.exe build\leno_module\LenoCrypto\test\test_password_hash.leno
+build\leno.exe --check build\leno_module\LenoCrypto\lib\Crypto.leno
+```
 
 ## 设计约定
 

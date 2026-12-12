@@ -1,0 +1,37 @@
+// test_worker_initialize.leno —— 子线程首次初始化 SQLite 不能写跨线程 Ptr 到普通模块槽。
+// 跑：build\leno.exe build\leno_module\LenoSqlite\test\test_worker_initialize.leno
+import threads
+import "sqlite3" as sql
+use sql.Statement
+
+func worker(any ch) {
+    if ch is Channel {
+        var c = ch
+        sql.initialize()
+        var db = sql.openMemory()
+        if not db.isOk() { c.send("open:" + db.errmsg()); return }
+        var rc = db.exec("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (42);")
+        if rc != sql.OK { c.send("exec:" + db.errmsg()); return }
+        var got = 0
+        db.queryWithParams("SELECT x FROM t", [], func(Statement s): bool {
+            got = s.column_int(0)
+            return true
+        })
+        db.close()
+        c.send(got)
+    }
+}
+
+main() {
+    var ch = threads.channel(1)
+    var t = threads.start(worker, ch)
+    var result = ch.receive()
+    t.join()
+    if result is int => n {
+        assert_eq(n, 42, "子线程首次 initialize/open/query 均成功")
+    } else {
+        print("[FAIL] 子线程返回：" + _str(result) + "\n")
+        _exit(1)
+    }
+    print("test_worker_initialize passed")
+}
