@@ -225,8 +225,9 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
     switch (op) {
         case OP_STRUCT_DEF: {
             // ★ 2026-11-10（P3）：字段数是 u16 大端（改自 u8，支持 >255 字段的 struct）
+            // ★ 2026-12-13：方法数同样改为 u16（支持 >255 方法的 struct）
             int fields = dbg_take_u16(chunk, base, &p, &over);
-            int methods = dbg_take_u8(chunk, base, &p, &over);
+            int methods = dbg_take_u16(chunk, base, &p, &over);
             int impls = dbg_take_u8(chunk, base, &p, &over);
             for (int i = 0; i < impls; i++) dbg_take_u16(chunk, base, &p, &over);
             int tps = dbg_take_u8(chunk, base, &p, &over);
@@ -284,6 +285,17 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
                          nm, fields, methods, impls, tps, consts,
                          has_enum_sig ? " 载荷enum=1" : "", over ? " [截断]" : "");
             }
+            break;
+        }
+        // ★ 2026-12-13：跨模块 extend（u16 方法数 + 每项 [u16 名字常量, u16 函数常量]）。
+        //   此前这里没有分支 ⇒ 任何带 OP_STRUCT_EXTEND 的模块反汇编都会从下一条起错位。
+        case OP_STRUCT_EXTEND: {
+            int add_count = dbg_take_u16(chunk, base, &p, &over);
+            for (int i = 0; i < add_count; i++) {
+                dbg_take_u16(chunk, base, &p, &over);
+                dbg_take_u16(chunk, base, &p, &over);
+            }
+            if (desc) snprintf(desc, desc_size, "追加方法=%d%s", add_count, over ? " [截断]" : "");
             break;
         }
         case OP_FACE_DEF: {

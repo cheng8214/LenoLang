@@ -7,17 +7,12 @@
         case AST_EXTEND_DEF: {
             if (!ast->u.extend_def.module_name) break;
 
-            // ★ 2026-11-04：跨模块 extend 的方法数也是 **u8** 编码
-            //   （codegen 的 OP_STRUCT_EXTEND 用 `cw_u8(add_count)` 写方法数）⇒ >255 会被
-            //   截断成 (n & 0xFF)，随后那 256 项元数据被当成字节码 ⇒ 模块反序列化失败 /
-            //   运行期「类型 'BX' 没有方法 'm260'」（实测 260 个方法：--check 全绿，
-            //   运行期只注册前 4 个 ✗）。本地 extend 会被并进 struct，由 struct 的
-            //   method_count 上限检查覆盖 ✓
-            if (ast->u.extend_def.method_count > 255) {
+            // ★ 2026-12-13：方法数 u8 → **u16**（上限 255 → 65535，与 struct 定义头同步）。
+            //   旧实现 1 字节时 >255 会被截断，后面的元数据被当成字节码（运行期只注册前一部分）。
+            if (ast->u.extend_def.method_count > 65535) {
                 error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                    "extend 块里有 %d 个方法，超出上限（最多 255 个）："
-                    "OP_STRUCT_EXTEND 里的方法数是 1 字节，超出会截断（运行期只有前一部分注册，"
-                    "调用后续方法报「类型没有方法」）；请拆成多个 extend 块",
+                    "extend 块里有 %d 个方法，超出上限（最多 65535 个）："
+                    "OP_STRUCT_EXTEND 里的方法数是 u16；请拆成多个 extend 块",
                     ast->u.extend_def.method_count);
                 break;
             }
@@ -496,18 +491,16 @@
                                          "（或把其中一部分状态放到模块级变量 / 另一个结构体里）",
                                          ast->u.struct_def.name, ast->u.struct_def.field_count);
                     }
-                    // 方法数也是 u8 编码：>255 会同样静默截断（struct 体内的方法；extend 的不占这个数）
-                    // ⚠ 本文件的 `extend`（不写模块名）也会**并进 methods**、同样占这个上限；
-                    //   此前处方只说「请用 extend 挂」——而用户往往已经用了 extend（实测 200 个
-                    //   struct 方法 + 100 个同文件 extend ⇒ 报「定义了 300 个方法」却让再写 extend ✗）。
-                    //   真正能绕开该上限的是**跨模块** `extend 模块名.类型`（运行期 OP_STRUCT_EXTEND 追加，
-                    //   实测 200 + 100 跨模块扩展共 300 个方法可正常调用 ✓）。
-                    if (ast->u.struct_def.method_count > 255) {
+                    // ★ 2026-12-13：方法数 u8 → **u16**，上限 255 → 65535（与字段同一套做法）。
+                    //   255 只是编码宽度；方法派发按名字查表（OP_INVOKE_METHOD_TYPED /
+                    //   OP_GET_METHOD 带名字常量），抬宽不影响调用。
+                    //   ⚠ 本文件的 `extend`（不写模块名）会**并进 methods**、同样占这个上限；
+                    //     跨模块 `extend 模块名.类型` 在运行期追加，不占这里。
+                    if (ast->u.struct_def.method_count > 65535) {
                         error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                                         "struct '%s' 定义了 %d 个方法，超出上限（最多 255 个）："
-                                         "方法数在 struct 定义头里是 1 字节；本文件的 `extend`（不写模块名）"
-                                         "也会并进这里、同样占这个上限。请把一部分方法改成**跨模块** "
-                                         "`extend 模块名.类型`（运行期追加，不受此限），或拆成几个 struct",
+                                         "struct '%s' 定义了 %d 个方法，超出上限（最多 65535 个）："
+                                         "方法数在 struct 定义头里是 u16；请拆成几个 struct"
+                                         "（本文件的 `extend` 也会并进这里、同样占这个上限）",
                                          ast->u.struct_def.name, ast->u.struct_def.method_count);
                     }
                     // ★ 2026-11-04：struct 的**关联常量数 / impl 数 / 泛型参数数**也都是 u8 编码

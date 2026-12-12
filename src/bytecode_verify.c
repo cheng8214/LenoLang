@@ -76,8 +76,9 @@ static int spec_scan(const Chunk* c, int p, int end, int checks, int* out) {
 static int scan_struct_def(const Chunk* c, int base, int checks, Cur* k) {
     k->c = c; k->p = base; k->bad = 0;
     // ★ 2026-11-10（P3）：字段数是 u16 大端（改自 u8，为了支持 >255 字段的 struct）
+    // ★ 2026-12-13：方法数同样改为 u16（支持 >255 方法的 struct）
     int fields = cur_u16(k);
-    int methods = cur_u8(k);
+    int methods = cur_u16(k);
     int impls = cur_u8(k);
     for (int i = 0; i < impls && !k->bad; i++) {
         int idx = cur_u16(k);
@@ -598,12 +599,12 @@ static int verify_one(const Chunk* c, int pos, int cap,
             break;
         }
         // ★ 2026-11-02：跨模块 extend（给已存在的 struct 追加方法）
-        //   布局：iABx（Bx = 类型名常量）+ u8 方法数 + 每项 [u16 名字常量, u16 函数常量]
+        //   布局：iABx（Bx = 类型名常量）+ u16 方法数 + 每项 [u16 名字常量, u16 函数常量]
         case OP_STRUCT_EXTEND: {
             CONST_CHK(bx);
             Cur k;
             k.c = c; k.p = pos + 4; k.bad = 0;
-            int add_count = cur_u8(&k);
+            int add_count = cur_u16(&k);
             for (int i = 0; i < add_count && !k.bad; i++) {
                 int mn_idx = cur_u16(&k);
                 if (checks) ck_const(&k, mn_idx);

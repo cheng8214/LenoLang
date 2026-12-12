@@ -19,7 +19,10 @@
         //   cw_u16(field_count) 对称；抬宽是为了支持 >255 字段的 struct（配合 OP_*_FIELD_W）。
         int field_count = ((int)p[0] << 8) | (int)p[1];
         p += 2;
-        uint8_t method_count = *p++;
+        // ★ 2026-12-13：方法数 u8 → u16（大端），与 codegen_stmt.c 的 cw_u16(method_count) 对称。
+        //   抬宽不改变派发：方法调用按名字查表，不受 255 限制。
+        int method_count = ((int)p[0] << 8) | (int)p[1];
+        p += 2;
 
         ObjStructDef* def = struct_def_new(sname->chars, field_count, method_count);
         if (unlikely(!def)) {
@@ -277,7 +280,9 @@
         ObjString* sname = (ObjString*)val_as_obj(name_val);
 
         uint8_t* p = frame->ip;
-        uint8_t add_count = *p++;
+        // ★ 2026-12-13：方法数 u8 → u16（大端），与 codegen_stmt.c 的 cw_u16(real) 对称。
+        int add_count = ((int)p[0] << 8) | (int)p[1];
+        p += 2;
 
         ObjStructDef* def = struct_def_find(sname->chars);
         if (unlikely(!def)) {

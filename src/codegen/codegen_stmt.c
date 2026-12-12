@@ -2937,7 +2937,12 @@ static void gen_struct_def(CodeGen* gen, Ast* ast) {
     //   ⚠ 读取侧必须同步：VM 的 11_struct_face_enum.inc（OP_STRUCT_DEF）与
     //     debug.c 的 decode_trailing / bytecode_verify.c 的 scan_struct_def。
     cw_u16(gen, ast->u.struct_def.field_count, ast->line);
-    cw_u8(gen, method_count, ast->line);
+    // ★ 2026-12-13：方法数 u8 → **u16**（大端）。255 只是编码宽度，不是 VM 限制：
+    //   方法调用按**名字**查表（OP_INVOKE_METHOD_TYPED / OP_GET_METHOD 带名字常量），
+    //   抬宽只让定义头多 1 字节，运行期零成本。读取侧必须同步：VM 的
+    //   11_struct_face_enum.inc、debug.c 的 decode_trailing、bytecode_verify.c 的
+    //   scan_struct_def / OP_STRUCT_EXTEND（漏改会让整条字节码流错位）。
+    cw_u16(gen, method_count, ast->line);
 
     // impl 声明的 face 名
     cw_u8(gen, ast->u.struct_def.impl_count, ast->line);
@@ -3568,7 +3573,7 @@ void gen_array_add_by_symbol(CodeGen* gen, Symbol* var_sym, Ast* arg_ast, int ne
 // ============================================================================
 // 跨模块 extend（2026-11-02，设计见 LenoDocsSrc/site/struct_extend_设计草案.html 第 12 节）
 // ----------------------------------------------------------------------------
-// 发 `OP_STRUCT_EXTEND`（iABx：Bx = 类型名常量；后跟 u8 方法数 + 每项 [u16 名字, u16 函数]）。
+// 发 `OP_STRUCT_EXTEND`（iABx：Bx = 类型名常量；后跟 u16 方法数 + 每项 [u16 名字, u16 函数]）。
 //   同文件的 extend **不走这里**：语义阶段已把方法并进目标 struct 的 methods 数组，
 //   按普通 struct 方法编译（零改动搬运 ✓）。
 //   跨模块时方法体在本模块编译，运行期由 VM 追加进目标 class —— 方法调用走
@@ -3604,10 +3609,10 @@ static void gen_struct_extend(CodeGen* gen, Ast* ast) {
     }
     dce_set_method_owner(NULL);
 
-    // ★ 2026-11-04：OP_STRUCT_EXTEND 的方法数是 u8 ⇒ >255 会被截断（并让后面的元数据被
-    //   当成字节码）。语义层已报错（visit_type_def 的 AST_EXTEND_DEF 分支）——
-    //   这里再兜一道，确保不会写出**损坏的字节码**（实测 260 个方法 ⇒ 运行期反序列化失败）
-    if (real > 255) {
+    // ★ 2026-12-13：OP_STRUCT_EXTEND 的方法数 u8 → **u16**（与 struct 定义头同步）。
+    //   旧限 255 只是编码宽度；方法调用按名字查表，抬宽不影响派发。
+    //   这里仍兜一道，确保不会写出**损坏的字节码**（超出 u16 语义层已报错）。
+    if (real > 65535) {
         free(name_consts);
         free(fn_consts);
         return;
@@ -3618,7 +3623,7 @@ static void gen_struct_extend(CodeGen* gen, Ast* ast) {
                                  (int)strlen(ast->u.extend_def.type_name));
         int type_const = make_constant(gen, val_obj((Object*)tn));
         reg_encode_iABx(gen->chunk, OP_STRUCT_EXTEND, 0, type_const, ast->line);
-        cw_u8(gen, (int)real, ast->line);
+        cw_u16(gen, (int)real, ast->line);
         for (int i = 0; i < real; i++) {
             cw_u16(gen, name_consts[i], ast->line);
             cw_u16(gen, fn_consts[i], ast->line);
