@@ -114,8 +114,9 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri Color gutterText = #858585FF         // 行号颜色
     // ★ 2026-12-11：书签行（行号栏左侧小方块）+ 行号栏点击回调 —— 书签/断点这类
     //   "行级标记"原来只能应用在编辑器外面维护，画不到沟槽里。空数组 = 老行为不变 ✓
-    // ⚠ 这三个字段是**公有**的：Edit 的方法数已顶到上限（255），书签 API 因此做成
+    // ⚠ 这三个字段是**公有**的：书签 API 当初因为 Edit 的方法数顶到 255 上限，做成了
     //   模块级自由函数（见文件末尾 set_marks/edit_on_gutter），自由函数不占 struct 方法名额。
+    //   （2026-12-13 起方法数上限已抬到 65535；这些自由函数保留是为了不破坏已发布的 API）
     Array[int] marks = []
     Color markColor = #F59E0BFF
     func(int, int):void onGutter = null   // (逻辑行, 鼠标键 1/2)
@@ -2357,7 +2358,7 @@ _drawBorder = opts.get("border", true)
                     }
                 }
                 // ★ 2026-12-11：行号栏其余位置点了就交给应用（书签/断点），不动光标
-                //   （内联而不是抽方法：Edit 的方法数已到 255 上限，见字段区注释）
+                //   （当时为避开 Edit 的 255 方法上限而内联；2026-12-13 起上限 65535，保留现状）
                 if onGutter != null and multiline and showLineNumbers {
                     if emy >= y and emy <= y + h {
                         float gw0 = gutter_w()
@@ -4614,9 +4615,10 @@ export func createEdit(Dict opts): Edit {
 
 
 // ==================== 行级标记（书签）—— 模块级 API ★ 2026-12-11 ====================
-// 为什么不做成 Edit 的方法：Edit 的方法数已经顶到 struct 上限（255），再加一个就编译不过
+// 当初为什么不做成 Edit 的方法：Edit 的方法数已顶到 struct 上限（255），再加就编译不过
 //   （报 "struct 'Edit' 定义了 258 个方法，超出上限"）。自由函数不占这个名额；
 //   应用通过 SDL3.edit_set_marks() / SDL3.edit_on_gutter() 调用，效果等价。
+// ★ 2026-12-13 起方法数上限已抬到 65535（u16）；这些自由函数**保留**，避免改已发布的 API。
 export func set_marks(Edit e, Array[int] ls) {
     e.marks = ls
     core.markFrameRedraw()
