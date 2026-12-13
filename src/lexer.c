@@ -360,14 +360,24 @@ static Token read_raw_string(Lexer* lex) {
 
 // 读取**原始**插值字符串片段（`$@"..."`）
 //   规则与 `@"..."` 一致：`\` 不转义、`""` 表示一个字面引号；
-//   另外 `{` 开启插值（与普通 `$"..."` 相同）。
+//   另外 `{` 开启插值（与普通 `$"..."` 相同），`{{` 表示一个字面 `{`（2026-12-13）。
+//   为什么需要 `{{`：原始字符串里 `\` 不转义 ⇒ 写内联 CSS/JS 时没有任何办法输出字面左花括号，
+//   只能退回 `@"..."` + 变量拼接，那正是 `$@"..."` 想避免的手工拼接 ✗
+//   `}` 不需要成对：`}` 只在插值表达式里才有闭合含义，片段里出现多少个都是字面量。
 static Token read_interp_raw_part(Lexer* lex) {
     Token tok = make_token(lex, TOK_INTERP_RAW_PART);
     const char* start = lex->src + lex->pos;
 
     while (peek(lex) != '\0') {
         char c = peek(lex);
-        if (c == '{') break;                 // 插值开始
+        if (c == '{') {
+            if (peek_next(lex) == '{') {     // {{ ⇒ 一个字面 {，不是插值开始
+                advance(lex);
+                advance(lex);
+                continue;
+            }
+            break;                           // 单个 { ⇒ 插值开始
+        }
         if (c == '"') {
             if (peek_next(lex) == '"') {     // "" ⇒ 一个字面引号，继续读
                 advance(lex);
@@ -384,7 +394,7 @@ static Token read_interp_raw_part(Lexer* lex) {
     return tok;
 }
 
-// 读取插值字符串片段（到 { 或 " 为止）
+// 读取插值字符串片段（到 { 或 " 为止；`{{` 是字面 `{`）
 static Token read_interp_part(Lexer* lex) {
     Token tok = make_token(lex, TOK_INTERP_PART);
     const char* start = lex->src + lex->pos;
@@ -394,7 +404,14 @@ static Token read_interp_part(Lexer* lex) {
         if (c == '\\') {
             advance(lex);
             if (peek(lex) != '\0') advance(lex);
-        } else if (c == '"' || c == '{') {
+        } else if (c == '{') {
+            if (peek_next(lex) == '{') {     // {{ ⇒ 一个字面 {（与 $@"..." 同口径）
+                advance(lex);
+                advance(lex);
+                continue;
+            }
+            break;                           // 单个 { ⇒ 插值开始
+        } else if (c == '"') {
             break;
         } else {
             advance(lex);
@@ -925,6 +942,12 @@ void lexer_next(Lexer* lex) {
         }
         // 检查是否是表达式开始
         if (c == '{') {
+            // `{{` 不是插值开始，而是片段里的字面 `{`（2026-12-13）：
+            //   交回片段读取函数，让它把这两个花括号一起收进片段（parser 再折叠成一个）。
+            if (peek_next(lex) == '{') {
+                lex->current = lex->in_interp_raw ? read_interp_raw_part(lex) : read_interp_part(lex);
+                return;
+            }
             advance(lex);
             lex->in_expr = 1;
             lex->brace_depth = 1;

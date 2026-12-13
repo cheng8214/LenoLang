@@ -454,6 +454,26 @@ static Ast* parse_interp_format_spec(Parser* p, Ast* expr) {
     return expr;
 }
 
+// `$"..."` / `$@"..."` 片段里的 `{{` ⇒ 一个字面 `{`、`}}` ⇒ 一个字面 `}`（2026-12-13）。
+//   词法层已经把成对花括号收进同一个片段（不当作插值开始/结束），这里做原地折叠。
+//   为什么加：原始字符串 `\` 不转义 ⇒ 之前根本写不出字面 `{`，
+//   内联 <style>/<script> 模板只能退回 `@"..."` + 手工拼接，`$@"..."` 的价值就没了。
+//   口径与 C# / Python 的插值串一致（成对 ⇒ 一个）；`s }}` 原本是两个字面 `}`，
+//   全仓检查过没有 `$"..."` 依赖这种写法，所以对称折叠是安全的。
+static void collapse_double_braces(char* s, int* len) {
+    int r = 0, w = 0;
+    while (r < *len) {
+        if (r + 1 < *len && ((s[r] == '{' && s[r + 1] == '{') || (s[r] == '}' && s[r + 1] == '}'))) {
+            s[w++] = s[r];
+            r += 2;
+        } else {
+            s[w++] = s[r++];
+        }
+    }
+    s[w] = '\0';
+    *len = w;
+}
+
 // 解析插值字符串: $"hello {name} world {a + b}"
 Ast* parse_interp_string(Parser* p) {
     int line = p->lex.current.line;
@@ -491,6 +511,10 @@ Ast* parse_interp_string(Parser* p) {
             } else {
                 text = process_escape_sequences(p->lex.current.text, p->lex.current.len, &processed_len,
                                                 p->lex.current.line, p->lex.current.column);
+            }
+            // `{{` ⇒ 一个字面 `{`：放在转义处理之后，`$"..."` 与 `$@"..."` 同一套语义。
+            if (text != NULL && processed_len > 0) {
+                collapse_double_braces(text, &processed_len);
             }
 
             if (processed_len > 0) {
