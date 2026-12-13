@@ -21,8 +21,8 @@ static int read_ident(const char* text, int max_len, const char** end) {
 
 // 解析一个基本类型名（int/float/string/bool 等内置类型 或 自定义 struct 名）
 static TypeInfo* parse_simple_type_str(const char* s, int len) {
-    char buf[64];
-    int n = len < 63 ? len : 63;
+    char buf[MOD_MAX_NAMES + 1];
+    int n = len < MOD_MAX_NAMES ? len : MOD_MAX_NAMES;
     memcpy(buf, s, n);
     buf[n] = '\0';
     
@@ -116,12 +116,12 @@ static TypeInfo* parse_type_from_string_inner(const char** p) {
     // 读标识符
     const char* name_start = *p;
     const char* name_end;
-    int name_len = read_ident(name_start, 64, &name_end);
+    int name_len = read_ident(name_start, MOD_MAX_NAMES, &name_end);
     if (name_len == 0) return NULL;
     
     // 检查是否是 func 类型（函数类型：func(params):return_type）
-    char ident_buf[65];
-    int copy_len = name_len < 64 ? name_len : 64;
+    char ident_buf[MOD_MAX_NAMES + 1];
+    int copy_len = name_len < MOD_MAX_NAMES ? name_len : MOD_MAX_NAMES;
     memcpy(ident_buf, name_start, copy_len);
     ident_buf[copy_len] = '\0';
     
@@ -193,7 +193,7 @@ static TypeInfo* parse_type_from_string_inner(const char** p) {
     if (**p == '[') {
         // 保存标识符用于判断是否是 Array/Dict
         char ident[MOD_MAX_NAMES + 1];
-        int copy_len = name_len < 64 ? name_len : 64;
+        int copy_len = name_len < MOD_MAX_NAMES ? name_len : MOD_MAX_NAMES;
         memcpy(ident, name_start, copy_len);
         ident[copy_len] = '\0';
 

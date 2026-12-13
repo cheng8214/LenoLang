@@ -26,7 +26,7 @@ extern int normalize_path(char* path, int max_len);
 // 注：数量增长型上限（类型数/方法数/字段数/枚举成员数/clib 函数数等）
 // 已全部改为动态数组，不再使用固定上限（修复符号被静默截断的 bug）。
 // 以下仅保留"语言设计型"限制：超限时通过 error_add 报编译错误（而非静默丢弃）。
-#define MOD_MAX_NAMES         64   // 标识符/名称缓冲区长度
+#define MOD_MAX_NAMES        256   // 类型名解析缓冲（对齐 MAX_NAME_LEN 255；2026-12-13 由 64 抬宽）
 #define MOD_MAX_TYPE_STR     256   // 类型字符串缓冲区长度
 #define MOD_MAX_PARAMS        64   // 单函数最大参数数
 #define MOD_MAX_TYPE_PARAMS   16   // 单类型最大泛型参数数

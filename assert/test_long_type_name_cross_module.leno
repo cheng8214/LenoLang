@@ -1,0 +1,31 @@
+// test_long_type_name_cross_module.leno —— >63 字符 struct 名 + export alias 的跨模块解析（2026-12-13）
+//
+// 旧实现：依赖模块的 `export alias X = <类型>` 由 parser_module.c 扫源码后交给
+//   parse_type_from_string，而它内部用 read_ident(..., 64) / char buf[64]
+//   ⇒ 类型名超过 63 字符被截断，调用方 `use dep.X` 拿到的是"另一个名字的 struct"
+//   （表现为类型对不上 / 字段访问找不到字段）。
+// 现在 MOD_MAX_NAMES 64 → 256（对齐 MAX_NAME_LEN 255），这里钉住"66 字符 + alias 能跑"。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_long_type_name")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    // 66 个字符：LongStructName_(15) + 26 + _ + 10 + _ + 13
+    var tn = "LongStructName_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_abcdefghijklm"
+    files.write(dirs.join(work, "base.leno"),
+        "export struct " + tn + " {\n    int v = 7\n}\n\nexport alias LongAlias = " + tn + "\n\nexport func make_it(): LongAlias {\n    return new " + tn + "()\n}\n")
+
+    // 包装模块：use 导入别名 —— 这条会扫描 base 的 export alias 并解析长类型名
+    files.write(dirs.join(work, "wrapper.leno"),
+        "import \"base.leno\" as b\n\nuse b.LongAlias\n\nexport func make_wrapped(): LongAlias {\n    return b.make_it()\n}\n")
+
+    var mainf = dirs.join(work, "use.leno")
+    files.write(mainf,
+        "import \"wrapper.leno\" as w\n\nmain() {\n    var x = w.make_wrapped()\n    print(_str(x.v))\n}\n")
+    ce.expect_ok(mainf, ">63 字符类型名的 export alias 跨模块 use 不应被截断", "7")
+}

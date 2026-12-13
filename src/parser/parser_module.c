@@ -309,17 +309,20 @@ Ast* parse_import_stmt(Parser* p) {
                                                         const char* dn_start = ds;
                                                         while (*ds && (isalnum((unsigned char)*ds) || *ds == '_')) ds++;
                                                         int dn_len = (int)(ds - dn_start);
-                                                        if (dn_len > 0 && dn_len < 64) {
-                                                            char dn[64];
+                                                        // ★ 2026-12-13：别名名缓冲 64 → 256（对齐 MAX_NAME_LEN 255）
+                                                        if (dn_len > 0 && dn_len < 256) {
+                                                            char dn[256];
                                                             memcpy(dn, dn_start, dn_len);
                                                             dn[dn_len] = '\0';
                                                             while (*ds && (*ds == ' ' || *ds == '\t')) ds++;
                                                             if (*ds == '=') {
                                                                 ds++;
                                                                 while (*ds && (*ds == ' ' || *ds == '\t')) ds++;
-                                                                char dt_str[256] = {0};
+                                                                // ★ 2026-12-13：类型串缓冲 256 → 1024
+                                                                //   （类型名本身已可到 255，容器如 Array[<长名>] 会超 256）
+                                                                char dt_str[1024] = {0};
                                                                 int dti = 0;
-                                                                while (*ds && dti < 255 && *ds != '\n' && *ds != '\r' &&
+                                                                while (*ds && dti < 1023 && *ds != '\n' && *ds != '\r' &&
                                                                        *ds != ';' && *ds != '{' && *ds != '/') {
                                                                     if (!(*ds == '_' || isalnum((unsigned char)*ds) ||
                                                                           *ds == '[' || *ds == ']' || *ds == ',' ||
