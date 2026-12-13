@@ -202,7 +202,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 | `push(v)` / `push_all(Array[T])` | 入栈 |
 | `pop(): T` | 出栈；**空栈抛错** |
 | `peek(): T` | 看栈顶；空栈抛错 |
-| `len()` / `is_empty()` / `clear()` | |
+| `len()` / `is_empty()` / `clear()` | 元素个数 / 是否为空 / 清空栈 |
 | `to_array(): Array[T]` | 栈底 → 栈顶的**副本**（改它不影响栈） |
 | `at(i): T` | 按逻辑下标看元素（0 = 栈底）；越界抛错 |
 
@@ -216,7 +216,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 | `pop(): T` | 出队（头部）；**空队列抛错** |
 | `pop_n(n): Array[T]` | 一次出队 n 个（按出队顺序）；`n < 1` 或超过剩余 ⇒ 抛错（不静默少给） |
 | `peek(): T` | 看队首 |
-| `len()` / `is_empty()` / `clear()` | |
+| `len()` / `is_empty()` / `clear()` | 元素个数 / 是否为空 / 清空队列 |
 | `to_array(): Array[T]` | 队首 → 队尾的副本（扣掉已出队的空洞） |
 | `at(i): T` | 按逻辑下标看元素（0 = 队首）；越界抛错 |
 | `remove_at(i): T` | 摘掉第 i 个（**O(n)**；按条件取走一条时用，纯 FIFO 出队仍用 `pop()`） |
@@ -235,7 +235,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 | `peek_front(): T` / `peek_back(): T` | 两端看一眼；空队列抛错 |
 | `at(i): T` / `set(i, v)` | 逻辑下标（0 = 队首）；越界抛错 |
 | `remove_at(i): T` | 摘掉第 i 个（**O(n)**，给"按条件取走一条"的队列用） |
-| `len()` / `is_empty()` / `clear()` / `to_array()` | |
+| `len()` / `is_empty()` / `clear()` / `to_array()` | 元素个数 / 是否为空 / 清空 / 队首→队尾的副本 |
 
 实现是**两段式**：`f` 反向存前半段、`b` 正向存后半段（`b` 的头偏移 `bh` 做惰性压缩）。
 两端 push 都是 O(1)；`pop_back` 遇到 `b` 空了就把 `f` 整体倒进 `b`（每个元素一辈子
@@ -248,7 +248,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 |---|---|
 | `cmp: func(T, T):int` | 比较器字段，构造时给（`new ct.PriorityQueue[int](cmp = …)`）；`null` ⇒ 全相等 ⇒ 退化成 FIFO |
 | `push(v)` / `pop(): T` / `top(): T` | 入堆 / 出堆 / 看堆顶；**空堆 pop/top 抛错** |
-| `len()` / `is_empty()` / `clear()` | |
+| `len()` / `is_empty()` / `clear()` | 元素个数 / 是否为空 / 清空堆 |
 | `to_array(): Array[T]` | **堆序**（只保证父优于子），不是出队顺序 |
 | `drain_sorted(): Array[T]` | 依次弹出全部 ⇒ 真实出队顺序（用完堆为空） |
 
@@ -264,7 +264,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 | `get(k, default): V` | 命中会提升为最近使用；缺失返回默认值 |
 | `peek(k, default): V` | 命中**不提升**访问序（批量只读用它，省掉搬移） |
 | `keys(): Array[string]` | 现存 key，最久未使用 → 最近使用 |
-| `has(k)` / `remove(k)` / `len()` / `capacity()` | |
+| `has(k)` / `remove(k)` / `len()` / `capacity()` | 是否含 key / 删除 key / 当前条数 / 容量上限 |
 | `set_capacity(n): Array[string]` | 调小立即淘汰到新上限，返回被淘汰的 key；`n < 1` 抛错 |
 | `on_evict: func(string, V):void` | 淘汰回调（见下） |
 | `clear()` | 清空；挂了 `on_evict` 就逐条通知 |
@@ -277,7 +277,7 @@ warning: [遍历中修改容器] for 循环体里对正在遍历的容器 'st' �
 | `get(k, default): V` | 命中打一个"最近用过"位（O(1)）；缺失返回默认值 |
 | `peek(k, default): V` | 只读，连"最近用过"位都不动 |
 | `keys(): Array[string]` | 现存 key（**环序**，不是访问序） |
-| `has(k)` / `remove(k)` / `len()` / `capacity()` / `clear()` | |
+| `has(k)` / `remove(k)` / `len()` / `capacity()` / `clear()` | 是否含 key / 删除 key / 当前条数 / 容量上限 / 清空 |
 | `set_capacity(n): Array[string]` | **只支持调大**；缩容抛错（定长环要重建，见下） |
 | `on_evict: func(string, V):void` | 淘汰回调（见下） |
 
