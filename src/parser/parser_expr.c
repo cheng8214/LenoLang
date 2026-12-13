@@ -504,18 +504,24 @@ Ast* parse_interp_string(Parser* p) {
         //   TOK_INTERP_RAW_PART = `$@"..."` 里的原始片段：**不处理 \ 转义**，只把 `""` 折叠成 `"`
         if (p->lex.current.type == TOK_INTERP_PART
             || p->lex.current.type == TOK_INTERP_RAW_PART) {
+            // ★ 2026-12-13：先在**源片段**上折叠字面 `{{`/`}}`，再走转义 / 原始串处理。
+            //   顺序很关键：`$"\u007B\u007B"` 必须输出 `{{`（转义产物不是字面花括号，
+            //   不能参与折叠）；若放在转义之后，会把两个转义出来的 `{` 折成一个（实测 ✗）。
+            char* folded = NULL;
+            int folded_len = p->lex.current.len;
+            if (p->lex.current.text && folded_len > 0) {
+                folded = copy_string(p->lex.current.text, folded_len);
+                if (folded) collapse_double_braces(folded, &folded_len);
+            }
             int processed_len;
             char* text;
             if (p->lex.current.type == TOK_INTERP_RAW_PART) {
-                text = process_raw_string(p->lex.current.text, p->lex.current.len, &processed_len);
+                text = process_raw_string(folded ? folded : p->lex.current.text, folded_len, &processed_len);
             } else {
-                text = process_escape_sequences(p->lex.current.text, p->lex.current.len, &processed_len,
+                text = process_escape_sequences(folded ? folded : p->lex.current.text, folded_len, &processed_len,
                                                 p->lex.current.line, p->lex.current.column);
             }
-            // `{{` ⇒ 一个字面 `{`：放在转义处理之后，`$"..."` 与 `$@"..."` 同一套语义。
-            if (text != NULL && processed_len > 0) {
-                collapse_double_braces(text, &processed_len);
-            }
+            free(folded);
 
             if (processed_len > 0) {
                 // 扩展数组
