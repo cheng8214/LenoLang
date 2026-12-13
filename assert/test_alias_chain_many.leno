@@ -1,0 +1,33 @@
+// test_alias_chain_many.leno —— 依赖模块导出 >32 个 alias 时的链式解析（2026-12-13）
+//
+// 旧实现：parser_module.c 扫描依赖的 `export alias` 时用固定 `dep_aliases[32]`，
+//   第 33 个起不登记 ⇒ `export alias A34 = A33` 里的 A33 查不到，被当成 struct A33。
+// 现在改成按需翻倍的动态数组，这里钉住"40 个链式 alias 能解析"。
+// 注：当前 `use` 的主解析路径会先走模块符号表，这段文本扫描是兜底支路 ——
+//   实测旧二进制在简单用例上也能过，所以本用例主要是覆盖 40 条链式 alias 与防回归。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_alias_chain_many")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    var base = "export alias A1 = int\n"
+    var i = 2
+    while i <= 40 {
+        base = base + "export alias A" + _str(i) + " = A" + _str(i - 1) + "\n"
+        i = i + 1
+    }
+    files.write(dirs.join(work, "chain_base.leno"), base)
+
+    files.write(dirs.join(work, "chain_wrapper.leno"),
+        "import \"chain_base.leno\" as b\n\nuse b.A40\n\nexport func w(): A40 {\n    return 7\n}\n")
+
+    var mainf = dirs.join(work, "chain_main.leno")
+    files.write(mainf,
+        "import \"chain_wrapper.leno\" as w\n\nmain() {\n    print(_str(w.w()))\n}\n")
+    ce.expect_ok(mainf, "40 个链式 export alias（旧 32 上限之上）应能解析", "7")
+}

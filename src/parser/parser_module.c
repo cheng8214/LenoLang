@@ -293,8 +293,12 @@ Ast* parse_import_stmt(Parser* p) {
                                         char* dep_source = read_module_file(dep_base_path, current_parse_file);
                                         if (dep_source) {
                                             // 扫描依赖模块的 export alias
-                                            struct { char* name; TypeInfo* type; } dep_aliases[32] = {{0}};
+                                            // ★ 2026-12-13：动态扩容（原来固定 32 个，第 33 个 export alias
+                                            //   起不登记 ⇒ `export alias B = A` 的链式解析会把 A 当 struct，
+                                            //   调用方 use 到它时报类型不匹配）。
+                                            struct { char* name; TypeInfo* type; }* dep_aliases = NULL;
                                             int dep_cnt = 0;
+                                            int dep_cap = 0;
                                             char* ds = dep_source;
                                             while (*ds) {
                                                 while (*ds && (*ds == ' ' || *ds == '\t' || *ds == '\n' || *ds == '\r')) ds++;
@@ -349,7 +353,14 @@ Ast* parse_import_stmt(Parser* p) {
                                                                     }
                                                                     if (!dt_ptr) dt_ptr = parse_type_from_string(dt_str);
                                                                     if (dt_ptr) {
-                                                                        if (dep_cnt < 32) {
+                                                                        // ★ 2026-12-13：容量翻倍，不设上限
+                                                                        if (dep_cnt == dep_cap) {
+                                                                            int new_cap = dep_cap > 0 ? dep_cap * 2 : 8;
+                                                                            void* grown = realloc(dep_aliases,
+                                                                                sizeof(*dep_aliases) * (size_t)new_cap);
+                                                                            if (grown) { dep_aliases = grown; dep_cap = new_cap; }
+                                                                        }
+                                                                        if (dep_cnt < dep_cap) {
                                                                             dep_aliases[dep_cnt].name = strdup(dn);
                                                                             dep_aliases[dep_cnt].type = type_copy(dt_ptr);
                                                                             dep_cnt++;
@@ -379,6 +390,7 @@ Ast* parse_import_stmt(Parser* p) {
                                                 free(dep_aliases[da].name);
                                                 type_free(dep_aliases[da].type);
                                             }
+                                            free(dep_aliases);   // 2026-12-13：动态数组
                                             free(dep_source);
                                         }
                                         break; // 找到匹配的 import，停止查找
