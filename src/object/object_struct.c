@@ -9,10 +9,13 @@
 // 结构体定义表（线程局部）
 // ============================================================================
 
-#define MAX_STRUCT_DEFS 256
+// ★ 2026-12-13：定义表改**动态扩容**（原来固定 256）。256 是运行期硬上限，
+//   大项目（LenoSDL3 + 应用）迟早撞上，撞上时只有一行“数量超过上限”且丢掉新定义。
+#define SD_INITIAL_CAPACITY 16
 
-static THREAD_LOCAL ObjStructDef* struct_def_table[MAX_STRUCT_DEFS];
+static THREAD_LOCAL ObjStructDef** struct_def_table = NULL;
 static THREAD_LOCAL int struct_def_count = 0;
+static THREAD_LOCAL int struct_def_capacity = 0;
 
 // ----------------------------------------------------------------------------
 // 名字 → 定义 的桶索引（S2/性能，2026-09-16）：把 *_def_find* 从 O(定义数) 降到 O(1)
@@ -24,7 +27,7 @@ static THREAD_LOCAL int struct_def_count = 0;
 // 桶内第一个就是过去线性扫描时先遇到的那个。
 // 覆盖替换（struct_def_replace）**不需要**动索引 —— 它只在同名分支发生（调用方保证），
 // 槽位号与名字都不变，桶里那条记录指的仍是同一个名字。
-// 桶数取 2 × MAX_STRUCT_DEFS ⇒ 负载因子 ≤ 0.5，桶内链平均 1~2 条。
+// 桶数固定 512（定义表已改为动态增长；超过 512 个定义后桶内链变长，正确性不变、只是略慢）。
 #define STRUCT_DEF_NAME_BUCKETS 512
 
 // 表很小时**线性扫描更快**：走桶要先算哈希、再两级依赖加载（桶 → 槽位 → 名字）。
@@ -39,7 +42,7 @@ static THREAD_LOCAL int struct_def_count = 0;
 // 编码：0 = 空；i + 1 = 表下标 i（静态存储零初始化即"空"，无需显式初始化）
 static THREAD_LOCAL int sd_bucket_head[STRUCT_DEF_NAME_BUCKETS];
 static THREAD_LOCAL int sd_bucket_tail[STRUCT_DEF_NAME_BUCKETS];
-static THREAD_LOCAL int sd_chain_next[MAX_STRUCT_DEFS];
+static THREAD_LOCAL int* sd_chain_next = NULL;   // 与 struct_def_table 同容量
 
 static uint32_t sd_name_hash(const char* s) {
     uint32_t h = 2166136261u;   // FNV-1a
@@ -90,6 +93,26 @@ static int sd_hash_next_same(int i, const char* name) {
         if (n && strcmp(n, name) == 0) return i;
     }
     return -1;
+}
+
+// 扩容定义表与链数组到至少 need 项（翻倍增长；链数组新增槽位清零）。
+// 两张数组必须同容量：sd_chain_next[i] 与 struct_def_table[i] 一一对应。
+static int sd_ensure_capacity(int need) {
+    if (need <= struct_def_capacity) return 1;
+    int cap = struct_def_capacity > 0 ? struct_def_capacity : SD_INITIAL_CAPACITY;
+    while (cap < need) cap *= 2;
+
+    ObjStructDef** grown = (ObjStructDef**)realloc(
+        struct_def_table, sizeof(ObjStructDef*) * (size_t)cap);
+    if (!grown) return 0;
+    struct_def_table = grown;
+
+    int* chain = (int*)realloc(sd_chain_next, sizeof(int) * (size_t)cap);
+    if (!chain) return 0;   // 表已扩、容量未提交：count 没变，下次重试即可
+    sd_chain_next = chain;
+    for (int i = struct_def_capacity; i < cap; i++) sd_chain_next[i] = 0;
+    struct_def_capacity = cap;
+    return 1;
 }
 
 // ============================================================================
@@ -297,8 +320,8 @@ static void struct_def_replace(int i, ObjStructDef* def) {
 }
 
 void struct_def_register(ObjStructDef* def) {
-    if (struct_def_count >= MAX_STRUCT_DEFS) {
-        error_add_at_fmt(ERR_RUNTIME, 0, 0, "结构体定义数量超过上限");
+    if (!sd_ensure_capacity(struct_def_count + 1)) {
+        error_add_at_fmt(ERR_RUNTIME, 0, 0, "结构体定义表扩容失败");
         return;
     }
 
@@ -597,10 +620,10 @@ void struct_def_mark_all(void) {
 // enum 定义表（运行时全局）
 // ============================================================================
 
-#define MAX_ENUM_DEFS 256
-
-static THREAD_LOCAL ObjEnumDef* enum_def_table[MAX_ENUM_DEFS];
+// ★ 2026-12-13：enum 定义表同样改动态扩容（原固定 256）
+static THREAD_LOCAL ObjEnumDef** enum_def_table = NULL;
 static THREAD_LOCAL int enum_def_count = 0;
+static THREAD_LOCAL int enum_def_capacity = 0;
 
 // ============================================================================
 // enum 定义操作
@@ -637,10 +660,23 @@ int enum_def_lookup_member_value(ObjEnumDef* def, const char* name, int64_t* out
     return 0;
 }
 
+// 扩容 enum 定义表（翻倍）
+static int enum_def_ensure_capacity(int need) {
+    if (need <= enum_def_capacity) return 1;
+    int cap = enum_def_capacity > 0 ? enum_def_capacity : SD_INITIAL_CAPACITY;
+    while (cap < need) cap *= 2;
+    ObjEnumDef** grown = (ObjEnumDef**)realloc(
+        enum_def_table, sizeof(ObjEnumDef*) * (size_t)cap);
+    if (!grown) return 0;
+    enum_def_table = grown;
+    enum_def_capacity = cap;
+    return 1;
+}
+
 // 注册 enum 定义
 void enum_def_register(ObjEnumDef* def) {
-    if (enum_def_count >= MAX_ENUM_DEFS) {
-        error_add_at_fmt(ERR_RUNTIME, 0, 0, "enum 定义数量超过上限");
+    if (!enum_def_ensure_capacity(enum_def_count + 1)) {
+        error_add_at_fmt(ERR_RUNTIME, 0, 0, "enum 定义表扩容失败");
         return;
     }
 

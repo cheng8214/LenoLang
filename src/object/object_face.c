@@ -1,9 +1,9 @@
 #include "include/lenolang.h"
 
-#define MAX_FACE_DEFS 256
-
-static THREAD_LOCAL ObjFaceDef* face_def_table[MAX_FACE_DEFS];
+// ★ 2026-12-13：face 定义表改动态扩容（原固定 256）
+static THREAD_LOCAL ObjFaceDef** face_def_table = NULL;
 static THREAD_LOCAL int face_def_count = 0;
+static THREAD_LOCAL int face_def_capacity = 0;
 
 ObjFaceDef* face_def_new(const char* name, int method_count) {
     ObjFaceDef* def = (ObjFaceDef*)gc_alloc(sizeof(ObjFaceDef), OBJ_FACE_DEF);
@@ -49,9 +49,22 @@ static int face_def_same_shape(ObjFaceDef* a, ObjFaceDef* b) {
     return 1;
 }
 
+// 扩容 face 定义表（翻倍）
+static int face_def_ensure_capacity(int need) {
+    if (need <= face_def_capacity) return 1;
+    int cap = face_def_capacity > 0 ? face_def_capacity : 16;
+    while (cap < need) cap *= 2;
+    ObjFaceDef** grown = (ObjFaceDef**)realloc(
+        face_def_table, sizeof(ObjFaceDef*) * (size_t)cap);
+    if (!grown) return 0;
+    face_def_table = grown;
+    face_def_capacity = cap;
+    return 1;
+}
+
 void face_def_register(ObjFaceDef* def) {
-    if (face_def_count >= MAX_FACE_DEFS) {
-        error_add_at_fmt(ERR_RUNTIME, 0, 0, "face 定义数量超过上限");
+    if (!face_def_ensure_capacity(face_def_count + 1)) {
+        error_add_at_fmt(ERR_RUNTIME, 0, 0, "face 定义表扩容失败");
         return;
     }
 

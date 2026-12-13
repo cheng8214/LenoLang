@@ -1,0 +1,43 @@
+// test_type_def_table_growth.leno —— 运行期类型定义表超过旧 256 上限（2026-12-13）
+//
+// 旧实现：struct / enum / face 三张定义表都是固定 `[256]`（线程局部），第 257 个定义起
+//   只报一行“定义数量超过上限”并把新定义丢掉。大项目（LenoSDL3 + 应用）迟早撞上。
+// 现在三张表都按需翻倍扩容。本用例生成 300 个 struct + 300 个 enum + 300 个 face，
+// 并实际查找/使用第 300 个（new / 成员值 / is / impl 调用）。
+
+import "helpers/compiler.leno" as ce
+import dirs
+import files
+import strings
+
+main() {
+    var work = dirs.join(_tmpdir(), "leno_type_def_growth")
+    dirs.delete(work)
+    dirs.mkdir_p(work)
+
+    var src = ""
+    var i = 1
+    while i <= 300 {
+        src = src + "struct T" + _str(i) + " {\n    int v = " + _str(i) + "\n}\n"
+        src = src + "enum E" + _str(i) + " {\n    M" + _str(i) + " = " + _str(i) + "\n}\n"
+        src = src + "face F" + _str(i) + " {\n    func m(): int\n}\n"
+        i = i + 1
+    }
+    src = src + "struct SF impl F300 {\n    func m(): int { return 7 }\n}\n\n"
+    src = src + "main() {\n"
+    src = src + "    var t = new T300()\n"
+    src = src + "    assert_eq(t.v, 300, \"第 300 个 struct 可注册/查找\")\n"
+    src = src + "    assert_eq(E300.M300, 300, \"第 300 个 enum 成员\")\n"
+    src = src + "    var s = new SF()\n"
+    src = src + "    assert_true(s is F300, \"第 300 个 face 可查找\")\n"
+    src = src + "    assert_eq(s.m(), 7, \"impl 第 300 个 face 能调用\")\n"
+    src = src + "    print(\"type_def_growth_ok\")\n"
+    src = src + "}\n"
+
+    var f = dirs.join(work, "growth.leno")
+    files.write(f, src)
+    var out = ce.expect_ok(f, "300 个 struct/enum/face（旧 256 上限之上）应能注册并查找",
+        "type_def_growth_ok")
+    assert_true(not (strings.has(out, "定义数量超过上限")),
+        "不应再出现 256 上限错误；输出=" + out)
+}
