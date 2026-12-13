@@ -682,7 +682,20 @@ func _dispatch(Dict app, Dict req): Dict {
     Array[Dict] statics = app["statics"] as Array[Dict]
     for statics to sm {
         string prefix = sm["prefix"] as string
-        if strings.starts_with(path, prefix) {
+        // 前缀匹配只认 `/x` 与 `/x/...`：旧实现用裸 starts_with，`/dl` 会连 `/dlfoo` 一起吃掉
+        //   （`/dl` 那层再按 rel 去 dl/ 里找 ⇒ 明明存在于站点根的同名文件反而 404 ✗）。
+        bool hit_prefix = false
+        if prefix == "/" { hit_prefix = true }
+        else if path == prefix or strings.starts_with(path, prefix + "/") { hit_prefix = true }
+        if hit_prefix {
+            // ★ 2026-12-14：静态资源**只接受 GET / HEAD**。
+            //   旧实现完全不看方法 ⇒ PUT / DELETE / OPTIONS / TRACE 全部回 200 + 文件正文
+            //   （实测 `PUT /index.html` → 200 7091 字节），漏扫工具会报「PUT 可用 / 危险方法开放」。
+            //   这里本来就不写文件，回 405 + Allow 才是真话 ✓（matchMethod 已把 HEAD 视作 GET）
+            if matchMethod != "GET" {
+                return {status: 405, body: "405 Method Not Allowed\n",
+                        contentType: "text/plain; charset=utf-8", headers: {Allow: "GET, HEAD"}}
+            }
             string rel = path
             if path.byte_len() >= prefix.byte_len() {
                 rel = path.byte_slice(prefix.byte_len(), path.byte_len() - 1)
