@@ -178,7 +178,26 @@
 //   同步点（唯一事实来源就是下面这一行 ✓）：
 //     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
 //     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
-#define LENO_VERSION "0.4.0"
+// ★ 2026-12-14：第十一个对外发行版 ⇒ 0.4.0 → **0.5.0**（发行目录 v0.5.0）
+//   走 **minor**（与 v0.4.0 同理）：**没有破坏性语言语义变更**（老代码按原样跑 ✓），
+//   但能力增量与模块形态变化都够大（v0.4.0 之后 73 个提交）——
+//   · 语言/编译器：插值串支持 `{{` `}}` 转义字面花括号；struct 方法数 / enum 成员数 /
+//     struct 常量数 / face 方法数 **255 → 65535**（u16）；struct/enum/face 定义表、依赖 alias 表
+//     改动态扩容（去掉 256 上限）；跨模块类型名解析缓冲 64 → 256（长类型名不再截断）
+//   · **LenoSDL3**：`.ui` 声明式 UI（窗口 / 浮层 overlay / 对话框 dialog，属性 schema 单一来源）；
+//     编辑器能力套件（代码折叠、行号书签、内建补全、行内色块 + 取色器、查找、缩进参考线、
+//     撤销分组、on_key/on_blur/on_click）；事件路由重构（容器命中 → 捕获 + 键盘只投焦点 →
+//     焦点身份化 / 弹层栈）；TabControl 可关闭 + 拖拽重排 + 溢出横向滚动；TitleBar 自绘与菜单嵌入
+//   · 模块：密码哈希 / Cookie 选项 / 安全 Markdown / SQLite 备份 / 线程句柄；LenoHTTP 静态分发
+//     只接受 GET/HEAD（前缀匹配不再越界）；LenoMusic FLAC 大元数据区、LenoImage 打包换机闪退修复
+//   · 运行时：模块级 var 跨堆写入改**晋升写屏障**（修线程退出后野指针闪退）；警告也落盘
+//   ⚠ **字节码 / 模块缓存格式变了**（v3.2.44 → **v3.2.47**、v60 → **v64**）：
+//     方法/成员/常量索引 u8 → u16 ⇒ 旧 `.lenb` / `.lenomc` 会被版本号挡下并**自动失效重编译**
+//     （fail-closed ✓）；**打包（-p）产物请重打**（内嵌 VM 也换了 ✓）
+//   同步点（唯一事实来源就是下面这一行 ✓）：
+//     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
+//     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
+#define LENO_VERSION "0.5.0"
 
 // 全局标志
 int debugMode = 0;
