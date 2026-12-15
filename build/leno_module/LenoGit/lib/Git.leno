@@ -206,8 +206,38 @@ export func stash_push(string root, string message = "", int timeout = 60000): G
     return run(root, "stash push -u -m " + _q(m), timeout)
 }
 
-export func stash_pop(string root, int timeout = 60000): GitResult {
-    return run(root, "stash pop", timeout)
+export func stash_pop(string root, string ref = "", int timeout = 60000): GitResult {
+    if ref == "" { return run(root, "stash pop", timeout) }
+    return run(root, "stash pop " + _q(ref), timeout)
+}
+
+// 该文件是否处于合并冲突状态（index 里有 unmerged stage 1/2/3 记录）
+export func is_conflict(string root, string path, int timeout = 60000): bool {
+    var r = run(root, "ls-files -u -- " + _q(path), timeout)
+    return r.ok and r.out.trim() != ""
+}
+
+// stash 列表（每行 `stash@{n}: ...`），没有 stash 时 out 为空
+export func stash_list(string root, int timeout = 60000): GitResult {
+    return run(root, "stash list --no-color", timeout)
+}
+
+export func stash_apply(string root, string ref = "stash@{0}", int timeout = 60000): GitResult {
+    return run(root, "stash apply " + _q(ref), timeout)
+}
+
+export func stash_drop(string root, string ref = "stash@{0}", int timeout = 60000): GitResult {
+    return run(root, "stash drop " + _q(ref), timeout)
+}
+
+// 异步执行只读/网络命令（push/pull 等慢操作不阻塞 UI）：拉起子进程立刻返回管道句柄。
+// 子进程输出（stdout+stderr）会追加 `__LENOGIT_OK__` 或 `__LENOGIT_FAIL__` 标记；
+// IDE 用 _pipe_read / _pipe_alive 轮询并在结束时按标记判断成败。
+export func start_async(string root, string sub): int {
+    string cmd = "git -C " + _q(root) + " -c core.quotePath=false " + sub
+             + " 2>&1 && echo __LENOGIT_OK__ || echo __LENOGIT_FAIL__"
+    if _os() == "windows" { return _spawn_pipe("cmd.exe", "/c " + cmd) }
+    return _spawn_pipe("/bin/sh", "-c " + _q(cmd))
 }
 
 export func push(string root, int timeout = 120000): GitResult {
