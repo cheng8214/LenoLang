@@ -81,6 +81,28 @@ main() {
     yes(df.ok and df.out.find("changed") >= 0, "diff 看到未暂存改动")
     yes(git.diff(repo, true).out.trim() == "", "暂存区 diff 为空")
 
+    // ★ 2026-12-15 新增 API：单文件 diff / 逐行暂存原语 / amend / stash
+    var dp = git.diff_path(repo, "a.txt", false)
+    yes(dp.ok and dp.out.find("changed") >= 0, "diff_path 单文件未暂存 diff")
+    var sf = git.show_file(repo, ":", "a.txt")
+    yes(sf.ok and sf.out.find("hello") >= 0 and sf.out.find("changed") < 0, "show_file :path 取 index 内容")
+    eq(git.index_mode(repo, "a.txt"), "100644", "index_mode 100644")
+    var ho = git.hash_object(repo, "hello\npatched\n")
+    yes(ho.ok and ho.out.trim().len() == 40, "hash_object -w 产出 40 位 blob")
+    var up = git.update_index(repo, "a.txt", "100644", ho.out.trim())
+    yes(up.ok, "update_index --cacheinfo 写 index")
+    var dfc = git.diff_path(repo, "a.txt", true)
+    yes(dfc.ok and dfc.out.find("patched") >= 0, "update_index 后暂存区 diff 看到 patched")
+    files.write(dirs.join(repo, "a.txt"), "hello\nchanged\n")
+    var am = git.amend(repo, "修订后的提交")
+    var lg2 = git.log(repo, 3)
+    yes(am.ok and lg2.out.find("修订后的提交") >= 0, "amend 改写上次提交信息")
+    files.write(dirs.join(repo, "a.txt"), "stash me\n")
+    var sp = git.stash_push(repo, "stash test")
+    yes(sp.ok and git.status(repo).out.trim() == "", "stash push 后工作树干净")
+    var pp = git.stash_pop(repo)
+    yes(pp.ok and files.read(dirs.join(repo, "a.txt")).find("stash me") >= 0, "stash pop 恢复改动")
+
     print("\n=== " + (if gFail == 0 then "全部通过" else (_str(gFail) + " 项失败")) + " ===")
     _exit(if gFail == 0 then 0 else 1)
 }

@@ -43,7 +43,7 @@ export func run(string root, string sub, int timeout = 60000): GitResult {
     GitResult g = new GitResult()
     g.code = r.code
     g.ok = (r.code == 0)
-    g.out = r.out
+    g.out = r.output
     return g
 }
 
@@ -120,7 +120,7 @@ export func commit(string root, string message, int timeout = 60000): GitResult 
     GitResult g = new GitResult()
     g.code = r.code
     g.ok = (r.code == 0)
-    g.out = r.out
+    g.out = r.output
     return g
 }
 
@@ -131,4 +131,89 @@ export func branch(string root, int timeout = 60000): string {
     string b = r.out.trim()
     if b == "HEAD" { return "HEAD detached" }
     return b
+}
+
+// ── 单文件 diff / 底层对象（IDE diff 视图 + 逐行暂存用，2026-12-15）──────
+// staged=true 看暂存区（HEAD→index），否则看工作区（index→worktree）。
+export func diff_path(string root, string path, bool staged = false, int timeout = 60000): GitResult {
+    string sub = "diff --no-color"
+    if staged { sub = sub + " --cached" }
+    sub = sub + " -- " + _q(path)
+    return run(root, sub, timeout)
+}
+
+// 取某版本的文件内容：rev="HEAD" 取最后一次提交；rev=":" 取暂存区（index）。
+// 失败（如新文件在 HEAD 里不存在）⇒ ok=false，调用方按空串处理。
+export func show_file(string root, string rev, string path, int timeout = 60000): GitResult {
+    string spec = if rev == ":" then ":" + path else rev + ":" + path
+    return run(root, "show " + _q(spec), timeout)
+}
+
+// 把内容写进 git 对象库（hash-object -w --stdin），成功时 out 是 40 位 blob hash。
+export func hash_object(string root, string content, int timeout = 60000): GitResult {
+    string cmd = "git -C " + _q(root) + " hash-object -w --stdin"
+    var r = _exec(cmd, timeout, content)
+    if r == null {
+        GitResult bad = new GitResult()
+        return bad
+    }
+    GitResult g = new GitResult()
+    g.code = r.code
+    g.ok = (r.code == 0)
+    g.out = r.output
+    return g
+}
+
+// 取文件在 index 里的 mode（100644/100755）；不在 index 里返回 "100644"。
+export func index_mode(string root, string path, int timeout = 60000): string {
+    var r = run(root, "ls-files -s -- " + _q(path), timeout)
+    if not r.ok { return "100644" }
+    string ln = r.out.trim()
+    if ln == "" { return "100644" }
+    int sp = strings.find(ln, " ", 0)
+    if sp <= 0 { return "100644" }
+    return ln.take(0, sp)
+}
+
+// 用 blob hash 直接写 index（逐行暂存/取消暂存构造出新内容后落地）；--add 兼容未跟踪新文件。
+export func update_index(string root, string path, string mode, string hash, int timeout = 60000): GitResult {
+    string arg = mode + "," + hash + "," + path
+    return run(root, "update-index --add --cacheinfo " + _q(arg), timeout)
+}
+
+// 修订上次提交：message 非空用 -F - 改写提交信息；空则 --no-edit 沿用原信息。
+export func amend(string root, string message = "", int timeout = 60000): GitResult {
+    if message.trim() == "" {
+        return run(root, "commit --amend --no-verify --no-edit", timeout)
+    }
+    string cmd = "git -C " + _q(root) + " commit --amend --no-verify -F -"
+    var r = _exec(cmd, timeout, message)
+    if r == null {
+        GitResult bad = new GitResult()
+        return bad
+    }
+    GitResult g = new GitResult()
+    g.code = r.code
+    g.ok = (r.code == 0)
+    g.out = r.output
+    return g
+}
+
+// 压栈（含未跟踪文件 -u）；message 非空作为 stash 说明（去掉双引号/换行避免 cmd 拆坏）
+export func stash_push(string root, string message = "", int timeout = 60000): GitResult {
+    string m = message.trim().replace("\"", "'").replace("\r", " ").replace("\n", " ")
+    if m == "" { return run(root, "stash push -u", timeout) }
+    return run(root, "stash push -u -m " + _q(m), timeout)
+}
+
+export func stash_pop(string root, int timeout = 60000): GitResult {
+    return run(root, "stash pop", timeout)
+}
+
+export func push(string root, int timeout = 120000): GitResult {
+    return run(root, "push", timeout)
+}
+
+export func pull(string root, int timeout = 120000): GitResult {
+    return run(root, "pull --no-edit", timeout)
 }
