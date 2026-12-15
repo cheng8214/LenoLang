@@ -495,6 +495,26 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         var mi = new MenuItem(); mi.separator = true; mi.submenu = []
         menus[ctxIdx].add(mi)
     }
+    // ★ 2026-12-15：在上下文菜单的指定位置插入项 / 分隔线（index=0 即最前；越界夹到末尾）。
+    //   为什么补：Edit 等框架控件自带默认右击菜单（撤销/重做/剪切/复制/粘贴/全选），这些项的
+    //   启停状态由框架按历史/选区/剪贴板实时维护 ⇒ 应用想把自己的项放到最前时，不能用
+    //   clearContextItems 清空重建（否则默认项和状态维护全丢）；原来的 addContextItem 只能追加到末尾。
+    //   实测场景：LenoIDE 编辑器右击要把「跳转定义 / 查找引用 / 运行」放在默认编辑项前面。
+    func insertContextItem(int ctxIdx, int index, Dict opts): int {
+        if ctxIdx < 0 or ctxIdx >= menus.len() or not ctxFlag[ctxIdx] { return -1 }
+        if index < 0 { index = 0 }
+        if index > menus[ctxIdx].len() { index = menus[ctxIdx].len() }
+        var mi = _makeItem(opts)
+        menus[ctxIdx].insert(index, mi)
+        return index
+    }
+    func insertContextSeparator(int ctxIdx, int index) {
+        if ctxIdx < 0 or ctxIdx >= menus.len() or not ctxFlag[ctxIdx] { return }
+        if index < 0 { index = 0 }
+        if index > menus[ctxIdx].len() { index = menus[ctxIdx].len() }
+        var mi = new MenuItem(); mi.separator = true; mi.submenu = []
+        menus[ctxIdx].insert(index, mi)
+    }
     // 清空某顶级菜单的全部项（供动态重建菜单项，如书签列表）
     func clearMenu(int menuIdx) {
         if menuIdx < 0 or menuIdx >= menus.len() { return }
