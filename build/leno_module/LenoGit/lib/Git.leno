@@ -1,0 +1,134 @@
+// Git.leno -- LenoGit 门面（纯 Leno，调系统 git）
+//
+// 为什么做这个模块（2026-12-15）：LenoIDE 活动栏早就有「源代码管理」图标，但只 set_status
+// 显示一句提示，没有任何实际能力。与其在 IDE 里到处拼 `git -C …` 命令、各自处理 CRLF 和
+// 空格路径，不如在模块层做一层薄门面：解析文本输出即可，不需要原生库。
+//
+// 设计取舍：
+//   · 零 [requires] —— 直接用引擎全局 `_exec`（Windows 自带 `cmd /c`、Linux 自带 `sh -c`，
+//     见 src/module/sys/sys.c 的 native_exec），不依赖 LenoSys，避免为了一个 exec 引入整包。
+//   · 命令一律 `git -C "<root>" …`：Leno 没有 chdir 内建，`-C` 是 git 官方的"在哪跑"开关，
+//     路径带空格靠 `_q()` 包双引号（实测 root 含空格时正常）。
+//   · 返回值统一 Dict{ok, code, out}，与 LenoSys.exec 同口径，IDE 侧不用再学一套。
+//     `out` 已去掉 `\r`（Windows git 输出 CRLF，`strings.split("\n")` 会留下尾随 \r）。
+//   · 失败不是异常：`ok=false` + `code`（git 退出码）+ `out`（含 stderr，_exec 把两流合并）。
+//     commit 消息用 `-F -` 从 stdin 喂（`_exec` 第三参），而不是 `-m "…"` —— 后者遇到消息
+//     里的引号/换行/`&` 会被 `cmd /c ( … )` 拆坏（实测 `-m "a \"b\""` 在 Windows 出乱），
+//     stdin 走文件重定向原样进 git，中文与多行都安全。
+import strings
+
+// ── 结果 ───────────────────────────────────────────────────────────────
+export struct GitResult {
+    bool ok = false   // git 退出码是否为 0
+    int code = -1     // -1 = 连进程都没起来（git 不在 PATH 等）
+    string out = ""   // stdout+stderr 合并，已去 \r
+}
+
+func _q(string s): string { return "\"" + s + "\"" }
+
+// 跑一条 git 子命令。root 可以是工作树里任意子目录（git -C 会自动往上找 .git）。
+// ★ 2026-12-15 实测：root 含空格（如 "D:\My Projects\app"）时 `git -C "<root>"` 正常，
+//   不包引号会被 cmd 在空格处截断 ⇒ `_q` 不是装饰。
+// ★ 2026-12-15 实测坑：git 默认 core.quotePath=true，`status --porcelain` 把中文文件名输出成
+//   `"\344\270\255\346\226\207.txt"`（八进制转义 + 双引号），SCM 面板按路径跳转全废。
+//   统一注入 `-c core.quotePath=false` ⇒ git 原样输出 UTF-8 路径，parse_status 才拿得到真名。
+//   放在所有子命令前面（含 diff/log/add/commit 经 run 的分支）一并受益。
+export func run(string root, string sub, int timeout = 60000): GitResult {
+    string cmd = "git -C " + _q(root) + " -c core.quotePath=false " + sub
+    var r = _exec(cmd, timeout)
+    if r == null {
+        GitResult bad = new GitResult()
+        return bad
+    }
+    GitResult g = new GitResult()
+    g.code = r.code
+    g.ok = (r.code == 0)
+    g.out = r.out
+    return g
+}
+
+// 路径是否在一个 git 工作树里（非 git 目录 ⇒ false，IDE 据此显示降级提示）
+export func is_repo(string root, int timeout = 60000): bool {
+    var r = run(root, "rev-parse --is-inside-work-tree", timeout)
+    return r.ok and r.out.trim() == "true"
+}
+
+// ── status ─────────────────────────────────────────────────────────────
+// porcelain v1 每行格式：`XY PATH`（第 3 字符固定是空格），重命名是 `R  old -> new`。
+// -uall 让未跟踪目录下的文件逐个列出（默认只列目录名，SCM 面板按文件显示更合适）。
+export func status(string root, int timeout = 60000): GitResult {
+    return run(root, "status --porcelain=v1 -uall", timeout)
+}
+
+// 把 status().out 解析成树项数据。每项：
+//   {xy, path, staged(bool), conflict(bool), untracked(bool)}
+// XY 两位：第 1 位=暂存区状态，第 2 位=工作区状态；`??`=未跟踪，`!!`=忽略（本调用不产出）。
+export func parse_status(string out): Array[Dict] {
+    Array[Dict] items = []
+    Array[string] lines = strings.split(out.replace("\r", ""), "\n")
+    for lines to ln {
+        if ln.len() < 4 { continue }         // 至少 "XY p"
+        string xy = ln.take(0, 2)
+        string p = ln.take(3, ln.len() - 3)
+        if p.len() == 0 { continue }
+        var d = {
+            xy: xy,
+            path: p,
+            staged: xy.take(0, 1) != " " and xy.take(0, 1) != "?",
+            conflict: xy.take(0, 1) == "U" or xy.take(1, 1) == "U",
+            untracked: xy == "??"
+        }
+        items.add(d)
+    }
+    return items
+}
+
+// ── diff / log ─────────────────────────────────────────────────────────
+// staged=true 看暂存区（git diff --cached），否则看工作区未暂存的改动。
+export func diff(string root, bool staged = false, int timeout = 60000): GitResult {
+    string sub = "diff --no-color"
+    if staged { sub = sub + " --cached" }
+    return run(root, sub, timeout)
+}
+
+// 单行历史：--oneline 默认 7 位短 hash + 主题，够 SCM 面板用；n<=0 用 30。
+export func log(string root, int n = 30, int timeout = 60000): GitResult {
+    int cnt = n
+    if cnt <= 0 { cnt = 30 }
+    return run(root, "log --oneline --no-color -n " + _str(cnt), timeout)
+}
+
+// ── 写操作 ─────────────────────────────────────────────────────────────
+// 暂存。paths 为空 ⇒ 暂存全部（`git add -A`）。每个路径单独 `_q`，含空格也安全。
+export func add(string root, Array[string] paths, int timeout = 60000): GitResult {
+    if paths.len() == 0 { return run(root, "add -A", timeout) }
+    string sub = "add --"
+    for paths to p { sub = sub + " " + _q(p) }
+    return run(root, sub, timeout)
+}
+
+// 提交。消息走 stdin（`git commit -F -`），避开 cmd 对引号/换行/`&` 的拆分；见文件头。
+// 没有任何已暂存改动时 git 会返回非 0，调用方据 ok 判断并展示 out。
+export func commit(string root, string message, int timeout = 60000): GitResult {
+    string sub = "commit -F - --no-verify"
+    string cmd = "git -C " + _q(root) + " " + sub
+    var r = _exec(cmd, timeout, message)
+    if r == null {
+        GitResult bad = new GitResult()
+        return bad
+    }
+    GitResult g = new GitResult()
+    g.code = r.code
+    g.ok = (r.code == 0)
+    g.out = r.out
+    return g
+}
+
+// 当前分支名（detached HEAD 时返回 "HEAD detached"），失败返回空串。
+export func branch(string root, int timeout = 60000): string {
+    var r = run(root, "rev-parse --abbrev-ref HEAD", timeout)
+    if not r.ok { return "" }
+    string b = r.out.trim()
+    if b == "HEAD" { return "HEAD detached" }
+    return b
+}

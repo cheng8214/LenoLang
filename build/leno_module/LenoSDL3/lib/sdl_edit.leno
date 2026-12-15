@@ -325,6 +325,16 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int  selEnd = 0                 // 选区结束
     pri bool selActive = false              // 有活跃选区
 
+    // ★ 2026-12-15：列块（矩形）选择 —— 多行同一列区间，VSCode 的 Alt+拖动 / Ctrl+Shift+Alt+↑↓。
+    //   为什么做成**独立字段**而不是塞进 selStart/selEnd：那两个是全文绝对字符下标、单段连续区间，
+    //   表达不了"每行各自一段、列相同"的矩形；混用会让 undo/复制/渲染全线错位 ✗。
+    //   这里只加字段，不改任何既有单光标路径 —— blockSel=false 时所有老逻辑逐字节不变 ✓。
+    //   行列均 0 起、列是"字符下标"（插入点语义：col 左边有 col 个字符）。
+    pri bool blockSel = false
+    pri int  bAnchorLine = 0, bAnchorCol = 0   // 列块锚点（按下位置）
+    pri int  bHeadLine   = 0, bHeadCol   = 0   // 列块活动端（拖动/当前位置）
+    pri bool blockAltDown = false              // Alt 是否按住（拖动中判定列块）
+
     pri func():void onChange
     pri func():void onEnter
     // ★ 2026-12-06：失焦回调（属性面板"改完不按回车、点别处也应该生效"）
@@ -758,6 +768,117 @@ _drawBorder = opts.get("border", true)
     }
 
     func get_selected_text(): string { return sel_text() }
+
+    // ---- 列块（矩形）选择 API（★ 2026-12-15）----
+    //  begin/update/finish 供鼠标 Alt+拖动用；也可被应用直接调用做"在 N 行同一列插入"。
+    //  行列 0 起，col 是插入点（左边有 col 个字符）。
+
+    func is_block_selecting(): bool { return blockSel }
+
+    // 规范化列块的行区间与列区间（返回 [l1,c1,l2,c2]，c 已按 min/max 排好）
+    pri func block_bounds(): Array[int] {
+        int l1 = bAnchorLine, l2 = bHeadLine, c1 = bAnchorCol, c2 = bHeadCol
+        if l1 > l2 { var t = l1; l1 = l2; l2 = t }
+        if c1 > c2 { var t = c1; c1 = c2; c2 = t }
+        return [l1, c1, l2, c2]
+    }
+
+    func begin_block(int line, int col) {
+        rebuild_lines()
+        bAnchorLine = line; bAnchorCol = col
+        bHeadLine = line; bHeadCol = col
+        blockSel = true
+        selActive = false; selStart = -1       // 与普通选区互斥
+        showCursor = true; blinkTime = core.getTicks()
+        core.markFrameRedraw()
+    }
+
+    func update_block(int line, int col) {
+        if not blockSel { return }
+        bHeadLine = line; bHeadCol = col
+        core.markFrameRedraw()
+    }
+
+    func finish_block() {
+        if not blockSel { return }
+        var b = block_bounds()
+        if b[0] == b[2] and b[1] == b[3] { blockSel = false }   // 零面积 ⇒ 取消
+        core.markFrameRedraw()
+    }
+
+    func clear_block() { blockSel = false; core.markFrameRedraw() }
+
+    // 取列块覆盖的每行文本（按行序，只含列区间 [c1,c2)）；短行跳过。
+    func get_block_text(): Array[string] {
+        Array[string] out = []
+        if not blockSel { return out }
+        rebuild_lines()
+        var b = block_bounds()
+        for b[0] : b[2] to li {
+            if li < 0 or li >= lines.len() { continue }
+            string l = lines[li]
+            if b[1] >= l.len() { out.add(""); continue }
+            int c2 = b[3]
+            if c2 > l.len() { c2 = l.len() }
+            out.add(l.slice(b[1], c2 - 1))
+        }
+        return out
+    }
+
+    // 列块批量输入：在每行的 c1 处插入 s（c1..c2 区间先被替换）。用于"多行同时输入"。
+    func block_input(string s) {
+        if not blockSel or readOnly { return }
+        rebuild_lines()
+        var b = block_bounds()
+        save_undo(); mergeUndo = false
+        for b[0] : b[2] to li {
+            if li < 0 or li >= lines.len() { continue }
+            string l = lines[li]
+            int c1 = b[1]; int c2 = b[3]
+            if c1 > l.len() { c1 = l.len() }
+            if c2 > l.len() { c2 = l.len() }
+            if c2 < c1 { c2 = c1 }
+            string left = l.slice(0, c1 - 1)   // slice 闭区间：前 c1 个字符
+            string right = l.slice(c2, l.len())
+            lines[li] = left + s + right
+        }
+        // 光标落在最后一行插入后的位置
+        cursorLine = b[2]; cursorCol = b[1] + s.len()
+        if cursorCol < 0 { cursorCol = 0 }
+        blockSel = false
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true; textDirty = true
+        adjust_scroll(); update_ime()
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
+    }
+
+    // 列块批量删除：删掉每行 [c1,c2) 区间（c1==c2 时删每行 c1 左边一个字符，模拟多光标退格）。
+    func block_delete(bool backspace) {
+        if not blockSel or readOnly { return }
+        rebuild_lines()
+        var b = block_bounds()
+        save_undo(); mergeUndo = false
+        for b[0] : b[2] to li {
+            if li < 0 or li >= lines.len() { continue }
+            string l = lines[li]
+            int c1 = b[1]; int c2 = b[3]
+            if backspace and c1 == c2 {
+                // 零宽列块 + 退格 ⇒ 每行删光标左边一个字符（多光标退格）
+                if c1 > 0 { lines[li] = l.slice(0, c1 - 2) + l.slice(c1, l.len()) }
+                continue
+            }
+            if c1 > l.len() { c1 = l.len() }
+            if c2 > l.len() { c2 = l.len() }
+            if c2 <= c1 { continue }
+            lines[li] = l.slice(0, c1 - 1) + l.slice(c2, l.len())
+        }
+        cursorLine = b[2]; cursorCol = b[1]
+        blockSel = false
+        cachedLen = -1; cachedMaxW = -1; lwDirty = true; drDirty = true; textDirty = true
+        adjust_scroll(); update_ime()
+        if onChange != null { onChange() }
+        core.markFrameRedraw()
+    }
 
     // ★ 2026-12-06：给**应用菜单**的稳定入口（内部 undo/redo/剪贴板/缩进都是 pri ⇒ 外面调不到）
     //   语义与快捷键/右键菜单完全一致，应用不用自己拼 UndoFrame 或碰选区状态。
@@ -2348,6 +2469,16 @@ _drawBorder = opts.get("border", true)
             var inside = contains(emx, emy)
             if inside { focus() } else { blur() }
             if inside and not draggingVScroll and not draggingHScroll {
+                // ★ 2026-12-15：Alt+左键 = 列块（矩形）选择。必须放在最前，抢在普通单击/多击之前。
+                //   Alt 位 = LALT(256) | RALT(512) = 0x300（与 ev.keyMod() 口径一致）
+                if multiline and (ev.keyMod() & 768) != 0 {
+                    rebuild_lines()
+                    pos_from_xy(emx, emy)
+                    begin_block(cursorLine, cursorCol)
+                    mouseDown = true
+                    blockAltDown = true
+                    return
+                }
                 // ★ 折叠折角（2026-12-06）：点中行号与正文之间的 ∨/› 只切折叠，不动光标
                 if multiline and showFoldArrows {
                     int fh = fold_hit(emx, emy)
@@ -2430,6 +2561,17 @@ _drawBorder = opts.get("border", true)
             float pad = padX
             if mx < x + pad { mx = x + pad }
             if mx > x + w - pad { mx = x + w - pad }
+            if blockSel {
+                // 列块拖动：只更新活动端（行列），矩形由 block_bounds 现算
+                float myb = emy
+                if myb < y + pad { myb = y + pad }
+                if myb > y + h - pad { myb = y + h - pad }
+                pos_from_xy(mx, myb)
+                update_block(cursorLine, cursorCol)
+                adjust_scroll()
+                core.markFrameRedraw()
+                return
+            }
             if multiline {
                 float my = emy
                 if my < y + pad { my = y + pad }
@@ -2458,6 +2600,7 @@ _drawBorder = opts.get("border", true)
         if ev.isMouseButtonUp() {
             mouseDown = false
             stop_drag_scroll()
+            if blockSel { finish_block(); blockAltDown = false }
             if selStart == selEnd { selActive = false; selStart = -1 }
         }
 
@@ -3271,6 +3414,14 @@ _drawBorder = opts.get("border", true)
                 if sc == Scancode.Z { undo(); return }
                 if sc == Scancode.Y { redo(); return }
                 if sc == Scancode.C {
+                    // ★ 2026-12-15：列块激活 ⇒ 复制每行列区间，逐行 \n 连接
+                    if blockSel {
+                        Array[string] bt = get_block_text()
+                        string joined = ""
+                        for bt to b { if joined != "" { joined = joined + "\n" }; joined = joined + b }
+                        core.setClipboardText(joined)
+                        return
+                    }
                     var t = get_text()
                     var sel = sel_text()
                     if sel != "" { core.setClipboardText(sel) }
@@ -3326,6 +3477,7 @@ _drawBorder = opts.get("border", true)
 
             // 退格
             if sc == Scancode.BACKSPACE {
+                if blockSel { block_delete(true); return }
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false; del_sel_lines(); cachedLen = -1; lwDirty = true; changed = true
                 } else if ctrl and cursorCol > 0 {
@@ -3355,6 +3507,7 @@ _drawBorder = opts.get("border", true)
 
             // Delete
             if sc == Scancode.DELETE {
+                if blockSel { block_delete(false); return }
                 if selActive and selStart != selEnd {
                     save_undo(); mergeUndo = false; del_sel_lines(); cachedLen = -1; cachedMaxW = -1; lwDirty = true; changed = true
                 } else if ctrl and cursorCol < lines[cursorLine].len() {
@@ -3456,6 +3609,8 @@ _drawBorder = opts.get("border", true)
         if ev.isTextInput() {
             var ch = ev.text()
             if ch != "" {
+                // ★ 2026-12-15：列块激活时，字符输入到每一行的列区间（多行同时输入）
+                if blockSel { block_input(ch); return }
                 rebuild_lines()
                 if lines.len() == 0 { lines.add("") }
                 // ★ 2026-12-06：自动配对（默认关，代码编辑器显式打开）
@@ -4067,6 +4222,34 @@ _drawBorder = opts.get("border", true)
                 if ew < 0 { ew = 0 }
                 r.setColor(#3C64B4B4)
                 r.fillRect(sx, sy, ew, lineHeight)
+            }
+        }
+        // ★ 2026-12-15：列块（矩形）选择高亮 —— 每行按相同列区间 [c1,c2) 画一块。
+        //   画法与上面的普通选区一致（measureString 量列宽、fillRect 铺色），只是区间来自块坐标。
+        if blockSel and lines.len() > 0 {
+            var bb = block_bounds()
+            for firstLine : lastLineV - 1 to di {
+                if di >= drCount { break }
+                var li = drLi[di]
+                if li < bb[0] or li > bb[2] { continue }
+                var full = lines[li]
+                int c1 = bb[1]; int c2 = bb[3]
+                if c1 > full.len() { c1 = full.len() }
+                if c2 > full.len() { c2 = full.len() }
+                // 用显示段的 c0 作基准：列块列是"全行字符下标"，需换到显示段内的偏移
+                int segStart = drC0[di]
+                int segEnd = drC1[di]
+                int a = c1 - segStart; int b = c2 - segStart
+                if a < 0 { a = 0 }
+                if b > segEnd - segStart { b = segEnd - segStart }
+                if a > b { a = b }
+                var[float, float](bw1, bh1) = _font.measureString(full.slice(segStart, (segStart + a) - 1))
+                var[float, float](bw2, bh2) = _font.measureString(full.slice(segStart, (segStart + b) - 1))
+                float bsx = r.snapX(x + pad + gw + bw1 - scrollX)
+                float bew = bw2 - bw1
+                if bew < 0 { bew = 0 }
+                r.setColor(#3C64B4B4)
+                r.fillRect(bsx, r.snapY(y + pad + di * lineHeight - scrollY), bew, lineHeight)
             }
         }
 

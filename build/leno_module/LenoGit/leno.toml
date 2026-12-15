@@ -1,0 +1,11 @@
+[package]
+name = "LenoGit"
+version = "0.1.0"
+description = "Leno Git 门面：status / diff / log / add / commit（纯 Leno，调系统 git，零原生库）"
+authors = ""
+license = "Apache-2.0"
+
+[modules]
+root = "lib"
+
+# 纯 Leno：进程用引擎全局 _exec（Windows 自带 cmd /c，Linux 自带 sh），无原生库、无 [requires]。

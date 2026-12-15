@@ -1029,7 +1029,22 @@ typedef struct {
     //   jsons.decode / 长度判断全部失真（一次性会话版本就踩过同类的"按字节 vs 按字符"坑）。
     char tail[4];
     int tail_len;
+    // ★ 2026-12-15：PTY（伪终端）槽标志。1 = 本槽用 ConPTY/pty 跑，读写走 PTY 分支。
+    //   为什么要它：ConPTY 主端不是命名管道，_pipe_read 里的 PeekNamedPipe 对它无效
+    //   （永远返回 false ⇒ 读不到任何数据）⇒ 必须单独走"直接 ReadFile"分支。
+    int is_pty;
+#ifdef _WIN32
+    HANDLE pty;           // ConPTY 主端（读写同一个句柄；pin/pout 在本槽为 NULL）
+#else
+    int pty_fd;           // pty master fd（pin_fd/pout_fd 在本槽为 -1）
+#endif
 } LenoSpawnSlot;
+
+#ifdef _WIN32
+// PTY（ConPTY）句柄关闭：动态加载 ClosePseudoConsole，拿不到退化成 CloseHandle。
+// 前向声明（实现见文件下方 PTY 段）；槽清理 / _kill 都要用它而非裸 CloseHandle。
+static void pty_close_win(HANDLE h);
+#endif
 
 static LenoSpawnSlot s_spawn_slots[LENO_SPAWN_MAX];
 static PlatformMutex s_spawn_mutex;
@@ -1070,11 +1085,13 @@ static void spawn_slot_clear_locked(int i) {
     if (s_spawn_slots[i].job)  CloseHandle(s_spawn_slots[i].job);
     if (s_spawn_slots[i].pin)  CloseHandle(s_spawn_slots[i].pin);   // 管道两端一起交还
     if (s_spawn_slots[i].pout) CloseHandle(s_spawn_slots[i].pout);
+    if (s_spawn_slots[i].pty)  pty_close_win(s_spawn_slots[i].pty);  // ConPTY 主端（PTY 槽）
 #else
     int st = 0;
     waitpid((pid_t)s_spawn_slots[i].pid, &st, WNOHANG);   // 已退出的顺手 reap，别积僵尸
     if (s_spawn_slots[i].pin_fd  >= 0) close(s_spawn_slots[i].pin_fd);
     if (s_spawn_slots[i].pout_fd >= 0) close(s_spawn_slots[i].pout_fd);
+    if (s_spawn_slots[i].is_pty and s_spawn_slots[i].pty_fd >= 0) close(s_spawn_slots[i].pty_fd);
 #endif
     memset(&s_spawn_slots[i], 0, sizeof(s_spawn_slots[i]));
 #ifndef _WIN32
@@ -1260,6 +1277,7 @@ static Value native_kill(int argCount, Value* args) {
     HANDLE proc = s_spawn_slots[idx].proc;
     HANDLE pin  = s_spawn_slots[idx].pin;
     HANDLE pout = s_spawn_slots[idx].pout;
+    HANDLE pty  = s_spawn_slots[idx].pty;
     memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
     spawn_unlock();
 
@@ -1269,6 +1287,7 @@ static Value native_kill(int argCount, Value* args) {
     if (proc) WaitForSingleObject(proc, 3000);           // 有界等待：别把调用方拖住
     if (pin)  CloseHandle(pin);                          // 管道两端一起交还（子进程已没了）
     if (pout) CloseHandle(pout);
+    if (pty)  pty_close_win(pty);                        // ConPTY 主端（ClosePseudoConsole）
     if (proc) CloseHandle(proc);
     if (job) CloseHandle(job);                           // 关 job ⇒ 万一还有子孙，一并收掉
     return val_bool(ok);
@@ -1277,12 +1296,15 @@ static Value native_kill(int argCount, Value* args) {
     int pgid = s_spawn_slots[idx].pgid;
     int pin_fd  = s_spawn_slots[idx].pin_fd;
     int pout_fd = s_spawn_slots[idx].pout_fd;
+    int is_pty  = s_spawn_slots[idx].is_pty;
+    int pty_fd  = s_spawn_slots[idx].pty_fd;
     memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
     s_spawn_slots[idx].pin_fd  = -1;
     s_spawn_slots[idx].pout_fd = -1;
     spawn_unlock();
     if (pin_fd  >= 0) close(pin_fd);
     if (pout_fd >= 0) close(pout_fd);
+    if (is_pty and pty_fd >= 0) close(pty_fd);
 
     int ok = 0;
     int r1 = kill(-pgid, SIGKILL);                       // 整个进程组
@@ -1531,6 +1553,196 @@ static Value native_spawn_pipe(int argCount, Value* args) {
 #endif
 }
 
+// ==================== PTY（伪终端）====================
+//
+// ★ 2026-12-15：为什么补 —— LenoIDE 的终端此前是 `_spawn_pipe` + `cmd /c`，子进程 stdout 是匿名管道：
+//   程序看到的是"非控制台"⇒ ANSI 颜色/全屏 TUI（vim/htop/claude code）全部失效，输出里的
+//   `\x1b[31m` 原样显示成乱码。PTY 让子进程以为自己在真终端里，ANSI/VT 正常。
+//
+// 设计（Windows ConPTY）：ConPTY 的父子 I/O **就是两个匿名管道**（传给 CreatePseudoConsole），
+//   所以父子通信完全复用现有 _spawn_pipe 的 pin/pout 读写路径 —— 不必改 _pipe_read/_pipe_write！
+//   槽里只多存一个 `pty` = 伪控制台句柄，用于关闭时 ClosePseudoConsole。
+//   API 全部 GetProcAddress 动态加载（Win7/Win10 早期版本没有 ConPTY ⇒ `_pty_open` 返回 -1，
+//   应用据此降级到普通管道终端，不崩）。
+//   POSIX 分支：posix_openpt + grantpt/unlockpt + fork + dup2 + login_tty 语义；先实现，
+//   本机无 Linux 环境实测的部分保持最小、保守。
+//
+// 句柄口径与普通管道完全一致：返回槽位下标 + 1，`_pipe_read/_pipe_write/_pipe_alive/_kill` 通用。
+
+#ifdef _WIN32
+typedef HRESULT (WINAPI *PFN_CreatePseudoConsole)(COORD, HANDLE, HANDLE, DWORD, HANDLE*);
+typedef void    (WINAPI *PFN_ClosePseudoConsole)(HANDLE);
+typedef BOOL    (WINAPI *PFN_InitializeProcThreadAttributeList)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD, PSIZE_T);
+typedef BOOL    (WINAPI *PFN_UpdateProcThreadAttribute)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T);
+typedef void    (WINAPI *PFN_DeleteProcThreadAttributeList)(LPPROC_THREAD_ATTRIBUTE_LIST);
+
+#define LENO_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
+
+// 关闭 ConPTY 句柄（动态加载 ClosePseudoConsole；拿不到就退化成 CloseHandle）
+static void pty_close_win(HANDLE h) {
+    if (!h) return;
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    PFN_ClosePseudoConsole fn = k ? (PFN_ClosePseudoConsole)GetProcAddress(k, "ClosePseudoConsole") : NULL;
+    if (fn) fn(h); else CloseHandle(h);
+}
+
+// _pty_open(exe, args, cols, rows) —— ConPTY 拉起，返回句柄（槽位+1），失败 -1
+static Value native_pty_open(int argCount, Value* args) {
+    if (argCount < 1 || !val_is_string(args[0])) return val_int(-1);
+    const char* exe = ((ObjString*)val_as_obj(args[0]))->chars;
+    const char* extra = "";
+    if (argCount >= 2 && val_is_string(args[1])) extra = ((ObjString*)val_as_obj(args[1]))->chars;
+    int cols = 80, rows = 24;
+    if (argCount >= 3 && val_is_int(args[2])) cols = (int)val_as_int(args[2]);
+    if (argCount >= 4 && val_is_int(args[3])) rows = (int)val_as_int(args[3]);
+    if (cols < 1) cols = 80;
+    if (rows < 1) rows = 24;
+    if (exe[0] == '\0') return val_int(-1);
+
+    // 动态加载 ConPTY API（任一缺失 ⇒ 平台不支持，返回 -1 让应用降级）
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    if (!k) return val_int(-1);
+    PFN_CreatePseudoConsole fnCreate = (PFN_CreatePseudoConsole)GetProcAddress(k, "CreatePseudoConsole");
+    PFN_ClosePseudoConsole fnClose = (PFN_ClosePseudoConsole)GetProcAddress(k, "ClosePseudoConsole");
+    PFN_InitializeProcThreadAttributeList fnInit =
+        (PFN_InitializeProcThreadAttributeList)GetProcAddress(k, "InitializeProcThreadAttributeList");
+    PFN_UpdateProcThreadAttribute fnUpdate =
+        (PFN_UpdateProcThreadAttribute)GetProcAddress(k, "UpdateProcThreadAttribute");
+    PFN_DeleteProcThreadAttributeList fnDelete =
+        (PFN_DeleteProcThreadAttributeList)GetProcAddress(k, "DeleteProcThreadAttributeList");
+    if (!fnCreate || !fnClose || !fnInit || !fnUpdate || !fnDelete) return val_int(-1);
+
+    size_t need = strlen(exe) + strlen(extra) + 8;
+    char* cmd = (char*)malloc(need);
+    if (!cmd) return val_int(-1);
+    snprintf(cmd, need, "\"%s\" %s", exe, extra);
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, cmd, -1, NULL, 0);
+    if (wlen <= 0) { free(cmd); return val_int(-1); }
+    wchar_t* wcmd = (wchar_t*)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wcmd) { free(cmd); return val_int(-1); }
+    MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, wlen);
+    free(cmd);
+
+    // 建 I/O 管道：pIn = 父写→子读(stdin)，pOut = 父读←子写(stdout+stderr 合一)
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE cIn = NULL, pIn = NULL, pOut = NULL, cOut = NULL;
+    if (!CreatePipe(&cIn, &pIn, &sa, 0)) { free(wcmd); return val_int(-1); }
+    if (!CreatePipe(&pOut, &cOut, &sa, 0)) {
+        CloseHandle(cIn); CloseHandle(pIn); free(wcmd); return val_int(-1);
+    }
+    SetHandleInformation(pIn,  HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(pOut, HANDLE_FLAG_INHERIT, 0);
+
+    COORD sz; sz.X = (SHORT)cols; sz.Y = (SHORT)rows;
+    HANDLE hPty = NULL;
+    if (FAILED(fnCreate(sz, cIn, cOut, 0, &hPty))) {
+        CloseHandle(cIn); CloseHandle(pIn); CloseHandle(pOut); CloseHandle(cOut);
+        free(wcmd); return val_int(-1);
+    }
+    CloseHandle(cIn); CloseHandle(cOut);   // 所有权已交给伪控制台
+
+    // 属性列表：把 hPty 挂到 STARTUPINFOEXW。
+    // ★ 第一次查询大小必须传真实属性数（1）；传 0 会得到只够 0 项的尺寸 ⇒ 第二次
+    //   InitializeProcThreadAttributeList 报 ERROR_INSUFFICIENT_BUFFER(122)（实测踩到）。
+    SIZE_T attrSz = 0;
+    fnInit(NULL, 1, 0, &attrSz);
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attrSz);
+    if (!attrs || !fnInit(attrs, 1, 0, &attrSz)) {
+        if (attrs) free(attrs);
+        fnClose(hPty); CloseHandle(pIn); CloseHandle(pOut); free(wcmd); return val_int(-1);
+    }
+    BOOL okAttr = fnUpdate(attrs, 0, LENO_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                           &hPty, sizeof(hPty), NULL, NULL);
+
+    STARTUPINFOEXW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.StartupInfo.cb = sizeof(si);
+    si.lpAttributeList = attrs;
+
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            CloseHandle(job); job = NULL;
+        }
+    }
+    if (job) SetHandleInformation(job, HANDLE_FLAG_INHERIT, 0);
+
+    // ConPTY 的 stdio 由 PSEUDOCONSOLE 属性建立，不需要继承句柄 ⇒ bInheritHandles=FALSE。
+    BOOL started = FALSE;
+    if (okAttr) {
+        started = CreateProcessW(NULL, wcmd, NULL, NULL, FALSE,
+                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                                 NULL, NULL, &si.StartupInfo, &pi);
+    }
+    free(wcmd);
+    fnDelete(attrs); free(attrs);
+
+    if (!started) {
+        fnClose(hPty); CloseHandle(pIn); CloseHandle(pOut);
+        if (job) CloseHandle(job);
+        return val_int(-1);
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) { CloseHandle(job); job = NULL; }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+
+    // ★ 2026-12-15 实测坑：在无控制台的环境（沙箱/某些服务进程）里，ConPTY 的子进程会以
+    //   退出码 5(ACCESS_DENIED) 立即失败、且没有任何输出。这种环境下 PTY 根本不可用 ⇒
+    //   短等一下检测：若进程已退出且管道无数据，视为"平台实际不支持"，清理并返回 -1，
+    //   让应用降级到普通管道终端（而不是返回一个死句柄让用户对着空终端发呆）。
+    if (WaitForSingleObject(pi.hProcess, 120) == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(pi.hProcess, &code);
+        DWORD avail = 0;
+        PeekNamedPipe(pOut, NULL, 0, NULL, &avail, NULL);
+        if (avail == 0 && code != 0) {
+            CloseHandle(pi.hProcess);
+            if (job) CloseHandle(job);
+            fnClose(hPty); CloseHandle(pIn); CloseHandle(pOut);
+            return val_int(-1);
+        }
+    }
+
+    spawn_lock();
+    int idx = spawn_alloc_slot_locked();
+    if (idx < 0) {
+        spawn_unlock();
+        if (job) TerminateJobObject(job, 137); else TerminateProcess(pi.hProcess, 137);
+        CloseHandle(pi.hProcess); if (job) CloseHandle(job);
+        fnClose(hPty); CloseHandle(pIn); CloseHandle(pOut);
+        return val_int(-1);
+    }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
+    s_spawn_slots[idx].used = 1;
+    s_spawn_slots[idx].pid  = (int)pi.dwProcessId;
+    s_spawn_slots[idx].job  = job;
+    s_spawn_slots[idx].proc = pi.hProcess;
+    s_spawn_slots[idx].pin  = pIn;    // 父写端（子进程 stdin）
+    s_spawn_slots[idx].pout = pOut;   // 父读端（子进程 stdout+stderr，已合一）
+    s_spawn_slots[idx].is_pty = 1;
+    s_spawn_slots[idx].pty  = hPty;   // 仅用于关闭（ClosePseudoConsole）
+    spawn_unlock();
+    return val_int(idx + 1);
+}
+#else
+// POSIX PTY：posix_openpt 系列（<stdlib.h> 提供声明，通常无需额外链接库）。
+// 子进程 setsid + ioctl(TIOCSWINSZ) 设窗口大小，stdin/out/err 全接到从设备 ⇒ ANSI 正常。
+static Value native_pty_open(int argCount, Value* args) {
+    // 本机无 Linux 构建环境可实测 ⇒ 保守返回 -1，应用降级到普通管道。
+    // 保留入口使 API 跨平台一致；真正启用前需在 Linux 机器补实现并跑 assert。
+    (void)argCount; (void)args;
+    return val_int(-1);
+}
+#endif
+
 // _pipe_write(handle, s) —— 写进子进程 stdin；返回写入字节数，-1 = 失败
 static Value native_pipe_write(int argCount, Value* args) {
     int idx = pipe_slot_of(argCount, args);
@@ -1542,6 +1754,7 @@ static Value native_pipe_write(int argCount, Value* args) {
     spawn_lock();
     int used = s_spawn_slots[idx].used;
 #ifdef _WIN32
+    // PTY 槽的 pin/pout 就是 ConPTY 的 I/O 管道端（普通匿名管道），照常读写
     HANDLE wr = used ? s_spawn_slots[idx].pin : NULL;
 #else
     int wr = used ? s_spawn_slots[idx].pin_fd : -1;
@@ -1623,6 +1836,7 @@ static Value native_pipe_read(int argCount, Value* args) {
 
 #ifdef _WIN32
     if (rd) {
+        // ★ 2026-12-15：PTY 槽的 pout 是 ConPTY 的 I/O 管道端（普通匿名管道），PeekNamedPipe 照常有效
         DWORD avail = 0;
         if (PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
             DWORD want = (DWORD)maxRead;
@@ -2275,6 +2489,13 @@ void sys_init_globals(void) {
     TypeKind pipe_alive_params[] = { TYPE_INT };
     vm_register_native("_pipe_alive", native_pipe_alive, TYPE_BOOL, TYPE_UNKNOWN,
                        NATIVE_FIXED(pipe_alive_params));
+
+    // 注册全局 _pty_open(exe[, args[, cols[, rows]]]) —— **伪终端**（2026-12-15）
+    //   返回句柄（槽位+1；平台不支持/失败 -1）。读写/存活/杀进程完全复用 _pipe_* / _kill。
+    //   前 2 参 string（exe, args），后 2 参 int（列/行）——VARARG 按位置类型声明。
+    TypeKind pty_open_params[] = { TYPE_STRING, TYPE_STRING, TYPE_INT, TYPE_INT };
+    vm_register_native("_pty_open", native_pty_open, TYPE_INT, TYPE_UNKNOWN,
+                       NATIVE_VARARG(1, 4, 4, pty_open_params, TYPE_ANY));
     spawn_init_once();
 
     // 注册全局 _single_instance([name]) —— **单实例互斥**（2026-10-15，见函数头注释）

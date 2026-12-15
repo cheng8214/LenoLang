@@ -1,0 +1,44 @@
+// test_pty.leno —— _pty_open 伪终端自测（2026-12-15）
+//
+// 跑法：build\leno.exe build/leno_module/LenoSys/test/test_pty.leno
+// 判据：_pty_open 拉起 cmd，能读到子进程输出；_pipe_alive / _kill 正常。
+// 平台不支持 ConPTY 时（Linux / 无控制台的沙箱）_pty_open 返回 -1 ⇒ 打印 SKIP 并正常退出。
+
+import times
+
+int gFail = 0
+func check(bool c, string what) {
+    if c { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    // cmd /c 输出一行标记（Windows）。POSIX / 无控制台环境返回 -1 ⇒ SKIP。
+    int h = _pty_open("cmd.exe", "/c echo HELLO_PTY_MARK", 80, 24)
+    if h <= 0 {
+        print("[SKIP] 本环境不支持 ConPTY（_pty_open 返回 " + _str(h) + "）\n")
+        return
+    }
+    check(true, "_pty_open 返回有效句柄 " + _str(h))
+
+    // 循环读，等标记出现（PTY 输出带 CRLF，可能分几包到）
+    string all = ""
+    int tries = 0
+    while tries < 100 {
+        string s = _pipe_read(h, 65536)
+        all = all + s
+        if all.find("HELLO_PTY_MARK") >= 0 { break }
+        if not _pipe_alive(h) and s == "" { break }
+        sleep(30)
+        tries = tries + 1
+    }
+    check(all.find("HELLO_PTY_MARK") >= 0,
+          "从 PTY 读到子进程输出（实际: " + all.replace("\n", "\\n").replace("\r", "\\r") + ")")
+
+    bool killed = _kill(h)
+    check(killed, "_kill 收掉 PTY 进程")
+    check(not _pipe_alive(h), "_kill 后 _pipe_alive=false")
+
+    print("\n=== " + (if gFail == 0 then "全部通过" else _str(gFail) + " 项失败") + " ===\n")
+    _exit(if gFail == 0 then 0 else 1)
+}

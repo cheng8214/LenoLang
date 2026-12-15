@@ -1,0 +1,100 @@
+// test_edit_block.leno —— Edit 列块（矩形）选择回归（2026-12-15）
+//
+// 钉住这些行为（走编程式 API，断言只看文本，不读像素、不注入鼠标）：
+//   ① begin_block / update_block / finish_block / is_block_selecting / get_block_text
+//   ② block_input：多行同一列区间同时输入
+//   ③ block_delete：多行区间删除 + 零宽列块退格（多光标退格）
+//   ④ 列块与普通选区互斥；零面积 finish 后取消
+//
+// 用法：build/leno.exe build/leno_module/LenoSDL3/test/test_edit_block.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Edit)
+
+int gFail = 0
+Edit gEd
+int gStep = 0
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+func check_eq(string got, string want, string what) {
+    check(got == want, what + "（得到 [" + got.replace("\n", "\\n") + "]，期望 [" + want.replace("\n", "\\n") + "]）")
+}
+func count(Array[string] a): int { return a.len() }
+
+func step_api() {
+    var ed = gEd
+    string src = "alpha\nbeta\ngamma\ndelta"
+    ed.set_text(src)
+
+    // ① 列块覆盖 0..2 行、列 1..3（即每行下标 [1,3)）
+    ed.begin_block(0, 1)
+    check(ed.is_block_selecting(), "begin_block 后置位 is_block_selecting=true")
+    ed.update_block(2, 3)
+    var got = ed.get_block_text()
+    check_eq(_str(count(got)), "3", "列块跨 0..2 行 = 3 行")
+    check_eq(got[0], "lp", "第 0 行列 [1,3) = lp")
+    check_eq(got[1], "et", "第 1 行列 [1,3) = et")
+    check_eq(got[2], "am", "第 2 行列 [1,3) = am")
+    ed.finish_block()
+    check(ed.is_block_selecting(), "非零面积 finish 后仍是列块")
+
+    // 列块与普通选区互斥：begin_block 后 get_selected_text 应为空
+    check_eq(ed.get_selected_text(), "", "列块激活时普通选区为空（互斥）")
+
+    // ② block_input：把 0..2 行列 [1,3) 替换成 "XX"
+    ed.begin_block(0, 1)
+    ed.update_block(2, 3)
+    ed.block_input("XX")
+    check(not ed.is_block_selecting(), "block_input 后列块结束")
+    check_eq(ed.get_text(), "aXXha\nbXXa\ngXXma\ndelta", "多行列区间同时替换为 XX")
+
+    // ③ block_delete 区间删除：1..2 行列 [1,3)
+    ed.set_text(src)
+    ed.begin_block(1, 1)
+    ed.update_block(2, 3)
+    ed.block_delete(false)
+    check_eq(ed.get_text(), "alpha\nba\ngma\ndelta", "多行列区间删除 [1,3)")
+
+    // ③b 零宽列块退格：每行删光标左边一个字符（多光标退格）
+    ed.set_text("abc\ndef\nghi")
+    ed.begin_block(0, 2)
+    ed.update_block(2, 2)      // c1==c2==2 ⇒ 退格每行第 2 个字符
+    ed.block_delete(true)
+    check_eq(ed.get_text(), "ac\ndf\ngi", "零宽列块退格：每行删下标 1 的字符")
+
+    // ④ 零面积列块 finish 后取消
+    ed.begin_block(1, 1)
+    ed.update_block(1, 1)
+    ed.finish_block()
+    check(not ed.is_block_selecting(), "零面积 finish_block 后取消列块")
+
+    finish()
+}
+
+func finish() {
+    string sum = if gFail == 0 then "全部通过" else _str(gFail) + " 项失败"
+    print("\n===== " + sum + " =====\n")
+    _exit(if gFail == 0 then 0 else 1)
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo 失败\n"); return }
+    var win = SDL3.createWindow({title: "edit block test", w: 640, h: 400})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+    gEd = SDL3.createEdit({
+        x: 0, y: 0, w: 500, h: 300,
+        multiline: true, font_size: 15.0, line_numbers: true
+    })
+    win.add(gEd)
+    gEd.focus()
+    win.addTimer(40, func() {
+        gStep = gStep + 1
+        if gStep == 2 { step_api() }
+    })
+    win.run(
+        func(Event e): bool { return true },
+        func(Renderer r) { r.clearColor(#202020FF) }
+    )
+}

@@ -1,0 +1,86 @@
+// LenoGit 0.1.0 自测 —— 真建一个临时 git 仓库，跑完整 status→add→commit→log 链路
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build/leno_module/LenoGit/test/test_git.leno
+//
+// 为什么用真 git 而不是 mock：门面的全部价值就在"命令拼得对、CRLF/空格路径处理得当"，
+// mock 掉 _exec 就什么都测不到了。临时目录每次带时间戳，避免与上次残留冲突。
+import dirs
+import files
+import times
+import "Git" as git
+
+int gFail = 0
+
+func fail(string msg) { print("[FAIL] " + msg); gFail = gFail + 1 }
+func ok(string msg) { print("  ok  " + msg) }
+func eq(string got, string want, string tag) {
+    if got != want { fail(tag + "：得到[" + got + "] 期望[" + want + "]") }
+    else { ok(tag + " = " + got) }
+}
+func yes(bool v, string tag) {
+    if not v { fail(tag) } else { ok(tag) }
+}
+
+main() {
+    string base = dirs.join(_tmpdir(), "lenogit_" + _str((times.ms() as int) % 100000000))
+    string repo = dirs.join(base, "my repo")   // 故意带空格：验证 -C "<root>" 的引号
+    dirs.mkdir_p(repo)
+    print("=== LenoGit 自测 ===\n仓库：" + repo)
+
+    // 非 git 目录先验证 false
+    yes(not git.is_repo(repo), "非 git 目录 is_repo=false")
+
+    // 初始化
+    var init = git.run(repo, "init -q")
+    yes(init.ok, "git init 成功")
+    // git init 后用户身份可能没配，commit 用 -c 临时身份：直接写仓库本地 config
+    git.run(repo, "config user.email test@leno.local")
+    git.run(repo, "config user.name LenoGitTest")
+
+    yes(git.is_repo(repo), "git init 后 is_repo=true")
+
+    // 写两个文件：一个普通、一个中文名（验证 UTF-8 路径）
+    files.write(dirs.join(repo, "a.txt"), "hello\n")
+    files.write(dirs.join(repo, "中文.txt"), "世界\n")
+
+    var st0 = git.status(repo)
+    yes(st0.ok, "status 成功")
+    var items0 = git.parse_status(st0.out)
+    eq(_str(items0.len()), "2", "未跟踪文件数")
+    bool sawA = false, sawCn = false
+    for items0 to d {
+        if d["path"] == "a.txt" { sawA = true }
+        if d["path"] == "中文.txt" { sawCn = true }
+        eq(d["xy"] as string, "??", "未跟踪 XY")
+    }
+    yes(sawA and sawCn, "ASCII 与中文路径都解析到")
+
+    // add 指定路径（带空格 root + 中文文件名）
+    var ad = git.add(repo, ["a.txt", "中文.txt"])
+    yes(ad.ok, "git add 指定两文件成功")
+    var st1 = git.parse_status(git.status(repo).out)
+    eq(_str(st1.len()), "2", "暂存后仍两项")
+    for st1 to d { yes(d["staged"] as bool, "暂存位 staged=true (" + (d["path"] as string) + ")") }
+
+    // commit（消息含中文与引号，走 -F - stdin）
+    var cm = git.commit(repo, "首个提交：add \"a\" 与中文文件\n正文第二行")
+    yes(cm.ok, "git commit 成功（消息含引号/换行/中文）：" + cm.out.replace("\n", " | "))
+
+    var st2 = git.parse_status(git.status(repo).out)
+    eq(_str(st2.len()), "0", "commit 后工作树干净")
+    string br = git.branch(repo)
+    yes(br == "master" or br == "main", "分支名是 master/main（实际 " + br + "）")
+
+    var lg = git.log(repo, 5)
+    yes(lg.ok and lg.out.find("首个提交") >= 0, "log 含提交主题")
+
+    // 改动后 diff 应有内容
+    files.write(dirs.join(repo, "a.txt"), "hello\nchanged\n")
+    var df = git.diff(repo, false)
+    yes(df.ok and df.out.find("changed") >= 0, "diff 看到未暂存改动")
+    yes(git.diff(repo, true).out.trim() == "", "暂存区 diff 为空")
+
+    print("\n=== " + (if gFail == 0 then "全部通过" else (_str(gFail) + " 项失败")) + " ===")
+    _exit(if gFail == 0 then 0 else 1)
+}
