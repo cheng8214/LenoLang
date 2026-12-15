@@ -232,6 +232,8 @@ Array[ControlSpec] _SPECS = [
         _k("fold_arrows", "bool", "false", "折叠箭头", "widget"),
         _k("comment_prefix", "string", "//", "注释前缀", "widget"),
         _k("bracket_color", "bool", "false", "括号着色", "widget"),
+        _k("hover_word_highlight", "bool", "false", "悬停词高亮", "widget"),
+        _k("context_menu_font_size", "float", "13", "右键菜单字号", "widget"),
         _k("placeholder_always", "bool", "false", "占位常显", "widget"),
     ]),
     new ControlSpec(typ = "RadioButton", keys = [

@@ -219,6 +219,12 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri func(int, int, float, float):void onHoverPos = null
     pri int hovLine = -1
     pri int hovCol = -1
+    // ★ 2026-12-15：鼠标悬停标识符淡底高亮（VSCode 同款；默认关，IDE 在代码编辑器里打开）。
+    //   与 onHoverPos 解耦：没有 LSP 回调的 Edit 也能用；只记当前悬停词所在逻辑行与 [c0,c1)。
+    pri bool hoverWordHighlight = false
+    pri int hovWLine = -1
+    pri int hovWC0 = -1
+    pri int hovWC1 = -1
 
     // ==================== 代码折叠（2026-12-06）====================
     // 模型照 Monaco/VS Code 的 **indentation folding**：不解析语法树，只看缩进 ——
@@ -573,6 +579,7 @@ _drawBorder = opts.get("border", true)
         showFoldArrows = opts.get("fold_arrows", false)
         commentPrefix = _str(opts.get("comment_prefix", "//"))
         bracketColor = opts.get("bracket_color", false)
+        hoverWordHighlight = opts.get("hover_word_highlight", false)
 
         // 状态
         focused    = false
@@ -608,7 +615,9 @@ _drawBorder = opts.get("border", true)
         _loaded = true
 
         // —— 内嵌右击上下文菜单（撤销/重做/剪切/复制/粘贴/全选）——
-        ctxMenu = menu.createMenuBar({})
+        // ★ 2026-12-15：字号默认 13（原来是 MenuBar 默认 15，用户反馈"菜单的字有些大"）；
+        //   可按 Edit 用 context_menu_font_size 选项覆盖。行高由 MenuBar 按字号自适应。
+        ctxMenu = menu.createMenuBar({"font_size": opts.get("context_menu_font_size", 13.0)})
         ctxMenu.setWindowSize(winW, winH)
         ctxMenuH = ctxMenu.addContextMenu("edit_ctx")
         ctxMenu.addContextItem(ctxMenuH, { label: "撤销", id: "undo", shortcut: "Ctrl+Z" })
@@ -633,6 +642,7 @@ _drawBorder = opts.get("border", true)
         text = t; cursorPos = text.len(); cursorLine = 0; cursorCol = 0
         scrollX = 0.0   // ★ 强制归零：避免短文本替换长文本时 scroll 残留导致显示不完整
         dirty = true; invalidate_sb(); adjust_scroll()
+        if hovWLine >= 0 { hover_word_update(-1, -1) }
     }
 
     // 滚到末尾（追加日志 / 终端输出后调用）。
@@ -1319,6 +1329,40 @@ _drawBorder = opts.get("border", true)
         return [c0, c1]
     }
 
+    // ---- 悬停标识符高亮辅助（★ 2026-12-15）----
+    pri func _is_word_byte(string c): bool {
+        return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+    }
+
+    // 鼠标停在 (line, col) ⇒ 记下所在标识符区间 [hovWC0, hovWC1)；不在词上/离开时清空
+    pri func hover_word_update(int line, int col) {
+        int a = -1
+        int b = -1
+        if line >= 0 and col >= 0 {
+            string s = ""
+            if multiline {
+                rebuild_lines()
+                if line < lines.len() { s = lines[line] }
+            } else {
+                if line == 0 { s = text }
+            }
+            if col < s.len() and _is_word_byte(s.slice(col, col)) {
+                a = col
+                while a > 0 and _is_word_byte(s.slice(a - 1, a - 1)) { a = a - 1 }
+                b = col + 1
+                while b < s.len() and _is_word_byte(s.slice(b, b)) { b = b + 1 }
+            } else {
+                line = -1
+            }
+        } else {
+            line = -1
+        }
+        if hovWLine != line or hovWC0 != a or hovWC1 != b {
+            hovWLine = line; hovWC0 = a; hovWC1 = b
+            core.markFrameRedraw()
+        }
+    }
+
     // 鼠标 (mx,my) 落在文本的哪个 [行, 列]（-1,-1 = 不在文本上）。
     //   无副作用：**不能**用 pos_from_xy（那个会改光标/选区）。on_hover_pos 用它给应用报告位置。
     //   ⚠ 行尾右侧空白不算命中（与 deco_at / VSCode 一致）
@@ -1497,6 +1541,14 @@ _drawBorder = opts.get("border", true)
         core.markFrameRedraw()
     }
     func is_color_swatches(): bool { return colorSwatches }
+    // 鼠标悬停标识符淡底高亮（默认关；应用可在代码编辑器里打开）
+    func set_hover_word_highlight(bool v) {
+        if hoverWordHighlight == v { return }
+        hoverWordHighlight = v
+        if not v { hover_word_update(-1, -1) }
+        core.markFrameRedraw()
+    }
+    func is_hover_word_highlight(): bool { return hoverWordHighlight }
     func set_multiline(bool ml) {
         if not ml { text = get_text() }   // 切单行前 flush lines → text
         multiline = ml; dirty = true; invalidate_sb()
@@ -2065,6 +2117,31 @@ _drawBorder = opts.get("border", true)
         cursorPos = col_to_pos(li, lo)
     }
 
+    // ★ 2026-12-15：右键弹出菜单前把光标放到点击位置（点在现有选区内则保留选区，供剪切/复制）。
+    //   为什么：应用把"跳转定义/查找引用/运行"放进右键菜单后，这些动作用的是 cursorLine/cursorCol；
+    //   原先右键只弹菜单不动光标 ⇒ 在 e.isQuit() 上右键点「跳转定义」查到的还是旧光标位置的词
+    //   （实测报「未找到定义」）。
+    pri func place_cursor_for_context(float mx, float my) {
+        if multiline {
+            pos_from_xy(mx, my)
+        } else {
+            cursorPos = pos_from_x(mx)
+            cursorLine = 0
+            cursorCol = cursorPos
+        }
+        bool inSel = false
+        if selActive and selStart >= 0 and selStart != selEnd {
+            int ss = selStart; int se = selEnd
+            if ss > se { int t = ss; ss = se; se = t }
+            if cursorPos >= ss and cursorPos < se { inSel = true }
+        }
+        if not inSel {
+            selStart = cursorPos; selEnd = cursorPos; selActive = false
+        }
+        showCursor = true; blinkTime = core.getTicks()
+        core.markFrameRedraw()
+    }
+
     // ==================== 滚动条尺寸 ====================
     // 一次性计算横/竖滚动条尺寸（双向耦合，用两段式避免相互递归）：
     // 竖条存在会挤占横向轨道宽度，横条存在会挤占竖向轨道高度，
@@ -2197,6 +2274,7 @@ _drawBorder = opts.get("border", true)
             if ev.isMouseButtonDown() and ev.mouseButton() == 3 {
                 var[float, float](_rmx, _rmy) = ev.mousePos()
                 if contains(_rmx, _rmy) {
+                    place_cursor_for_context(_rmx, _rmy)
                     open_ctx_menu(_rmx, _rmy)
                 } else {
                     ctxMenu.close()
@@ -2261,9 +2339,10 @@ _drawBorder = opts.get("border", true)
 
         if core.inPopupCapture(emx, emy) { return }
 
-        // 右键：在编辑框内弹出上下文菜单（复制/剪切/粘贴/全选/撤销/重做）
+        // 右键：先定位光标到点击处，再弹出上下文菜单（复制/剪切/粘贴/全选/撤销/重做）
         if ctxMenuEnabled and ctxMenu != null and ev.isMouseButtonDown() and ev.mouseButton() == 3 {
             if contains(emx, emy) {
+                place_cursor_for_context(emx, emy)
                 open_ctx_menu(emx, emy)
                 return
             }
@@ -2312,10 +2391,18 @@ _drawBorder = opts.get("border", true)
                         onHoverPos(hl, hc, emx, emy)
                     }
                 }
-            } eif hovLine >= 0 {
-                // 鼠标离开文本 ⇒ 让应用收掉气泡
-                hovLine = -1; hovCol = -1
-                if onHoverPos != null { onHoverPos(-1, -1, emx, emy) }
+                // ★ 2026-12-15：悬停标识符淡底高亮（独立于 LSP hover 回调）
+                if hoverWordHighlight {
+                    var hcell = cell_at(emx, emy)
+                    hover_word_update(hcell[0], hcell[1])
+                }
+            } else {
+                if hoverWordHighlight { hover_word_update(-1, -1) }
+                if hovLine >= 0 {
+                    // 鼠标离开文本 ⇒ 让应用收掉气泡
+                    hovLine = -1; hovCol = -1
+                    if onHoverPos != null { onHoverPos(-1, -1, emx, emy) }
+                }
             }
         }
 
@@ -3838,6 +3925,7 @@ _drawBorder = opts.get("border", true)
         showCursor = true
         blinkTime = core.getTicks()
         update_ime()
+        if hovWLine >= 0 { hover_word_update(-1, -1) }
         if onChange != null { onChange() }
     }
 
@@ -3936,6 +4024,20 @@ _drawBorder = opts.get("border", true)
                 r.fillRect(r.snapX(x + pad + s1 - scrollX), r.snapY(ty), s2 - s1, textH)
                 sb = si + searchText.len()
                 if sb > text.len() { break }
+            }
+        }
+
+        // ★ 2026-12-15：鼠标悬停标识符淡底高亮（单行；画在文字/选区之下）
+        if hoverWordHighlight and hovWLine == 0 and hovWC1 > hovWC0 and text != "" {
+            int ha = hovWC0
+            int hb = hovWC1
+            if ha < 0 { ha = 0 }
+            if hb > text.len() { hb = text.len() }
+            if hb > ha {
+                float h1 = text_width_to(ha)
+                float h2 = text_width_to(hb)
+                r.setColor(theme.withAlpha(txtColor, 22))
+                r.fillRect(r.snapX(x + pad + h1 - scrollX), r.snapY(ty), h2 - h1, textH)
             }
         }
 
@@ -4195,6 +4297,30 @@ _drawBorder = opts.get("border", true)
                         r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), dy1, dek.color)
                     }
                 }
+            }
+        }
+
+        // ★ 2026-12-15：鼠标悬停标识符淡底高亮（多行；画在文字/选区之下，按显示段与可见列求交）
+        if hoverWordHighlight and hovWLine >= 0 and hovWC1 > hovWC0 and lines.len() > 0 {
+            for firstLine : lastLineV - 1 to dh {
+                if dh >= drCount { break }
+                if drLi[dh] != hovWLine { continue }
+                var hfull = lines[hovWLine]
+                int ha = hovWC0
+                int hb = hovWC1
+                if ha < 0 { ha = 0 }
+                if hb > hfull.len() { hb = hfull.len() }
+                int hc0 = drC0[dh]
+                int hc1 = drC1[dh]
+                if ha < hc0 { ha = hc0 }
+                if hb > hc1 { hb = hc1 }
+                if hb <= ha { continue }
+                var[float, float](hwx1, _hwh1) = _font.measureString(hfull.slice(hc0, ha - 1))
+                var[float, float](hwx2, _hwh2) = _font.measureString(hfull.slice(hc0, hb - 1))
+                float hx1 = r.snapX(x + pad + gw + hwx1 - scrollX)
+                float hy1 = r.snapY(y + pad + dh * lineHeight - scrollY)
+                r.setColor(theme.withAlpha(txtColor, 22))
+                r.fillRect(hx1, hy1 + 2.0, hwx2 - hwx1, lineHeight - 4.0)
             }
         }
 

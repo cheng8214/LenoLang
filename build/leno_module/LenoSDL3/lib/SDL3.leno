@@ -154,7 +154,7 @@ export func createLabel(Dict opts): Label            { return lbl.createLabel(op
           "color_swatches:bool",
           "tab_size:num", "soft_tabs:bool", "auto_indent:bool", "auto_pairs:bool",
           "current_line:bool", "indent_guides:bool", "fold_arrows:bool",
-          "comment_prefix:string", "bracket_color:bool", "placeholder_always:bool"])
+          "comment_prefix:string", "bracket_color:bool", "placeholder_always:bool", "hover_word_highlight:bool", "context_menu_font_size:num"])
 // ★ 2026-12-11：行号栏书签（Edit 方法数已满 ⇒ 走模块级自由函数，见 sdl_edit 文件尾）
 export func edit_set_marks(Edit e, Array[int] ls) { edt.set_marks(e, ls) }
 export func edit_set_marks_color(Edit e, Color c) { edt.set_marks_color(e, c) }
