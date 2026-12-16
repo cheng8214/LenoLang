@@ -57,6 +57,18 @@ clib sdl3_native {
     // 圆角线性渐变（fillGradientRoundedRect）：一次生成全部行四边形
     i32 l3_grad_rounded_quads(Ptr out, i32 max_quads, f64 x, f64 y, f64 w, f64 h,
                               f64 rad, u32 c1, u32 c2, i32 dir, f64 alpha_scale)
+
+    // ---- 2026-12-16 第二批 ----
+    // AA 线段批处理（flushBatches 连续斜线段）：lines = f32[4*count] (x1,y1,x2,y2…)
+    i32 l3_aa_lines_run(Ptr out, Ptr lines, i32 start, i32 count,
+                        f64 cr, f64 cg, f64 cb, f64 ca)
+    // 三角形 AA 填充（triFillAA）：p = f64[18]；*rimCountOut = 边带顶点数
+    i32 l3_tri_fill(Ptr bodyOut, Ptr rimOut, Ptr p, i32 blendOk, i32 grad, Ptr rimCountOut)
+    // 线性渐变矩形 6 顶点（fillGradientRect）
+    void l3_grad_rect_verts(Ptr out, f64 x, f64 y, f64 w, f64 h,
+                            u32 c1, u32 c2, i32 dir, f64 alpha_scale)
+    // 裁剪交集（pushClipRect）：cur/rect/out 都是 i32[4] (x,y,w,h)；返回 0=不变 1=收紧
+    i32 l3_clip_intersect(Ptr cur, Ptr rect, Ptr out)
 }
 
 sdl3_native g_lib = null
@@ -148,20 +160,12 @@ export func edge_aa(Ptr buf, int vn, float x1, float y1, float x2, float y2,
                     float r2, float g2, float b2, float a2, int segs): int {
     _need()
     if g_edgeBuf == null { g_edgeBuf = ffi.malloc(96) }
-    Ptr p = g_edgeBuf
-    ffi.write_double(p, 0, x1)
-    ffi.write_double(p, 8, y1)
-    ffi.write_double(p, 16, x2)
-    ffi.write_double(p, 24, y2)
-    ffi.write_double(p, 32, r1)
-    ffi.write_double(p, 40, g1)
-    ffi.write_double(p, 48, b1)
-    ffi.write_double(p, 56, a1)
-    ffi.write_double(p, 64, r2)
-    ffi.write_double(p, 72, g2)
-    ffi.write_double(p, 80, b2)
-    ffi.write_double(p, 88, a2)
-    return _load().l3_edge_aa(buf, vn, p, segs)
+    // Ptr[f64] 索引写入走 VM 指针特化（比 12 次 ffi.write_double 省跨层调用）
+    Ptr[f64] p = g_edgeBuf
+    p[0] = x1; p[1] = y1; p[2] = x2; p[3] = y2
+    p[4] = r1; p[5] = g1; p[6] = b1; p[7] = a1
+    p[8] = r2; p[9] = g2; p[10] = b2; p[11] = a2
+    return _load().l3_edge_aa(buf, vn, g_edgeBuf, segs)
 }
 export func pie_segs(float a0, float a1): int {
     _need()
@@ -190,4 +194,22 @@ export func grad_rounded_quads(Ptr out, int max_quads, float x, float y, float w
                                float rad, int c1, int c2, int dir, float alpha_scale): int {
     _need()
     return _load().l3_grad_rounded_quads(out, max_quads, x, y, w, h, rad, c1, c2, dir, alpha_scale)
+}
+export func aa_lines_run(Ptr out, Ptr lines, int start, int count,
+                         float cr, float cg, float cb, float ca): int {
+    _need()
+    return _load().l3_aa_lines_run(out, lines, start, count, cr, cg, cb, ca)
+}
+export func tri_fill(Ptr bodyOut, Ptr rimOut, Ptr p, int blendOk, int grad, Ptr rimCountOut): int {
+    _need()
+    return _load().l3_tri_fill(bodyOut, rimOut, p, blendOk, grad, rimCountOut)
+}
+export func grad_rect_verts(Ptr out, float x, float y, float w, float h,
+                            int c1, int c2, int dir, float alpha_scale) {
+    _need()
+    _load().l3_grad_rect_verts(out, x, y, w, h, c1, c2, dir, alpha_scale)
+}
+export func clip_intersect(Ptr cur, Ptr rect, Ptr out): int {
+    _need()
+    return _load().l3_clip_intersect(cur, rect, out)
 }

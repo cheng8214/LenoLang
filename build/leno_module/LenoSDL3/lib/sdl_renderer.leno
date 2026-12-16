@@ -12,6 +12,14 @@ use font.(Font, TextTexture)
 // 模块加载时一次性初始化 DLL，后续直接用 _lib
 sdl3 _lib = core.lib()
 
+// ★ 2026-12-16（第二批下沉）：sdl3_native 的模块级复用 scratch（渲染单线程；按需分配一次）
+Ptr _triParamBuf = null    // 18 个 f64 = 144B（triFillAA 参数块）
+Ptr _triBodyBuf = null     // 3 个顶点 = 96B
+Ptr _triRimBuf = null      // 最多 24*3*6 = 432 顶点 = 13824B
+Ptr _triRimNBuf = null     // 1 个 i32（边带顶点数出参）
+Ptr _gradRectBuf = null    // 6 个顶点 = 192B
+Ptr _clipTmpBuf = null     // 4 个 i32 = 16B（裁剪交集结果，SDL_Rect 布局 x,y,w,h）
+
 // 批处理统计（性能分析 / 测试用，模块级全局；单渲染器场景精确）
 // Submits = 提交 SDL 批量调用的次数；Batched = 累计经批处理提交的图元数
 bool _rrTgtWarned = false   // "圆角纹理合成不可用"只提示一次（否则每帧每卡刷屏 ✗）
@@ -877,27 +885,20 @@ const BX_TEX    = 4   // 批处理文字纹理
     //   ② **交集矩形池化**：按栈深度复用一块 SDL_Rect（`clipPool`），稳态零分配
     //      （原来每帧每层一次 malloc + free）。
     func pushClipRect(Ptr[u8] rect): bool {
-        // ---- 先纯计算目标裁剪（不 flush、不分配）----
-        int tx = 0, ty = 0, tw = 0, th = 0
-        bool haveInter = false
+        // ---- 先纯计算目标裁剪（C 侧，不 flush、不分配）----
         bool haveCur = bxClip and bxClipPtr != null
+        int interState = 0   // 0=未算 / 1=交集已写 _clipTmpBuf
         if rect != null and haveCur {
-            SDL_Rect cur = SDL_Rect.from_ptr(bxClipPtr)
-            SDL_Rect nr  = SDL_Rect.from_ptr(rect)
-            int ix  = if nr.x > cur.x then nr.x else cur.x
-            int iy  = if nr.y > cur.y then nr.y else cur.y
-            int ix2 = nr.x + nr.w; if ix2 > cur.x + cur.w { ix2 = cur.x + cur.w }
-            int iy2 = nr.y + nr.h; if iy2 > cur.y + cur.h { iy2 = cur.y + cur.h }
-            int iw = ix2 - ix; if iw < 0 { iw = 0 }
-            int ih = iy2 - iy; if ih < 0 { ih = 0 }
-            tx = ix; ty = iy; tw = iw; th = ih
-            haveInter = true
-            // ① 交集与当前裁剪一模一样 ⇒ 这层没有任何收紧效果
-            if tx == cur.x and ty == cur.y and tw == cur.w and th == cur.h {
+            // ★ 2026-12-16（第二批）：SDL_Rect 交集计算下沉 sdl3_native.clip_intersect
+            //   （0 = 与当前裁剪完全一致 ⇒ 此层无收紧效果；1 = 收紧，结果在 _clipTmpBuf）
+            if _clipTmpBuf == null { _clipTmpBuf = ffi.malloc(16) }
+            int changed = nat.clip_intersect(bxClipPtr, rect, _clipTmpBuf)
+            if changed == 0 {
                 clipStack.add(bxClipPtr); clipStackOwned.add(bxClipOwned)
                 clipStackChanged.add(false)
                 return true
             }
+            interState = 1
         } else if rect == null and not haveCur {
             clipStack.add(bxClipPtr); clipStackOwned.add(bxClipOwned)
             clipStackChanged.add(false)
@@ -915,10 +916,10 @@ const BX_TEX    = 4   // 批处理文字纹理
             return _lib.SDL_SetRenderClipRect(handle, null)
         }
 
-        if haveInter {
+        if interState == 1 {
             // ② 池化：只改内容，不分配
             SDL_Rect inter = clipSlot(clipStack.len() - 1)
-            inter.x = tx; inter.y = ty; inter.w = tw; inter.h = th
+            ffi.memcpy(inter.to_ptr(), _clipTmpBuf, 16)
             bxClip = true; bxClipPtr = inter.to_ptr(); bxClipOwned = false
             return _lib.SDL_SetRenderClipRect(handle, inter.to_ptr())
         }
@@ -1305,6 +1306,8 @@ const BX_TEX    = 4   // 批处理文字纹理
             //   轴对齐且整数落点的线段仍走 SDL_RenderLine ⇒ 既有发丝线零位移零模糊 ✓。
             //   两类可能在同一批里交替 ⇒ 按**连续同类段**分组提交，严格保住绘制顺序 ✓
             Ptr[u8] ltex = null
+            Ptr av = null
+            var[float, float, float, float](acr, acg, acb, aca) = getColorFloat()
             int i = 0
             while i < _bxLineN {
                 int o1 = i * 4
@@ -1323,25 +1326,20 @@ const BX_TEX    = 4   // 批处理文字纹理
                     i = i + 1
                     continue
                 }
-                // 收集**连续**的抗锯齿线段 ⇒ 合并成一次 RenderGeometry ✓
-                var av = SDL_Vertex.malloc_array((_bxLineN - i) * 6)
-                int avn = 0
-                var[float, float, float, float](acr, acg, acb, aca) = getColorFloat()
-                while i < _bxLineN {
-                    int o2 = i * 4
-                    float ax1 = bxLine[o2]
-                    float ay1 = bxLine[o2 + 1]
-                    float ax2 = bxLine[o2 + 2]
-                    float ay2 = bxLine[o2 + 3]
-                    if not lineAA(ax1, ay1, ax2, ay2) { break }
-                    avn = nat.push_aa_line(av.to_ptr(), avn, ax1, ay1, ax2, ay2, acr, acg, acb, aca)
+                // ★ 2026-12-16：连续斜线段的顶点生成整段交给 sdl3_native.aa_lines_run
+                //   （原来每段一次 push_aa_line 调用；现在 1 次调用生成整段，缓冲复用）
+                if av == null { av = ffi.malloc(_bxLineN * 6 * 32) }
+                int got = nat.aa_lines_run(av, bxLine, i, _bxLineN, acr, acg, acb, aca)
+                if got > 0 {
+                    if not _lib.SDL_RenderGeometry(handle, ltex, av, got * 6, null, 0) { ok = false }
+                    i = i + got
+                } else {
+                    // 兜底（谓词口径漂移时防死循环）：按硬线画掉这一条
+                    if not emitLine(l1x, l1y, l2x, l2y) { ok = false }
                     i = i + 1
                 }
-                if avn > 0 {
-                    if not _lib.SDL_RenderGeometry(handle, ltex, av.to_ptr(), avn, null, 0) { ok = false }
-                }
-                av.free()
             }
+            if av != null { ffi.free(av) }
             _gLineSubmits = _gLineSubmits + 1
             _gLineBatched = _gLineBatched + _bxLineN
             _bxLineN = 0
@@ -1514,52 +1512,29 @@ const BX_TEX    = 4   // 批处理文字纹理
                     float r1, float g1, float b1, float a1,
                     float r2, float g2, float b2, float a2, bool grad): bool {
         flushBatches()
-        // 内心 = (a·A + b·B + c·C)/(a+b+c)（a/b/c 是对边长度 ✓）；内切圆半径 = 2·面积 / 周长 ✓
-        float la = maths.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
-        float lb = maths.sqrt((x0 - x2) * (x0 - x2) + (y0 - y2) * (y0 - y2))
-        float lc = maths.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
-        float per = la + lb + lc
-        if per <= 0.0 { return true }
-        float ix = (la * x0 + lb * x1 + lc * x2) / per
-        float iy = (la * y0 + lb * y1 + lc * y2) / per
-        float rin = maths.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / per
-        bool soft = bxBlend == core.BlendMode.BLEND and rin > 4.0
-        float k = 1.0
-        if soft { k = (rin - 0.5) / rin }
-        // 内缩后的三顶点（主体与边带共用 ✓ —— 边带中心必须落在主体边界上，见函数头注释 ✓）
-        float sx0 = ix + (x0 - ix) * k; float sy0 = iy + (y0 - iy) * k
-        float sx1 = ix + (x1 - ix) * k; float sy1 = iy + (y1 - iy) * k
-        float sx2 = ix + (x2 - ix) * k; float sy2 = iy + (y2 - iy) * k
-        var verts = SDL_Vertex.malloc_array(3)
-        verts[0].x = sx0; verts[0].y = sy0
-        verts[0].r = r0; verts[0].g = g0; verts[0].b = b0; verts[0].a = a0
-        verts[1].x = sx1; verts[1].y = sy1
-        verts[1].r = r1; verts[1].g = g1; verts[1].b = b1; verts[1].a = a1
-        verts[2].x = sx2; verts[2].y = sy2
-        verts[2].r = r2; verts[2].g = g2; verts[2].b = b2; verts[2].a = a2
-        var ok = _lib.SDL_RenderGeometry(handle, null, verts.to_ptr(), 3, null, 0)
-        verts.free()
-        if not soft { return ok }
+        // ★ 2026-12-16（第二批）：内心/内切半径/内缩/segPer/三条边带全部下沉
+        //   sdl3_native.tri_fill（参数 18 个 f64 打包进复用块；rim 最大 24*3*6=432 顶点复用）
+        if _triParamBuf == null {
+            _triParamBuf = ffi.malloc(18 * 8)
+            _triBodyBuf = ffi.malloc(3 * 32)
+            _triRimBuf = ffi.malloc(432 * 32)
+            _triRimNBuf = ffi.malloc(4)
+        }
+        Ptr[f64] p = _triParamBuf
+        p[0] = x0; p[1] = y0; p[2] = x1; p[3] = y1; p[4] = x2; p[5] = y2
+        p[6] = r0; p[7] = g0; p[8] = b0; p[9] = a0
+        p[10] = r1; p[11] = g1; p[12] = b1; p[13] = a1
+        p[14] = r2; p[15] = g2; p[16] = b2; p[17] = a2
+        int blendOk = if bxBlend == core.BlendMode.BLEND then 1 else 0
+        int gradi = if grad then 1 else 0
+        int bodyN = nat.tri_fill(_triBodyBuf, _triRimBuf, _triParamBuf, blendOk, gradi, _triRimNBuf)
+        if bodyN <= 0 { return true }
+        var ok = _lib.SDL_RenderGeometry(handle, null, _triBodyBuf, bodyN, null, 0)
+        int rvn = _int(ffi.read_int(_triRimNBuf, 0))
+        if rvn <= 0 { return ok }
         Ptr[u8] ltex = lineTex()
         if ltex == null { return ok }                   // 剖面纹理建不出来 ⇒ 保持老观感 ✓
-        // 三条**内缩边**（与 fillPie 的 rf 同理 ✓）；渐变时按段拆（段长 ~6px，色差误差 = 色差/段数 ✓）
-        int segPer = 1
-        if grad {
-            float longest = la
-            if lb > longest { longest = lb }
-            if lc > longest { longest = lc }
-            segPer = _int(longest / 6.0)
-            if segPer < 4 { segPer = 4 }
-            if segPer > 24 { segPer = 24 }
-        }
-        var rim = SDL_Vertex.malloc_array((segPer * 3) * 6)
-        int vn = 0
-        vn = nat.edge_aa(rim.to_ptr(), vn, sx0, sy0, sx1, sy1, r0, g0, b0, a0, r1, g1, b1, a1, segPer)
-        vn = nat.edge_aa(rim.to_ptr(), vn, sx1, sy1, sx2, sy2, r1, g1, b1, a1, r2, g2, b2, a2, segPer)
-        vn = nat.edge_aa(rim.to_ptr(), vn, sx2, sy2, sx0, sy0, r2, g2, b2, a2, r0, g0, b0, a0, segPer)
-        var ok2 = true
-        if vn > 0 { ok2 = _lib.SDL_RenderGeometry(handle, ltex, rim.to_ptr(), vn, null, 0) }
-        rim.free()
+        var ok2 = _lib.SDL_RenderGeometry(handle, ltex, _triRimBuf, rvn, null, 0)
         return ok and ok2
     }
 
@@ -1800,33 +1775,12 @@ const BX_TEX    = 4   // 批处理文字纹理
     func fillGradientRect(float x, float y, float w, float h, Color c1, Color c2, int dir = 0): bool {
         if w <= 0.0 or h <= 0.0 { return false }
         flushBatches()
-        var[float, float, float, float](r1, g1, b1, a1) = _rgbaF(c1)
-        var[float, float, float, float](r2, g2, b2, a2) = _rgbaF(c2)
-        var verts = SDL_Vertex.malloc_array(6)
-        float x2 = x + w
-        float y2 = y + h
-        // 顶点① 左上、② 右上、③ 右下、④ 左上、⑤ 右下、⑥ 左下（两个三角 = 6 顶点 ✓）
-        verts[0].x = x;  verts[0].y = y;  verts[0].u = 0.0; verts[0].v = 0.0
-        verts[1].x = x2; verts[1].y = y;  verts[1].u = 0.0; verts[1].v = 0.0
-        verts[2].x = x2; verts[2].y = y2; verts[2].u = 0.0; verts[2].v = 0.0
-        verts[3].x = x;  verts[3].y = y;  verts[3].u = 0.0; verts[3].v = 0.0
-        verts[4].x = x2; verts[4].y = y2; verts[4].u = 0.0; verts[4].v = 0.0
-        verts[5].x = x;  verts[5].y = y2; verts[5].u = 0.0; verts[5].v = 0.0
-        if dir == 1 {
-            // 横向：左列 c1、右列 c2
-            _setVertColor(verts, 0, r1, g1, b1, a1); _setVertColor(verts, 3, r1, g1, b1, a1)
-            _setVertColor(verts, 5, r1, g1, b1, a1)
-            _setVertColor(verts, 1, r2, g2, b2, a2); _setVertColor(verts, 2, r2, g2, b2, a2)
-            _setVertColor(verts, 4, r2, g2, b2, a2)
-        } else {
-            // 竖向：上排 c1、下排 c2
-            _setVertColor(verts, 0, r1, g1, b1, a1); _setVertColor(verts, 1, r1, g1, b1, a1)
-            _setVertColor(verts, 3, r1, g1, b1, a1)
-            _setVertColor(verts, 2, r2, g2, b2, a2); _setVertColor(verts, 4, r2, g2, b2, a2)
-            _setVertColor(verts, 5, r2, g2, b2, a2)
-        }
-        var ok = _lib.SDL_RenderGeometry(handle, null, verts.to_ptr(), 6, null, 0)
-        verts.free()
+        // ★ 2026-12-16（第二批）：6 顶点生成下沉 sdl3_native.grad_rect_verts（复用 192B 缓冲）
+        //   （原 _rgbaF / _setVertColor / 顶点赋值循环已删除）
+        if _gradRectBuf == null { _gradRectBuf = ffi.malloc(6 * 32) }
+        if _gradRectBuf == null { return false }
+        nat.grad_rect_verts(_gradRectBuf, x, y, w, h, c1, c2, dir, alphaScale)
+        var ok = _lib.SDL_RenderGeometry(handle, null, _gradRectBuf, 6, null, 0)
         return ok
     }
 
@@ -1852,23 +1806,9 @@ const BX_TEX    = 4   // 批处理文字纹理
         return ok
     }
 
-    // 颜色 → 0..1 浮点分量（alpha 乘 alphaScale，与 setColor 同口径 ✓）
-    pri func _rgbaF(Color c): [float, float, float, float] {
-        int aa = (c >> 24) & 0xFF
-        int rr = (c >> 16) & 0xFF
-        int gg = (c >> 8) & 0xFF
-        int bb = c & 0xFF
-        if alphaScale < 1.0 { aa = _int(_float(aa) * alphaScale) }
-        return _float(rr) / 255.0, _float(gg) / 255.0, _float(bb) / 255.0, _float(aa) / 255.0
-    }
+    // 颜色分量转换 → ★ 2026-12-16（第二批）随 fillGradientRect 下沉 sdl3_native（C 侧 rgba_f）；原 _rgbaF 已删除
 
-    // 给第 i 个顶点写颜色（SDL_Vertex 的 r/g/b/a 是扁平字段 ✓，与 emitMask9 同一写入方式）
-    pri func _setVertColor(Ptr[SDL_Vertex] verts, int i, float r, float g, float b, float a) {
-        verts[i].r = r
-        verts[i].g = g
-        verts[i].b = b
-        verts[i].a = a
-    }
+    // 顶点颜色写入 → 随 fillGradientRect 下沉；原 _setVertColor 已删除
 
     // 两色线性插值 → ★ 2026-12-16 下沉 sdl3_native.grad_rounded_quads（C 侧 mix_color）
 

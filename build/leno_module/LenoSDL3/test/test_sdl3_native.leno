@@ -122,5 +122,83 @@ main() {
         ffi.free(out)
     }
 
+    // ---- 第二批：aa_lines_run / tri_fill / grad_rect_verts / clip_intersect ----
+    {
+        // lines: 4 f32 each；[斜线 (0,0)->(3,4)] 后接横线 (0,0)->(5,0)（应停止）
+        Ptr lines = ffi.malloc(2 * 4 * 4)
+        ffi.write_float(lines, 0, 0.0); ffi.write_float(lines, 4, 0.0)
+        ffi.write_float(lines, 8, 3.0); ffi.write_float(lines, 12, 4.0)
+        ffi.write_float(lines, 16, 0.0); ffi.write_float(lines, 20, 0.0)
+        ffi.write_float(lines, 24, 5.0); ffi.write_float(lines, 28, 0.0)
+        Ptr out = ffi.malloc(6 * 32)
+        int got = nat.aa_lines_run(out, lines, 0, 2, 1.0, 0.5, 0.25, 1.0)
+        assert_eq(got, 1, "aa_lines_run 只消费连续斜线段（第 2 条横线停止）")
+        // 3-4-5 三角形：法线 (-0.8, 0.6)；v0 = p1+n = (-0.8, 0.6)
+        assert_true(maths.approx_eq(ffi.read_float(out, 0), -0.8), "aa_lines_run v0.x")
+        assert_true(maths.approx_eq(ffi.read_float(out, 4), 0.6), "aa_lines_run v0.y")
+        assert_true(maths.approx_eq(ffi.read_float(out, 20), 1.0), "aa_lines_run 顶点 alpha")
+        assert_true(maths.approx_eq(ffi.read_float(out, 28), 0.25), "aa_lines_run v=0.25")
+        assert_eq(nat.aa_lines_run(out, lines, 1, 2, 1.0, 0.5, 0.25, 1.0), 0, "横线不消费")
+        ffi.free(lines); ffi.free(out)
+    }
+    {
+        Ptr p = ffi.malloc(18 * 8)
+        Ptr[f64] pp = p
+        pp[0] = 0.0; pp[1] = 0.0; pp[2] = 100.0; pp[3] = 0.0; pp[4] = 0.0; pp[5] = 100.0
+        pp[6] = 1.0; pp[7] = 0.0; pp[8] = 0.0; pp[9] = 1.0
+        pp[10] = 0.0; pp[11] = 1.0; pp[12] = 0.0; pp[13] = 0.5
+        pp[14] = 0.0; pp[15] = 0.0; pp[16] = 1.0; pp[17] = 0.25
+        Ptr body = ffi.malloc(3 * 32)
+        Ptr rim = ffi.malloc(432 * 32)
+        Ptr rimn = ffi.malloc(4)
+        int bn = nat.tri_fill(body, rim, p, 1, 0, rimn)
+        assert_eq(bn, 3, "tri_fill 主体 3 顶点")
+        assert_eq(ffi.read_int(rimn, 0), 18, "tri_fill soft 非渐变：3 边 × 1 段 × 6 顶点")
+        assert_true(maths.approx_eq(ffi.read_float(body, 8), 1.0), "tri_fill 顶点0 r")
+        assert_true(maths.approx_eq(ffi.read_float(body, 12), 0.0), "tri_fill 顶点0 g")
+        float bx0 = ffi.read_float(body, 0)
+        float by0 = ffi.read_float(body, 4)
+        assert_true(bx0 > 0.0 and by0 > 0.0, "tri_fill 内缩顶点进入三角形内部")
+        assert_eq(nat.tri_fill(body, rim, p, 0, 0, rimn), 3, "tri_fill blendOk=0 仍有主体")
+        assert_eq(ffi.read_int(rimn, 0), 0, "tri_fill blendOk=0 无边带")
+        assert_eq(nat.tri_fill(body, rim, p, 1, 1, rimn), 3, "tri_fill 渐变主体")
+        assert_eq(ffi.read_int(rimn, 0), 23 * 3 * 6, "tri_fill 渐变边带 414 顶点")
+        pp[2] = 0.0; pp[3] = 0.0; pp[4] = 0.0; pp[5] = 0.0
+        assert_eq(nat.tri_fill(body, rim, p, 1, 1, rimn), 0, "tri_fill 退化三角形返回 0")
+        assert_eq(ffi.read_int(rimn, 0), 0, "tri_fill 退化无边带")
+        ffi.free(p); ffi.free(body); ffi.free(rim); ffi.free(rimn)
+    }
+    {
+        Ptr out = ffi.malloc(6 * 32)
+        int c1 = (255 << 24) | (255 << 16)
+        int c2 = (255 << 24) | (0 << 16) | 255
+        nat.grad_rect_verts(out, 10.0, 20.0, 100.0, 50.0, c1, c2, 0, 1.0)
+        assert_true(maths.approx_eq(ffi.read_float(out, 0), 10.0), "gradRect v0.x")
+        assert_true(maths.approx_eq(ffi.read_float(out, 8), 1.0), "gradRect c1 上排 r=1")
+        assert_true(maths.approx_eq(ffi.read_float(out, 12), 0.0), "gradRect c1 上排 g=0")
+        assert_true(maths.approx_eq(ffi.read_float(out, 2 * 32 + 8), 0.0), "gradRect 下排 r=0")
+        assert_true(maths.approx_eq(ffi.read_float(out, 2 * 32 + 16), 1.0), "gradRect 下排 b=1")
+        nat.grad_rect_verts(out, 10.0, 20.0, 100.0, 50.0, c1, c2, 1, 1.0)
+        assert_true(maths.approx_eq(ffi.read_float(out, 32 + 16), 1.0), "gradRect 横向右列 b=1")
+        ffi.free(out)
+    }
+    {
+        Ptr cur = ffi.malloc(16)
+        Ptr rc = ffi.malloc(16)
+        Ptr out = ffi.malloc(16)
+        ffi.write_int(cur, 0, 10); ffi.write_int(cur, 4, 20); ffi.write_int(cur, 8, 100); ffi.write_int(cur, 12, 80)
+        assert_eq(nat.clip_intersect(cur, cur, out), 0, "clip 相同返回 0")
+        ffi.write_int(rc, 0, 50); ffi.write_int(rc, 4, 0); ffi.write_int(rc, 8, 100); ffi.write_int(rc, 12, 200)
+        assert_eq(nat.clip_intersect(cur, rc, out), 1, "clip 收紧返回 1")
+        assert_eq(ffi.read_int(out, 0), 50, "clip x")
+        assert_eq(ffi.read_int(out, 4), 20, "clip y")
+        assert_eq(ffi.read_int(out, 8), 60, "clip w")
+        assert_eq(ffi.read_int(out, 12), 80, "clip h")
+        ffi.write_int(rc, 0, 200); ffi.write_int(rc, 4, 200)
+        assert_eq(nat.clip_intersect(cur, rc, out), 1, "clip 完全不相交也返回 1")
+        assert_eq(ffi.read_int(out, 8), 0, "clip 空交集 w=0")
+        ffi.free(cur); ffi.free(rc); ffi.free(out)
+    }
+
     print("test_sdl3_native passed")
 }
