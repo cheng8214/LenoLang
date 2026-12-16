@@ -132,7 +132,7 @@ use spl.Splitter
           "font_size:num", "font_style:int", "gap:num", "text:string", "text_color:color", "tip:string", "unchecked_color:color",
           "visible:bool", "x:num", "y:num"])
 export func createCheckBox(Dict opts): CheckBox     { return chk.createCheckBox(opts) }
-@optkeys(["align", "background:bool", "bg_color:color", "bg_image:string", "border:bool", "border_color:color", "cursor",
+@optkeys(["align", "background:bool", "badge:string", "badge_bg:color", "badge_color:color", "bg_color:color", "bg_image:string", "border:bool", "border_color:color", "cursor",
           "enabled:bool", "font_path:string", "font_size:num", "font_style:int", "h:num", "hover_color:color", "image_alpha:int",
           "image_gap", "image_mode", "image_path:string", "image_path_disabled:string", "image_path_hover:string",
           "image_path_pressed:string", "image_pos:string", "image_size", "image_tint", "padding:float",

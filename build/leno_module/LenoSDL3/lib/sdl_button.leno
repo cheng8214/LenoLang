@@ -72,6 +72,10 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     //   selected = false / barW = 0 时一像素都不画，零破坏 ✓
     pri bool selected = false          // 是否处于选中态（由 set_selected 切换）
     pri float selBarW = 0.0            // 指示条宽度（0 = 不画；默认关闭 ⇒ 老行为不变 ✓）
+    // ★ 2026-12-16：角标（未读/更改数）——badge 非空时右下角画圆角胶囊
+    pri string badge = ""
+    pri Color badgeBg = #DC2626FF
+    pri Color badgeColor = #FFFFFFFF
     pri float selBarPadY = 6.0         // 指示条相对按钮上下的内缩
     pri Color selBarColor = #E76F9BFF  // 指示条颜色（默认品牌粉，可被 opts/ setter 覆盖）
 
@@ -214,6 +218,9 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
         selBarPadY = _float(opts.get("select_bar_pad_y", 6.0))
         if opts.get("select_bar_color") is Color => t { selBarColor = t }
         if opts.get("selected") is bool => t { selected = t }
+        badge = _str(opts.get("badge", ""))
+        if opts.get("badge_bg") is Color => t { badgeBg = t }
+        if opts.get("badge_color") is Color => t { badgeColor = t }
 
         // 外观开关
         showShadow = opts.get("shadow", true)
@@ -306,6 +313,12 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     func set_padding(float p)  { padding = p }
     // 选中态左侧指示条（导航项视觉锚点）：set_selected(b) 只切状态，条宽/色由 opts 或 setter 给
     func set_selected(bool s)            { selected = s }
+    func set_badge(string b) {
+        if badge == b { return }
+        badge = b
+        core.markFrameRedraw()
+    }
+    func get_badge(): string { return badge }
     func is_selected(): bool             { return selected }
     func set_select_bar(float bw, Color c) { selBarW = bw; selBarColor = c }
     func set_select_bar_width(float bw)  { selBarW = bw }
@@ -759,6 +772,28 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
             else if imgPos == IMG_TOP { ix = x + (w - isize) / 2.0; iy = y + pad }
             else { ix = x + (w - isize) / 2.0; iy = y + h - pad - isize }
             _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+        }
+
+        // 角标：右下角红色圆角胶囊（数字/短文本）
+        if badge != "" {
+            float twB = 0.0
+            float thB = 0.0
+            if font.ok {
+                var[float, float](bw0, bh0) = font.measureString(badge)
+                twB = bw0
+                thB = bh0
+            }
+            float bhB = 15.0
+            float bwB = twB + 8.0
+            if bwB < 15.0 { bwB = 15.0 }
+            float bxB = x + w - bwB - 1.0
+            float byB = y + h - bhB - 1.0
+            r.setColor(badgeBg)
+            r.fillRoundedRect(bxB, byB, bwB, bhB, bhB / 2.0)
+            if font.ok {
+                r.drawText(font, badge, bxB + (bwB - twB) / 2.0,
+                           byB + (bhB - thB) / 2.0, badgeColor)
+            }
         }
 
         // 恢复裁剪区（矩形归本控件所有，复用 ⇒ 这里不 free ✓）
