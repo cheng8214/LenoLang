@@ -859,6 +859,13 @@ const BX_TEX    = 4   // 批处理文字纹理
         _sfPrevSy = bxSy
         _sfActive = true
         bool ok = _lib.SDL_SetRenderTarget(handle, tex)
+        // ★ 2026-12-15：绑目标失败（典型：纹理属于上一代 renderer —— 窗口重建/主题切换后
+        //   应用仍拿着旧纹理句柄）时绝不能继续写视口/裁剪/缩放！否则调用方看到 false 提前返回、
+        //   不调 endSubFrame，整块 renderer 的 viewport 永久卡在离屏纹理尺寸 ⇒ 窗口只剩左上角一块。
+        if not ok {
+            _sfActive = false
+            return false
+        }
         // 绑上纹理后 SDL 会把视口/裁剪重置成整张纹理；缩放是我们自己维护的，也归 1
         _lib.SDL_SetRenderViewport(handle, _sfVpR.to_ptr())
         // ⚠ 必须走 setClipRect（它会同步 bxClip/bxClipPtr）：控件 render 里会 pushClipRect
@@ -867,7 +874,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         _lib.SDL_SetRenderScale(handle, 1.0, 1.0)
         bxSx = 1.0
         bxSy = 1.0
-        return ok
+        return true
     }
 
     func endSubFrame(): bool {
