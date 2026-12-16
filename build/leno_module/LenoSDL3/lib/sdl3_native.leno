@@ -69,6 +69,11 @@ clib sdl3_native {
                             u32 c1, u32 c2, i32 dir, f64 alpha_scale)
     // 裁剪交集（pushClipRect）：cur/rect/out 都是 i32[4] (x,y,w,h)；返回 0=不变 1=收紧
     i32 l3_clip_intersect(Ptr cur, Ptr rect, Ptr out)
+
+    // 圆角回退几何（r>256 / 非 BLEND 的回退路径）
+    i32 l3_rr_fan_verts(Ptr out, f64 x, f64 y, f64 w, f64 h, f64 r,
+                        f64 cr, f64 cg, f64 cb, f64 ca)
+    i32 l3_rr_ring_pts(Ptr out, f64 x, f64 y, f64 w, f64 h, f64 r)
 }
 
 sdl3_native g_lib = null
@@ -212,4 +217,13 @@ export func grad_rect_verts(Ptr out, float x, float y, float w, float h,
 export func clip_intersect(Ptr cur, Ptr rect, Ptr out): int {
     _need()
     return _load().l3_clip_intersect(cur, rect, out)
+}
+export func rr_fan_verts(Ptr out, float x, float y, float w, float h, float r,
+                         float cr, float cg, float cb, float ca): int {
+    _need()
+    return _load().l3_rr_fan_verts(out, x, y, w, h, r, cr, cg, cb, ca)
+}
+export func rr_ring_pts(Ptr out, float x, float y, float w, float h, float r): int {
+    _need()
+    return _load().l3_rr_ring_pts(out, x, y, w, h, r)
 }

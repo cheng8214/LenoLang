@@ -19,6 +19,8 @@ Ptr _triRimBuf = null      // 最多 24*3*6 = 432 顶点 = 13824B
 Ptr _triRimNBuf = null     // 1 个 i32（边带顶点数出参）
 Ptr _gradRectBuf = null    // 6 个顶点 = 192B
 Ptr _clipTmpBuf = null     // 4 个 i32 = 16B（裁剪交集结果，SDL_Rect 布局 x,y,w,h）
+Ptr _rrFanBuf = null       // 576 顶点 = 18432B（fillRoundedGeom 回退三角扇）
+Ptr _rrRingBuf = null      // 261 点 × 8B（drawRoundedGeom 回退折线）
 
 // 批处理统计（性能分析 / 测试用，模块级全局；单渲染器场景精确）
 // Submits = 提交 SDL 批量调用的次数；Batched = 累计经批处理提交的图元数
@@ -2087,7 +2089,8 @@ const BX_TEX    = 4   // 批处理文字纹理
         return true
     }
 
-    // 老几何实现（三角扇，**无 AA** ✗）—— 保留作回退：半径过小/过大、或混合模式非 BLEND 时用 ✓
+    // 老几何实现（三角扇，**无 AA** ✗）—— 回退路径：半径过大 / 非 BLEND 时用 ✓
+    // ★ 2026-12-16（第三批）：三角扇顶点生成下沉 sdl3_native.rr_fan_verts（复用 576 顶点缓冲）
     pri func fillRoundedGeom(float x, float y, float w, float h, float r): bool {
         flushBatches()
         if r <= 0.0 { return emitFill(x, y, w, h) }
@@ -2099,95 +2102,26 @@ const BX_TEX    = 4   // 批处理文字纹理
         emitFill(x, y + r, r, h - 2.0 * r)
         emitFill(x + w - r, y + r, r, h - 2.0 * r)
 
-        // 动态分段：小半径减段数
-        var segs = 16
-        if r > 32.0 { segs = 32 }
-        if r > 64.0 { segs = 48 }
-
-        // 获取当前颜色
+        if _rrFanBuf == null { _rrFanBuf = ffi.malloc(576 * 32) }
+        if _rrFanBuf == null { return false }
         var[float, float, float, float](cr, cg, cb, ca) = getColorFloat()
-
-        // 圆角半径外扩 0.5px，确保三角形扇完全覆盖到 drawRoundedRect 边框线内侧，
-        // 消除两者采样点不重合导致的亚像素缝隙（表现为右下角黑线）
-        float fr = r + 0.5
-
-        var half_pi = 1.57079633
-        var v_per_corner = 3 * segs  // 每个角需要的顶点数（segs 个三角形 × 3 顶点）
-        var vcnt = 4 * v_per_corner // 四个角总顶点数
-        var verts = SDL_Vertex.malloc_array(vcnt)
-
-        // 一次性生成四个角的三角扇顶点
-        // ⚠ `for A : B to v` 是**闭区间**（含 B）⇒ `0 : 3` 就是 ci = 0/1/2/3 四个角 ✓
-        //   （曾误以为是"左闭右开"而改成 `0 : 4` ⇒ ci=4 不匹配任何 case ⇒ cx/cy 为 null 直接崩 ✗）
-        for 0 : 3 to ci {
-            float cx, cy, sa
-            switch ci {
-                case 0 { cx = x + r; cy = y + r; sa = half_pi * 2.0 }               // 左上 π→3π/2
-                case 1 { cx = x + w - r; cy = y + r; sa = half_pi * 3.0 }           // 右上 3π/2→2π
-                case 2 { cx = x + w - r; cy = y + h - r; sa = 0.0 }                 // 右下 0→π/2
-                case 3 { cx = x + r; cy = y + h - r; sa = half_pi }                 // 左下 π/2→π
-            }
-
-            var step = half_pi / segs
-            for 0 : segs - 1 to i {
-                var a1 = sa + step * i
-                var a2 = sa + step * (i + 1)
-                var vi = ci * v_per_corner + i * 3
-                verts[vi].x = cx; verts[vi].y = cy
-                verts[vi].r = cr; verts[vi].g = cg; verts[vi].b = cb; verts[vi].a = ca
-                verts[vi+1].x = cx + fr * maths.cos(a1); verts[vi+1].y = cy + fr * maths.sin(a1)
-                verts[vi+1].r = cr; verts[vi+1].g = cg; verts[vi+1].b = cb; verts[vi+1].a = ca
-                verts[vi+2].x = cx + fr * maths.cos(a2); verts[vi+2].y = cy + fr * maths.sin(a2)
-                verts[vi+2].r = cr; verts[vi+2].g = cg; verts[vi+2].b = cb; verts[vi+2].a = ca
-            }
-        }
-        // 单次几何提交：四个角所有三角形
-        var ok = _lib.SDL_RenderGeometry(handle, null, verts.to_ptr(), vcnt, null, 0)
-        verts.free(); return ok
+        int vn = nat.rr_fan_verts(_rrFanBuf, x, y, w, h, r, cr, cg, cb, ca)
+        var ok = _lib.SDL_RenderGeometry(handle, null, _rrFanBuf, vn, null, 0)
+        return ok
     }
 
-    // 老几何实现（1px 折线，**无 AA** ✗）—— 保留作回退 ✓
+    // 老几何实现（1px 折线，**无 AA** ✗）—— 回退路径 ✓
+    // ★ 2026-12-16（第三批）：折线点列下沉 sdl3_native.rr_ring_pts（复用点缓冲）
     pri func drawRoundedGeom(float x, float y, float w, float h, float r): bool {
         flushBatches()
         if r <= 0.0 { return emitRect(x, y, w, h) }
         if r > w * 0.5 { r = w * 0.5 }
         if r > h * 0.5 { r = h * 0.5 }
-
-        // 动态分段（补齐大半径档：drawCircle 现在会转到这里做回退，
-        //   老 drawCircle 固定 64 段 ⇒ 回退路径不能比它差 ✗）
-        var segs = 16
-        if r > 32.0 { segs = 32 }
-        if r > 64.0 { segs = 64 }
-
-        var pts = segs + 1; var half_pi = 1.57079633
-        var total = 4 * pts + 1  // 4 圆弧 + 闭合左直边
-        Ptr[f32] buf = ffi.malloc(total * 8)
-        if buf == null { return false }
-
-        // 一次性写入 4 个圆角弧的连续顶点（同上：`0 : 3` 闭区间 = 四个角 ✓）
-        for 0 : 3 to ci {
-            float cx, cy, sa
-            switch ci {
-                case 0 { cx = x + r; cy = y + r; sa = half_pi * 2.0 }               // 左上
-                case 1 { cx = x + w - r; cy = y + r; sa = half_pi * 3.0 }           // 右上
-                case 2 { cx = x + w - r; cy = y + h - r; sa = 0.0 }                 // 右下
-                case 3 { cx = x + r; cy = y + h - r; sa = half_pi }                 // 左下
-            }
-
-            var step = half_pi / segs
-            for 0 : segs to i {
-                var a = sa + step * i
-                var off = (ci * pts + i) * 8
-                ffi.write_float(buf, off,     cx + r * maths.cos(a))
-                ffi.write_float(buf, off + 4, cy + r * maths.sin(a))
-            }
-        }
-        // 闭合左直边：左下弧终点 (x, y+h-r) → 左上弧起点 (x, y+r)
-        ffi.write_float(buf, (4 * pts) * 8,     x)
-        ffi.write_float(buf, (4 * pts) * 8 + 4, y + r)
-
-        var ok = _lib.SDL_RenderLines(handle, buf, total)
-        ffi.free(buf); return ok
+        if _rrRingBuf == null { _rrRingBuf = ffi.malloc(261 * 8) }
+        if _rrRingBuf == null { return false }
+        int total = nat.rr_ring_pts(_rrRingBuf, x, y, w, h, r)
+        var ok = _lib.SDL_RenderLines(handle, _rrRingBuf, total)
+        return ok
     }
 }
 

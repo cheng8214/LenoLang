@@ -200,5 +200,29 @@ main() {
         ffi.free(cur); ffi.free(rc); ffi.free(out)
     }
 
+    // ---- 第三批：圆角回退几何（fillRoundedGeom / drawRoundedGeom）----
+    {
+        Ptr fan = ffi.malloc(576 * 32)
+        int vn = nat.rr_fan_verts(fan, 10.0, 20.0, 100.0, 50.0, 10.0, 0.5, 0.25, 0.125, 1.0)
+        assert_eq(vn, 192, "rr_fan_verts r=10 → 192 顶点")
+        assert_true(maths.approx_eq(ffi.read_float(fan, 0), 20.0), "fan 顶点0 x = x+r")
+        assert_true(maths.approx_eq(ffi.read_float(fan, 4), 30.0), "fan 顶点0 y = y+r")
+        assert_true(maths.approx_eq(ffi.read_float(fan, 8), 0.5), "fan 顶点0 r")
+        // 圆角外扩 0.5px：左上角 a=π ⇒ 第二点 x = cx + fr*cos(π) = 20 - 10.5 = 9.5
+        assert_true(maths.approx_eq(ffi.read_float(fan, 32), 9.5), "fan 角点外扩 0.5px")
+        int vn2 = nat.rr_fan_verts(fan, 0.0, 0.0, 300.0, 300.0, 100.0, 1.0, 1.0, 1.0, 1.0)
+        assert_eq(vn2, 576, "rr_fan_verts r=100 → 576 顶点")
+        ffi.free(fan)
+
+        Ptr ring = ffi.malloc(261 * 8)
+        int total = nat.rr_ring_pts(ring, 5.0, 7.0, 100.0, 50.0, 10.0)
+        assert_eq(total, 69, "rr_ring_pts r=10 → 69 点")
+        assert_true(maths.approx_eq(ffi.read_float(ring, 0), 5.0), "ring 首点 x = x")
+        assert_true(maths.approx_eq(ffi.read_float(ring, 4), 17.0), "ring 首点 y = y+r")
+        assert_true(maths.approx_eq(ffi.read_float(ring, (total - 1) * 8), 5.0), "ring 闭合点 x")
+        assert_true(maths.approx_eq(ffi.read_float(ring, (total - 1) * 8 + 4), 17.0), "ring 闭合点 y")
+        ffi.free(ring)
+    }
+
     print("test_sdl3_native passed")
 }
