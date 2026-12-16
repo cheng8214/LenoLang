@@ -103,6 +103,7 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     pri string imgLastPath = ""
     pri Ptr[u8] imgLastTex = null
     pri float textH = 16.0         // 缓存字体行高，避免渲染时每行重复 measureString
+    pri float textInkMid = 8.5     // ★ 2026-12-16：字体视觉墨迹中心（相对行盒顶部，见 Font.inkCenterY）
     // ★ 2026-10-15：**空态提示**（`placeholder`）—— 没有节点时居中显示一行暗色文字 ✓
     //   为什么需要：树被清空、或还没加载数据时，控件只剩一块空底色 ⇒
     //   使用者分不清"是空的"还是"坏了" ✓
@@ -178,6 +179,8 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if _font != null and _font.ok {
                 var[float, float](_agw, _agh) = _font.measureString("Ag")   // 字体加载时缓存行高，避免每帧渲染中调用 measureString
                 textH = _agh
+                textInkMid = _font.inkCenterY()
+                if textInkMid <= 0.0 { textInkMid = textH / 2.0 }
             }
         }
     }
@@ -1242,12 +1245,13 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             bool editRow = editing and id == editId
             if _font != null and _font.ok and not editRow {
                 float tx = x + padX + depth * _indent + 16.0 + checkOff + 4.0
-                float th = textH
                 Color tcR = txtColor
                 if not enabled { tcR = theme.darken(txtColor, 60) }
                 // 展开滑入期间文字跟着淡入（et=1 时完全不变 ✓）
                 if et < 0.999 { tcR = theme.withAlpha(tcR, _int(_float(theme.colorA(tcR)) * et)) }
-                float ty = r.snapY(rowY + (rowH - th) / 2.0)
+                // ★ 2026-12-16：按**视觉墨迹中心**（inkCenterY）与行/图标中心对齐，不再用行盒中点：
+                //   行盒含 descent ⇒ 旧式 (rowH - textH)/2 再经 snapY 舍入后文字整体偏低 ~1px（与图标不相对居中）
+                float ty = r.snapY(rowY + rowH / 2.0 - textInkMid)
                 // ★ 行尾尾注（`badge`）：右对齐；文字先裁到它左边，长消息才不会压上去
                 string bdg = if i < flatBadge.len() then flatBadge[i] else ""
                 if bdg != "" {

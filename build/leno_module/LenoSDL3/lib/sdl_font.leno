@@ -117,6 +117,8 @@ export struct Font {
     pri bool fbTried = false
     pri float aaScale = 0.0   // SSAA 倍数：>0 时 measureString 按「2x 测量再除 scale」计算，
                            // 与 Renderer.drawText 的 SSAA 绘制宽度（tex.width/scale）完全一致
+    // ★ 2026-12-16：视觉墨迹中心缓存（见 inkCenterY；字号变化时失效）
+    pri float inkMidCache = -1.0
 
     // 文字纹理缓存（ring buffer，固定容量）：drawText 命中时直接复用纹理，
     // 避免每帧 TTF_RenderText_Blended（CPU 栅格化）+ SDL_CreateTextureFromSurface（上传）的重复开销
@@ -177,6 +179,7 @@ export struct Font {
             ascent  = ttfLib().TTF_GetFontAscent(handle)
             descent = ttfLib().TTF_GetFontDescent(handle)
             _pt     = ptsize
+            inkMidCache = -1.0
             _attach_fallbacks(path)
         }
         return ok
@@ -569,11 +572,36 @@ export struct Font {
             ascent  = ttfLib().TTF_GetFontAscent(handle)
             descent = ttfLib().TTF_GetFontDescent(handle)
             _pt     = ptsize
+            inkMidCache = -1.0
         }
     }
 
     func setWrapAlignment(int align) {
         if ok { ttfLib().TTF_SetFontWrapAlignment(handle, align) }
+    }
+
+    // ★ 2026-12-16：文字视觉墨迹中心（相对行盒顶部，逻辑像素）——
+    //   用于图标+文字同行时"相对居中"：不能拿行盒 midpoint（height/2），因为行盒含 descent 下伸区，
+    //   而常见标签没有下伸部 ⇒ 按行盒居中会让文字整体偏下（实测 12.5pt：行盒 17、H 墨迹 4..14 中点 9，
+    //   而行盒中点 8.5，再叠加像素取整 ⇒ 文字比 16px 图标低 ~1px）。
+    //   算法：大写 'H' 的上下沿（ascent - maxY .. ascent - minY）取中点；中文字形通常与之一致
+    //   （实测 '中' 墨迹 3..15 中点也是 9）。无字形度量时退回行盒中点。缓存一次，字号变化失效。
+    func inkCenterY(): float {
+        if inkMidCache >= 0.0 { return inkMidCache }
+        if not ok { return 0.0 }
+        SDL_GlyphMetrics m = SDL_GlyphMetrics.malloc()
+        ttfLib().TTF_GetGlyphMetrics(handle, 72, &m.minX, &m.maxX, &m.minY, &m.maxY, &m.advance)
+        int maxY = m.maxY
+        int minY = m.minY
+        m.free()
+        float mid = _float(height) / 2.0
+        if maxY > minY {
+            float top = _float(ascent - maxY)
+            float bot = _float(ascent - minY)
+            mid = (top + bot) / 2.0
+        }
+        inkMidCache = mid
+        return mid
     }
 
     func getGlyphMetrics(int glyph): GlyphInfo {
