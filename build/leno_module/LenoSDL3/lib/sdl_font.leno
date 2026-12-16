@@ -4,6 +4,7 @@ import dirs
 import files
 import strings
 import "sdl_core.leno" as core
+import "sdl3_native.leno" as nat   // ★ 2026-12-16：码点宽度表下沉（wrap_line 快路径共用）
 use core.(sdl3, SDL_Point, SDL_GlyphMetrics, StringSize, GlyphInfo)
 
 sdl3 _lib = core.lib()
@@ -142,7 +143,11 @@ export struct Font {
     //   ASCII 走**数组**快路径（O(1) 索引，比 Dict 哈希快 ~5 倍），其余码点走 Dict。
     //   文本类内容 90%+ 是 ASCII ⇒ 这一层把"逐字符查宽度"从 ~100 ns 压到 ~20 ns。
     pri Array[float] chWAscii = []
-    pri Dict? chWCache = null
+    // ★ 2026-12-16：ASCII 宽度的连续 f64[128] 镜像（与 chWAscii 同步，-1=未测）；
+    //   供 sdl3_native 的 C 折行快路径直接读（Leno Array[float] 不是连续内存，C 读不到）
+    pri Ptr asciiWBuf = null
+    // ★ 2026-12-16：非 ASCII 码点宽度表（C 侧 lock-free 哈希表句柄；与 charWidth 共用）
+    pri Ptr cpW = null
     // 尺寸缓存：measureString 高频调用，缓存避免重复测量
     pri Array[CachedMeas] measCache = []
     pri int measCap = 256
@@ -219,7 +224,9 @@ export struct Font {
             texCache = []
             texIdx = null; texLastIdx = -1; texLastKey = ""
             texLastText = ""; texLastPt = -1.0
-            chWCache = null; chWAscii = []
+            chWAscii = []
+            if asciiWBuf != null { ffi.free(asciiWBuf); asciiWBuf = null }
+            if cpW != null { nat.cpw_free(cpW); cpW = null }
             ttfLib().TTF_CloseFont(handle); handle = null; ok = false
             // 回退字体由本 Font 持有 ⇒ 主字体关掉后一起关（见 _attach_fallbacks）
             for fbFonts.len() to i {
@@ -312,7 +319,11 @@ export struct Font {
     // 仅影响 measureString 的测量方式，使其与 drawText 的 2x 渲染对齐。
     func setSSAA(float scale) {
         // ★ 2026-11-13：逐码点宽度缓存依赖测量倍率（SSAA 下宽度不同）⇒ 倍率一变就清空
-        if scale != aaScale { chWCache = null; chWAscii = [] }
+        if scale != aaScale {
+            chWAscii = []
+            _resetAsciiBuf()
+            if cpW != null { nat.cpw_free(cpW); cpW = null }
+        }
         aaScale = scale
     }
 
@@ -326,12 +337,37 @@ export struct Font {
     //   ⚠ 给 `sdl_edit.wrap_line` 这类**逐字符**循环直接下标用：比自己每次调
     //   `charWidth` 少一次方法调用（1 万字符实测省 ~0.8 ms）。返回的是**同一个数组**
     //   （引用语义），调用方写回也等于写进缓存。
-    func asciiWidths(): Array[float] {
+    pri func _ensureAsciiBuf() {
         if chWAscii.len() == 0 {
             var a = []
             for 0 : 127 to k { a.add(-1.0) }
             chWAscii = a
         }
+        if asciiWBuf == null {
+            asciiWBuf = ffi.malloc(128 * 8)
+            Ptr[f64] q = asciiWBuf
+            for 0 : 127 to k { q[k] = -1.0 }
+        }
+    }
+    pri func _resetAsciiBuf() {
+        if asciiWBuf != null {
+            Ptr[f64] q = asciiWBuf
+            for 0 : 127 to k { q[k] = -1.0 }
+        }
+    }
+    // 供 sdl_edit.wrap_line 的 C 快路径读（与 chWAscii 同一份缓存；SSAA/字体变化时一起重置）
+    func asciiWidthsPtr(): Ptr {
+        _ensureAsciiBuf()
+        return asciiWBuf
+    }
+    // 非 ASCII 码点宽度表句柄（与 charWidth 共用；C 侧 wrap_line 直接查）
+    func cpwPtr(): Ptr {
+        if cpW == null { cpW = nat.cpw_new() }
+        return cpW
+    }
+
+    func asciiWidths(): Array[float] {
+        _ensureAsciiBuf()
         return chWAscii
     }
 
@@ -339,24 +375,26 @@ export struct Font {
         if not ok { return 0.0 }
         // ASCII 快路径：直接下标，不碰哈希
         if cp >= 0 and cp < 128 {
-            if chWAscii.len() == 0 {
-                var a = []
-                for 0 : 127 to k { a.add(-1.0) }
-                chWAscii = a
-            }
+            _ensureAsciiBuf()
             float aw = chWAscii[cp]
-            if aw >= 0.0 { return aw }
+            if aw >= 0.0 {
+                // 自愈：若有路径曾直接写 chWAscii 而没同步 asciiWBuf，这里补一次
+                Ptr[f64] qh = asciiWBuf
+                if qh[cp] < 0.0 { qh[cp] = aw }
+                return aw
+            }
             var[float, float](aw2, _ah) = measureString(strings.from_codepoint(cp))
             chWAscii[cp] = aw2
+            Ptr[f64] q = asciiWBuf
+            q[cp] = aw2
             return aw2
         }
-        // 取到局部量再判空：直接写 `chWCache.has(...)` 会触发「空值链式访问」警告
-        // （分析器不跟踪"上一行刚初始化过"这件事）
-        if chWCache == null { chWCache = {} }
-        Dict cache = chWCache ?? {}
-        if cache.has(cp) { return _float(cache[cp]) }
+        // 非 ASCII：C 侧码点宽度表（wrap_line 直接读同一张表）
+        if cpW == null { cpW = nat.cpw_new() }
+        float cached = nat.cpw_get(cpW, cp)
+        if cached >= 0.0 { return cached }
         var[float, float](w, _h) = measureString(strings.from_codepoint(cp))
-        cache[cp] = w
+        nat.cpw_set(cpW, cp, w)
         return w
     }
 

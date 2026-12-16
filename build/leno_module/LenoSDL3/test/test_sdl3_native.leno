@@ -224,5 +224,39 @@ main() {
         ffi.free(ring)
     }
 
+    // ---- 第四批：文本工具 leading_ws / wrap_line（含 UTF-8 与码点宽度表） ----
+    {
+        assert_eq(nat.leading_ws("  \tab"), 3, "leading_ws 空格/Tab 计数")
+        assert_eq(nat.leading_ws("abc"), 0, "leading_ws 无缩进")
+        assert_eq(nat.leading_ws("   "), 3, "leading_ws 全空白")
+        Ptr aw = ffi.malloc(128 * 8)
+        Ptr[f64] q = aw
+        for 0 : 127 to k { q[k] = 10.0 }
+        q[32] = 5.0
+        Ptr cpw = nat.cpw_new()
+        Ptr br = ffi.malloc(64 * 4)
+        int nseg = nat.wrap_line("abcd", 4, aw, cpw, 25.0, br, 64)
+        assert_eq(nseg, 2, "wrap_line abcd 25 → 2 段")
+        assert_eq(ffi.read_int(br, 0), 2, "wrap_line 第1段结束 2")
+        assert_eq(ffi.read_int(br, 4), 4, "wrap_line 第2段结束 4")
+        nseg = nat.wrap_line("a b", 3, aw, cpw, 20.0, br, 64)
+        assert_eq(nseg, 2, "wrap_line a b 20 → 2 段")
+        assert_eq(ffi.read_int(br, 0), 2, "wrap_line 空格计入宽度")
+        q[122] = -1.0
+        assert_eq(nat.wrap_line("az", 2, aw, cpw, 100.0, br, 64), -125, "wrap_line 缺宽返回 -(b+3)")
+        q[122] = 10.0
+        string zh = "a中"
+        assert_eq(nat.wrap_line(zh, zh.byte_len(), aw, cpw, 100.0, br, 64), -21013, "wrap_line 缺非 ASCII 宽返回 -(cp+1000)")
+        nat.cpw_set(cpw, 20013, 10.0)
+        assert_true(maths.approx_eq(nat.cpw_get(cpw, 20013), 10.0), "cpw_get 命中")
+        nseg = nat.wrap_line(zh, zh.byte_len(), aw, cpw, 15.0, br, 64)
+        assert_eq(nseg, 2, "wrap_line UTF-8 a中 15 → 2 段")
+        assert_eq(ffi.read_int(br, 0), 1, "wrap_line UTF-8 第1段按字符下标结束 1")
+        assert_eq(ffi.read_int(br, 4), 2, "wrap_line UTF-8 第2段结束 2")
+        assert_eq(nat.wrap_line("abcd", 4, aw, cpw, 15.0, br, 1), -2, "wrap_line 缓冲不足返回 -2")
+        nat.cpw_free(cpw)
+        ffi.free(aw); ffi.free(br)
+    }
+
     print("test_sdl3_native passed")
 }

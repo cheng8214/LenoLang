@@ -3,17 +3,13 @@
 // 这些函数不碰 Edit 的任何状态（只吃字符串、吐字符串/整数），拆出来收益最直接：
 //   sdl_edit 少两三个方法（当时方法数已顶到 255；2026-12-13 起上限 65535，拆分保留），调用点语义不变。
 import strings
+import "sdl3_native.leno" as nat
 
 // 行首空白（空格 / Tab）长度
+// ★ 2026-12-16：逐字节扫描下沉 sdl3_native.leading_ws（缩进参考线对每个可见行每帧调用；
+//   原 `ln[i]` 逐字符下标取已删除）
 export func leading_ws(string ln): int {
-    int i = 0
-    int n = ln.len()
-    while i < n {
-        var c = ln[i]
-        if c != " " and c != "\t" { break }
-        i = i + 1
-    }
-    return i
+    return nat.leading_ws(ln)
 }
 
 // 行首最后一个非空白字符（没有 ⇒ ""）；upto 是搜索上界（不含）

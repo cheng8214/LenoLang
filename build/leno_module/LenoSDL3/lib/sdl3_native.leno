@@ -74,6 +74,17 @@ clib sdl3_native {
     i32 l3_rr_fan_verts(Ptr out, f64 x, f64 y, f64 w, f64 h, f64 r,
                         f64 cr, f64 cg, f64 cb, f64 ca)
     i32 l3_rr_ring_pts(Ptr out, f64 x, f64 y, f64 w, f64 h, f64 r)
+
+    // 编辑器文本工具（第四批）
+    i32 l3_leading_ws(str8 s, i32 n)
+    // 非 ASCII 码点宽度表（Font.charWidth 与 wrap_line 共用）
+    Ptr l3_cpw_new()
+    void l3_cpw_free(Ptr t)
+    f64 l3_cpw_get(Ptr t, i32 cp)
+    void l3_cpw_set(Ptr t, i32 cp, f64 w)
+    // 返回值：>=0 段数（字符下标断点） / -1 非法 UTF-8 / -2 缓冲不足
+    //         / -(b+3) 缺第 b 个 ASCII 宽度 / -(cp+1000) 缺非 ASCII 码点 cp 宽度
+    i32 l3_wrap_line(str8 s, i32 n, Ptr asciiW, Ptr cpw, f64 maxW, Ptr outBreaks, i32 outCap)
 }
 
 sdl3_native g_lib = null
@@ -226,4 +237,28 @@ export func rr_fan_verts(Ptr out, float x, float y, float w, float h, float r,
 export func rr_ring_pts(Ptr out, float x, float y, float w, float h, float r): int {
     _need()
     return _load().l3_rr_ring_pts(out, x, y, w, h, r)
+}
+export func leading_ws(string s): int {
+    _need()
+    return _load().l3_leading_ws(s, s.byte_len())
+}
+export func cpw_new(): Ptr {
+    _need()
+    return _load().l3_cpw_new()
+}
+export func cpw_free(Ptr t) {
+    _need()
+    _load().l3_cpw_free(t)
+}
+export func cpw_get(Ptr t, int cp): float {
+    _need()
+    return _load().l3_cpw_get(t, cp)
+}
+export func cpw_set(Ptr t, int cp, float w) {
+    _need()
+    _load().l3_cpw_set(t, cp, w)
+}
+export func wrap_line(string s, int n, Ptr asciiW, Ptr cpw, float maxW, Ptr outBreaks, int outCap): int {
+    _need()
+    return _load().l3_wrap_line(s, n, asciiW, cpw, maxW, outBreaks, outCap)
 }

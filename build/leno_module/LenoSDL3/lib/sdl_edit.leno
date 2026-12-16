@@ -25,6 +25,8 @@ import "sdl_menu.leno" as menu; use menu.MenuBar
 import "sdl_timer.leno" as tmr; use tmr.Timer
 import strings   // 2026-10-02：选词改用 `codepoint_at`（直取码点，替代逐字符 slice ✓）
 import maths     // 拾色器：clamp
+import ffi       // ★ 2026-12-16：wrap_line C 快路径断点缓冲
+import "sdl3_native.leno" as nat   // ★ 2026-12-16：文本纯循环下沉（leading_ws / wrap_line）
 import "Containers" as ct   // 撤销/重做栈用 ct.Deque（两端 O(1)，超 200 丢最旧不再搬数组）
 
 // 行内颜色色块的命中信息（2026-12-06）：渲染时生成，点击时用
@@ -313,6 +315,9 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     pri int   _twPos = -1
     pri float _twVal = 0.0
     pri bool  _twDirty = true
+    // ★ 2026-12-16：wrap_line C 快路径的断点下标复用缓冲（i32[]，按行字节数按需增长）
+    pri Ptr _wrapBrkBuf = null
+    pri int _wrapBrkCap = 0
     // 占位符按 `\n` 拆行：原来**每帧**都 split 一次（数组 + 每行一个字符串）。
     pri Array[string]? _phLines = null
     pri string _phLast = ""
@@ -4711,70 +4716,69 @@ _drawBorder = opts.get("border", true)
     //   改成**按前缀二分**：先测"剩下的整段"（短行一次搞定），装不下再二分找最长可行前缀
     //   ⇒ 每段 O(log n) 次测量、零逐字符分配。同样 1 万字符实测降到 ~1 ms 量级。
     //   ⚠ 语义与旧实现一致：都是"能塞进 maxW 的最长前缀"（旧实现逐字符累加，等价于前缀测量）。
+    // ★ 2026-12-16：换行全部下沉 sdl3_native.wrap_line（完整 UTF-8：C 直接扫字节解码码点 +
+    //   查 Font 的 ASCII/非 ASCII 宽度表；旧 wrap_line / wrap_line_slow / wrap_line_by_char 已删除）
     pri func wrap_line(string ln, float maxW): Array[string] {
-        var result = []
-        if ln == "" { result.add(""); return result }
-        if maxW <= 0.0 { result.add(ln); return result }
-        var n = ln.len()
-        // ★ 2026-11-13：逐码点累加宽度，**宽度来自 `Font.charWidth` 的码点缓存**
-        //   （同一字体/倍率下同一字符宽度不变，只有首次见到才真正测量）。
-        //   语义与最早的逐字符实现完全一致（都是"累加到超宽就切"），只是不再每字符
-        //   造字符串 + 走 measureString 的 key 拼接。实测 1 万字符全量重排 15.3 ms → 0.6 ms。
-        Array[int] cps = strings.to_codepoints(ln)
-        // ASCII 直接查字体给的宽度表（少一次方法调用/字符；非 ASCII 仍走 charWidth）
-        Array[float] aw = _font.asciiWidths()
-        var curW = 0.0
-        var segStart = 0
-        for :n - 1 to i {
-            int cp = cps[i]
-            float cw = 0.0
-            if cp >= 0 and cp < 128 {
-                cw = aw[cp]
-                if cw < 0.0 { cw = _font.charWidth(cp); aw[cp] = cw }
-            } else {
-                cw = _font.charWidth(cp)
-            }
-            if curW + cw > maxW and i > segStart {
-                result.add(ln.slice(segStart, i - 1))
-                segStart = i
-                curW = cw
-            } else {
-                curW = curW + cw
-            }
+        if ln == "" {
+            var r0 = []
+            r0.add("")
+            return r0
         }
-        if segStart < n { result.add(ln.slice(segStart, n - 1)) }
+        if maxW <= 0.0 {
+            var r1 = []
+            r1.add(ln)
+            return r1
+        }
+        if _font == null or not _font.ok {
+            var r2 = []
+            r2.add(ln)
+            return r2
+        }
+        int n = ln.byte_len()
+        if n <= 0 {
+            var r3 = []
+            r3.add("")
+            return r3
+        }
+        if _wrapBrkBuf == null or _wrapBrkCap < n + 2 {
+            _wrapBrkCap = n + 2
+            if _wrapBrkBuf != null { ffi.free(_wrapBrkBuf) }
+            _wrapBrkBuf = ffi.malloc(_wrapBrkCap * 4)
+        }
+        Ptr aw = _font.asciiWidthsPtr()
+        Ptr cpw = _font.cpwPtr()
+        int ret = 0
+        while true {
+            ret = nat.wrap_line(ln, n, aw, cpw, maxW, _wrapBrkBuf, _wrapBrkCap)
+            if ret >= 0 { break }
+            if ret == -2 {                      // 缓冲不足：扩容重试
+                _wrapBrkCap = _wrapBrkCap * 2 + 4
+                if _wrapBrkBuf != null { ffi.free(_wrapBrkBuf) }
+                _wrapBrkBuf = ffi.malloc(_wrapBrkCap * 4)
+                continue
+            }
+            if ret >= -130 and ret <= -3 {      // 缺 ASCII 宽度：填 Font 表后重试
+                _font.charWidth(-ret - 3)
+                continue
+            }
+            if ret <= -1000 {                   // 缺非 ASCII 码点宽度：填表后重试
+                _font.charWidth(-ret - 1000)
+                continue
+            }
+            // ret == -1（非法 UTF-8，正常不会出现）：整行不拆，保底
+            var rbad = []
+            rbad.add(ln)
+            return rbad
+        }
+        var result = []
+        Ptr[i32] br = _wrapBrkBuf
+        var start = 0
+        for 0 : ret - 1 to i {
+            int e = br[i]
+            result.add(ln.slice(start, e - 1))
+            start = e
+        }
         if result.len() == 0 { result.add("") }
-        return result
-    }
-
-    // 旧的逐字符实现（保留作对照，不再调用）
-    pri func wrap_line_by_char(string ln, float maxW): Array[string] {
-        var result = []
-        if ln == "" { result.add(""); return result }
-        var n = ln.len()
-        var segStart = 0
-        var curW = 0.0
-        // ★ 2026-10-02 收编：原先是逐字符（旧口径，slice 不含 end）`ln.slice(i, i+1)` —— 每轮都要**从头扫**到第 i 个字符
-        //   （整段 O(n²)）且每字符造一个临时串。这里改成一趟 `to_codepoints`（O(n)）取全部码点，
-        //   循环里用 `from_codepoint` 还原出单字符字符串喂 measureString ⇒ 全线 O(n) ✓
-        //   等价：`from_codepoint(to_codepoints(s)[k]) == s.slice(k, k)`（对拍 0 分歧 ✓）
-        Array[int] cps = strings.to_codepoints(ln)
-        // ★ 2026-11-03 修崩溃（自动换行时整个应用挂掉，报"数组索引越界: 索引 1，长度 1"）：
-        //   `for a : b to i` 是**闭区间**（i 取 a..b，含 b）⇒ `for :n to i` 会走到 i == n，
-        //   而 cps 只有 n 个元素（下标 0..n-1）⇒ 最后一个 `cps[n]` 越界 ✗
-        //   （`n = ln.len()` 是**字符数**，与 cps 长度一致；byte_len() 才是字节数，两者别混 ✓）
-        for :n - 1 to i {
-            var ch = strings.from_codepoint(cps[i])
-            var[float, float](cw, _ch) = _font.measureString(ch)
-            if curW + cw > maxW and i > segStart {
-                result.add(ln.slice(segStart, i - 1))
-                segStart = i
-                curW = cw
-            } else {
-                curW = curW + cw
-            }
-        }
-        if segStart < n { result.add(ln.slice(segStart, n - 1)) }
         return result
     }
 
