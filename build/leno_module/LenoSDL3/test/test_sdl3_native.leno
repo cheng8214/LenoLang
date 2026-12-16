@@ -163,7 +163,15 @@ main() {
         assert_eq(ffi.read_int(rimn, 0), 0, "tri_fill blendOk=0 无边带")
         assert_eq(nat.tri_fill(body, rim, p, 1, 1, rimn), 3, "tri_fill 渐变主体")
         assert_eq(ffi.read_int(rimn, 0), 23 * 3 * 6, "tri_fill 渐变边带 414 顶点")
-        pp[2] = 0.0; pp[3] = 0.0; pp[4] = 0.0; pp[5] = 0.0
+        // ★ 2026-12-16：小三角形（size=5 箭头，rin≈3.09）也要补 AA 边带 —— 原 `rin > 4` 守卫让它裸锯齿
+        pp[0] = 5.0; pp[1] = 0.0; pp[2] = -5.0; pp[3] = 5.0; pp[4] = -5.0; pp[5] = -5.0
+        assert_eq(nat.tri_fill(body, rim, p, 1, 0, rimn), 3, "tri_fill 小三角主体")
+        assert_eq(ffi.read_int(rimn, 0), 18, "tri_fill 小三角（rin≈3.1）同样补 18 个边带顶点")
+        // 真·微型三角（rin < 0.75）内缩会把主体缩没 ⇒ 仍不补边带
+        pp[0] = 0.5; pp[1] = 0.0; pp[2] = -0.5; pp[3] = 0.5; pp[4] = -0.5; pp[5] = -0.5
+        assert_eq(nat.tri_fill(body, rim, p, 1, 0, rimn), 3, "tri_fill 微型三角主体")
+        assert_eq(ffi.read_int(rimn, 0), 0, "tri_fill 微型三角（rin<0.75）不补边带")
+        pp[0] = 0.0; pp[1] = 0.0; pp[2] = 0.0; pp[3] = 0.0; pp[4] = 0.0; pp[5] = 0.0
         assert_eq(nat.tri_fill(body, rim, p, 1, 1, rimn), 0, "tri_fill 退化三角形返回 0")
         assert_eq(ffi.read_int(rimn, 0), 0, "tri_fill 退化无边带")
         ffi.free(p); ffi.free(body); ffi.free(rim); ffi.free(rimn)
