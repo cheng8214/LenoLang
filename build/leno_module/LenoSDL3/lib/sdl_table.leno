@@ -619,6 +619,31 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         _loaded = true
     }
 
+    // 比例列宽算列宽时的可用宽（与 compute_sb 同口径：扣右边 8px / 冻结列 / 图标列 / 行号槽，
+    // 以及出现竖向滚动条时再扣 8px）。抽出来给手动拖列宽后同步 colRatios 复用。
+    pri func ratio_avail(): float {
+        float iconW = 0.0
+        if has_image_col() and _imgSize > 0.0 { iconW = _imgSize + imgGap }
+        float avail = w - 8.0 - frozen_w() - iconW - gx()
+        float bodyH0 = h - headerH - 8.0
+        if _rows.len() * rowH > bodyH0 { avail = avail - 8.0 }
+        if avail < 40.0 { avail = 40.0 }
+        return avail
+    }
+
+    // ★ 2026-12-16：手动拖列宽后把当前 _colW 反算成 colRatios 比例。
+    //   为什么：Panel 等父容器每次事件都会同步子控件 set_size；set_size 见到 colRatios 非空
+    //   就按旧比例 recompute_cols()，把用户刚拖好的列宽弹回原位（用户实测拖完松手弹回）。
+    //   同步成新比例后：同尺寸再 set_size 得到同样的宽度；窗口缩放时仍按新比例跟随。
+    pri func sync_col_ratios_from_widths() {
+        if colRatios.len() != _colW.len() or colRatios.len() == 0 { return }
+        float avail = ratio_avail()
+        if avail <= 0.0 { return }
+        Array[float] nr = []
+        for _colW to cw { nr.add(cw / avail) }
+        colRatios = nr
+    }
+
     pri func recompute_cols() {
         colWPrefixValid = false
         totalWValid = false
@@ -629,23 +654,8 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         if colRatios.len() == n and n > 0 {
             // 比例列宽：按**当前宽度**折算 ⇒ 窗口缩放自动跟随（应用不必重建表格 ✓）
             //   图标列占的宽度先从总宽里扣掉，否则列宽合计会超出、底部冒出横向滚动条 ✗
-            float iconW = 0.0
-            if has_image_col() and _imgSize > 0.0 { iconW = _imgSize + imgGap }
-            // 行号槽先扣掉，列宽才不会把最后一列挤出可视区 ✓
-            // ★ 2026-10-30 反哺：avail 的扣减必须与 `compute_sb` 里的 `bodyW0` **同口径**
-            //   （右边留 8px / 冻结列 / 行号槽）。
-            //   原来少了这 8px ⇒ 应用只要把 `col_ratios` 写成合计 **1.00**（最自然的写法！）
-            //   列宽总和就比可视宽多 8px ⇒ 底部常驻一条横向滚动条，而且**窗口放大也消不掉**
-            //   （差值固定 ✗，Aria 本地音乐页实测：只有它合计写成 1.00，其它表 0.98~0.99 没事）
-            float avail = w - 8.0 - frozen_w() - iconW - gx()
-            // ★ 2026-11-05（Aria 歌单详情页实测：横竖两条滚动条常驻，横条还几乎满宽、拖不动）：
-            //   **行数超过一屏 ⇒ 竖滚动条会占 8px，列宽必须一起扣掉**。
-            //   原来只扣了右边距那 8px，没扣竖条：竖条出现后可视宽少了 8，而 total_w 不变
-            //   ⇒ `compute_sb` 判定"横向也得滚" ⇒ 横条常驻（差值固定 8px，窗口放大也消不掉 ✗）
-            //   顺序：先按"无竖条"算，再看行高是否超屏 ⇒ 超了就再扣 8（一次到位，不会来回抖 ✓）
-            float bodyH0 = h - headerH - 8.0
-            if _rows.len() * rowH > bodyH0 { avail = avail - 8.0 }
-            if avail < 40.0 { avail = 40.0 }
+            //   行号槽先扣掉，列宽才不会把最后一列挤出可视区 ✓
+            float avail = ratio_avail()
             _colW = []
             for n to i {
                 float cw = avail * colRatios[i]
@@ -671,6 +681,11 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
 
     // ==================== 布局接口 ====================
     func get_w(): float { return w }
+    // 某列当前宽度（像素）；越界返回 0.0（诊断/断言用）
+    func get_col_width(int col): float {
+        if col >= 0 and col < _colW.len() { return _colW[col] }
+        return 0.0
+    }
     // ★ 2026-10-29 反哺：⚠ 语义 = 「**有行被悬停**」（同行类控件的 Tab/ListBox/TreeView 一致），
     //   不是"鼠标在表格矩形内" —— 后者请用 contains / is_row_hover ✓
     func is_hover(): bool { return hoverRow >= 0 }
@@ -1931,7 +1946,11 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
             float maxW = col_max_w(dragCol)
             if nw < minW { nw = minW }
             if nw > maxW { nw = maxW }
-            if dragCol >= 0 and dragCol < _colW.len() { _colW[dragCol] = nw; colWPrefixValid = false; totalWValid = false; invalidate_sb(); invalidate_fitted() }
+            if dragCol >= 0 and dragCol < _colW.len() {
+                _colW[dragCol] = nw
+                colWPrefixValid = false; totalWValid = false; invalidate_sb(); invalidate_fitted()
+                sync_col_ratios_from_widths()
+            }
             autoCols = false
             clamp_scroll()
             core.markFrameRedraw()
@@ -2071,7 +2090,11 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
             if dragCol >= 0 {
                 float nw = dragStartW + (mx - _dragStartX)
                 if nw < 24.0 { nw = 24.0 }
-                if dragCol >= 0 and dragCol < _colW.len() { _colW[dragCol] = nw; colWPrefixValid = false; totalWValid = false; invalidate_sb(); invalidate_fitted() }
+                if dragCol >= 0 and dragCol < _colW.len() {
+                    _colW[dragCol] = nw
+                    colWPrefixValid = false; totalWValid = false; invalidate_sb(); invalidate_fitted()
+                    sync_col_ratios_from_widths()
+                }
                 autoCols = false
                 clamp_scroll()
                 core.markFrameRedraw()

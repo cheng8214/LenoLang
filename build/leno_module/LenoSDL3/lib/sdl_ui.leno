@@ -881,7 +881,30 @@ export func load(string path): UiWindow {
             ui.menuBar = bar
         }
         var body = lay.createAnchorBox({pad_x: 0.0, pad_y: 0.0})
-        if kids is Array { _build_overlay_children(kids as Array, body, ui) }
+        if kids is Array {
+            var ka = kids as Array
+            // ★ 2026-12-16：自绘标题栏窗口通常只有**一个**顶层内容根布局（VBox/HBox/AnchorBox，
+            //   贴左上角 x=0,y=0）。若不在 .ui 里写 right/bottom，AnchorBox 会按节点固定 w/h
+            //   每帧回写尺寸 ⇒ 窗口缩放后内容又弹回设计稿原尺寸（CacheSweep 实测）。
+            //   这里只对"唯一顶层根布局且未显式写锚点"自动补 left/top/right/bottom=0 铺满 body；
+            //   多子项（真正做绝对定位/浮层的）保持原语义不动。
+            if ka.len() == 1 {
+                var k0 = ka[0]
+                if k0 is Dict => kd {
+                    string kt = _str(kd.get("type", ""))
+                    if kt == "HBox" or kt == "VBox" or kt == "AnchorBox" {
+                        if _num(kd.get("x", null), 0.0) == 0.0 and _num(kd.get("y", null), 0.0) == 0.0
+                           and not kd.has("right") and not kd.has("bottom") {
+                            kd.set("left", 0.0)
+                            kd.set("top", 0.0)
+                            kd.set("right", 0.0)
+                            kd.set("bottom", 0.0)
+                        }
+                    }
+                }
+            }
+            _build_overlay_children(kids as Array, body, ui)
+        }
         ui.win.setRootAt(body, 0.0, tbarW.get_h())
         return ui
     }
