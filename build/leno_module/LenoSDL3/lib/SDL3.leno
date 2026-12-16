@@ -764,6 +764,10 @@ export func acquireFontAuto(float s): Font         { return fnt.acquireFontAuto(
 export func releaseFont(Font f)                     { fnt.releaseFont(f) }
 // ★ 2026-12-02：全局 UI 字号缩放（0.8–1.2；控件按各自 font_size 请求，这里统一乘系数）
 export func setUIFontScale(float s)                 { fnt.set_ui_font_scale(s) }
+// ★ 2026-12-07：当前系统字体缩放（Windows 显示 DPI × 辅助功能文本大小，1.0 = 100%）
+//   应用可以用它在界面上说明/计算，例如设置页显示"已跟随系统 150%"
+export func getSystemFontScale(): float             { return fnt.get_system_font_scale() }
+export func refreshSystemFontScale()                { fnt.refresh_system_font_scale() }
 // 按 face index 加载 ttc 里的第 n 个字面（0 = 第一个）
 // 全局 UI 字体覆盖：应用可换成雅黑 Light / 等线 / 自带 ttf ✓
 export func setUiFont(string p) { fnt.setUiFont(p) }
