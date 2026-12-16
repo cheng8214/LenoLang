@@ -676,15 +676,14 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         if sz <= 0.0 { return 0.0 }
         float ix = x + imgPad
         float iy2 = iy + (rh - sz) / 2.0
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, #FFFFFFFF)
         var[float, float](nw, nh) = r.getTextureSize(tex)
         // 保持比例完整显示（aspectFit ✓ 与 Table 图标列的默认模式一致 ✓）
         float s = sz / nw
         if sz / nh < s { s = sz / nh }
         float dw = nw * s
         float dh = nh * s
-        r.drawTextureFromTo(tex, 0.0, 0.0, nw, nh, ix + (sz - dw) / 2.0, iy2 + (sz - dh) / 2.0, dw, dh)
+        r.drawImageCrisp(tex, imgDefault, ix + (sz - dw) / 2.0, iy2 + (sz - dh) / 2.0,
+                         dw, dh, 255, #FFFFFFFF)
         return sz + imgGap
     }
 

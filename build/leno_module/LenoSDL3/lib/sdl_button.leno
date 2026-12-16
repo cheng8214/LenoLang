@@ -10,6 +10,7 @@ import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_tooltip.leno" as tip
 import "sdl_texcache.leno" as tcx    // ★ 2026-12-11：按钮图片走共享纹理缓存（与 ImageView 同一套）
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
+import maths
 use theme.Color
 
 
@@ -557,9 +558,8 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
 
             // 背景图（对齐 iOS setBackgroundImage / Android background）：覆盖在纯色背景之上、填满按钮矩形
             if bgTex != null {
-                r.setTextureAlpha(bgTex, 255)
-                r.setTextureColor(bgTex, #FFFFFFFF)
-                r.drawTextureAt(bgTex, x, y, w, h)
+                // ★ 2026-12-16：背景图同走统一清晰绘制（大图缩小时 BOX 预缩放 + 物理像素对齐）
+                r.drawImageCrisp(bgTex, bgImagePath, x, y, w, h, 255, #FFFFFFFF)
             }
 
             // 边框（按下态使用深色内凹边框，区别于 hover 的亮色高亮边框）
@@ -604,11 +604,12 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
 
         // 选择当前状态的图标纹理（disabled > pressed > hover > normal）
         Ptr[u8] itex = imgTex
+        string ipath = imagePath
         bool imgAutoDim = false
-        if not enabled and imgTexDisabled != null { itex = imgTexDisabled }
-        else if not enabled { itex = imgTex; imgAutoDim = true }
-        else if pressed and imgTexPressed != null { itex = imgTexPressed }
-        else if hover and imgTexHover != null { itex = imgTexHover }
+        if not enabled and imgTexDisabled != null { itex = imgTexDisabled; ipath = imgPathDisabled }
+        else if not enabled { itex = imgTex; imgAutoDim = true; ipath = imagePath }
+        else if pressed and imgTexPressed != null { itex = imgTexPressed; ipath = imgPathPressed }
+        else if hover and imgTexHover != null { itex = imgTexHover; ipath = imgPathHover }
 
         // 图标尺寸（对齐 Qt setIconSize / Material iconSize）
         // 自动尺寸须按布局约束，确保图标与文字都能容纳在按钮内：
@@ -673,14 +674,6 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
         // 实际绘制尺寸（按内容模式保持/拉伸比例，避免非正方形图变形）+ alpha/tint 调制
         float dw = isize; float dh = isize
         if itex != null {
-            int effA = imgAlpha
-            if imgAutoDim { effA = _int(imgAlpha * 0.5) }
-            r.setTextureAlpha(itex, effA)
-            if imgTint >= 0 {
-                r.setTextureColor(itex, imgTint)
-            }
-            else if imgAutoDim { r.setTextureColor(itex, #808080FF) }   // 禁用态自动变灰
-            else { r.setTextureColor(itex, #FFFFFFFF) }
             if imgMode != IMG_STRETCH {   // IMG_ASPECT_FIT / IMG_ASPECT_FILL：保持原始比例
                 var[float, float](nw, nh) = r.getTextureSize(itex)
                 if nw > 0.0 and nh > 0.0 {
@@ -694,6 +687,37 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                 }
             }
         }
+        // ★ 2026-12-16：小图标清晰度 —— 源纹理（如 48×48 图标）比目标物理像素大时，
+        //   取 BOX 面积平均预缩放到目标像素尺寸的缓存纹理（sdl_texcache.acquireScaled），
+        //   再按物理像素对齐 1:1 绘制；避免 LINEAR 直接 3~4 倍缩小跳采样导致锯齿/发虚。
+        Ptr[u8] drawTex = itex
+        float drawW = dw; float drawH = dh
+        if itex != null and ipath != "" and dw > 0.0 and dh > 0.0 {
+            float sf = r.getSSAA()
+            if sf <= 0.0 { sf = r.getDensity() }
+            if sf <= 0.0 { sf = 1.0 }
+            int ptw = _int(dw * sf + 0.5); if ptw < 1 { ptw = 1 }
+            int pth = _int(dh * sf + 0.5); if pth < 1 { pth = 1 }
+            var[float, float](tsw, tsh) = r.getTextureSize(itex)
+            if _float(ptw) < tsw - 0.01 or _float(pth) < tsh - 0.01 {
+                Ptr[u8] st = tcx.acquireScaled(r.handle, ipath, ptw, pth)
+                if st != null {
+                    drawTex = st
+                    drawW = _float(ptw) / sf
+                    drawH = _float(pth) / sf
+                }
+            }
+        }
+        if drawTex != null {
+            int effA = imgAlpha
+            if imgAutoDim { effA = _int(imgAlpha * 0.5) }
+            r.setTextureAlpha(drawTex, effA)
+            if imgTint >= 0 {
+                r.setTextureColor(drawTex, imgTint)
+            }
+            else if imgAutoDim { r.setTextureColor(drawTex, #808080FF) }   // 禁用态自动变灰
+            else { r.setTextureColor(drawTex, #FFFFFFFF) }
+        }
 
         // 复用前面已测量的 textH（避免对同一 text 重复调用 measureString）
         if font.ok {
@@ -701,7 +725,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                 // 纯图标（无文字）：整按钮居中绘制
                 float ix = x + (w - isize) / 2.0
                 float iy = y + (h - isize) / 2.0
-                _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+                _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
             } else if not hasIcon {
                 // 纯文字：按 align 绘制（默认居中 = 历史行为 ✓；内边距 opt-in ✓）
                 float cy = y + (h - textH) / 2.0
@@ -718,7 +742,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                 float ix = x + pad
                 if midBand { ix = x + (w - band) / 2.0 }
                 float iy = y + (h - isize) / 2.0
-                _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+                _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
                 float tx = ix + isize + imgGap
                 float tw = (x + w) - tx - pad
                 float ty = y + (h - textH) / 2.0 + textOffsetY
@@ -737,7 +761,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                     ix = tx + textW + imgGap
                 }
                 float iy = y + (h - isize) / 2.0
-                _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+                _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
                 float ty = y + (h - textH) / 2.0 + textOffsetY
                 if midBand { r.drawText(font, text, tx, ty, txtC) }
                 else {
@@ -748,7 +772,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                 // 图标在上（Material iconGravity=top / WinForms ImageAboveText）
                 float ix = x + (w - isize) / 2.0
                 float iy = y + pad
-                _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+                _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
                 float ty = iy + isize + imgGap
                 float th = (y + h) - ty - pad
                 float cy = ty + (th - textH) / 2.0
@@ -757,7 +781,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
                 // 图标在下（WinForms TextAboveImage）
                 float ix = x + (w - isize) / 2.0
                 float iy = y + h - pad - isize
-                _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+                _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
                 float ty = y + pad
                 float th = iy - imgGap - ty
                 float cy = ty + (th - textH) / 2.0
@@ -771,7 +795,7 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
             else if imgPos == IMG_RIGHT { ix = x + w - pad - isize; iy = y + (h - isize) / 2.0 }
             else if imgPos == IMG_TOP { ix = x + (w - isize) / 2.0; iy = y + pad }
             else { ix = x + (w - isize) / 2.0; iy = y + h - pad - isize }
-            _draw_glyph(r, itex, ix, iy, isize, dw, dh, imgAutoDim)
+            _draw_glyph(r, drawTex, ix, iy, isize, drawW, drawH, imgAutoDim)
         }
 
         // 角标：右下角红色圆角胶囊（数字/短文本）
@@ -805,7 +829,15 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     //   要为按钮做矢量图标，由应用自己在按钮上方叠一层 `drawXxxIcon(r, ...)`。
     pri func _draw_glyph(Renderer r, Ptr[u8] itex, float ix, float iy, float isize, float dw, float dh, bool dim) {
         if itex == null { return }
-        r.drawTextureAt(itex, ix + (isize - dw) / 2.0, iy + (isize - dh) / 2.0, dw, dh)
+        // ★ 2026-12-16：物理像素对齐（1:1 纹理落在半像素上会被线性过滤糊掉）
+        float sf = r.getSSAA()
+        if sf <= 0.0 { sf = r.getDensity() }
+        if sf <= 0.0 { sf = 1.0 }
+        float gx = ix + (isize - dw) / 2.0
+        float gy = iy + (isize - dh) / 2.0
+        float sx = _float(maths.roundi(gx * sf)) / sf
+        float sy = _float(maths.roundi(gy * sf)) / sf
+        r.drawTextureAt(itex, sx, sy, dw, dh)
     }
 
 // 释放字体与图片资源

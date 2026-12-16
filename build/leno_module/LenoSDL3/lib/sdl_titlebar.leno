@@ -57,6 +57,8 @@ import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 import "sdl_image.leno" as img
+import "sdl_texcache.leno" as tcx    // ★ 2026-12-16：小图标预缩放纹理缓存
+import maths
 import "sdl_menu.leno" as mnu; use mnu.MenuBar
 // ⚠ 别名不能叫 `tip` ✗ —— 本文件有个**公有字段** `tip`（TitleBarAction.tip ✓ 用户写
 //   `{tip: "设置"}` 的那个 ✓ 不能改名 ✗）⇒ 别名与字段同名会让模块在该作用域不可达
@@ -1021,7 +1023,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
                 if bx + blockW > titleRight { bx = titleRight - blockW }
             }
             if texTitle != null and iconS > 0.0 {
-                drawTitleIcon(r, texTitle, bx, y + (h - iconS) * 0.5, iconS)
+                drawTitleIcon(r, texTitle, imgTitle, bx, y + (h - iconS) * 0.5, iconS)
                 bx = bx + iconS + titleIconGap
             }
             r.drawText(_font, title, r.snapX(bx), r.snapY(textY), txColor)
@@ -1037,7 +1039,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         if showMinimize and minP >= 0.0 {
             drawBtnBg(r, minP, btnHover == BTN_MIN)
             if texMin != null {
-                drawIcon(r, texMin, minP)
+                drawIcon(r, texMin, imgMin, minP)
             } else {
                 // 矢量：横线
                 r.setColor(iconColor)
@@ -1049,11 +1051,11 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         if showMaximize and maxP >= 0.0 {
             drawBtnBg(r, maxP, btnHover == BTN_MAX)
             if maximized and texRestore != null {
-                drawIcon(r, texRestore, maxP)
+                drawIcon(r, texRestore, imgRestore, maxP)
             } else if not maximized and texMax != null {
-                drawIcon(r, texMax, maxP)
+                drawIcon(r, texMax, imgMax, maxP)
             } else if texMax != null and texRestore == null {
-                drawIcon(r, texMax, maxP)
+                drawIcon(r, texMax, imgMax, maxP)
             } else {
                 // 矢量绘制
                 r.setColor(iconColor)
@@ -1065,7 +1067,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         if showClose and closeP >= 0.0 {
             drawCloseBtnBg(r, closeP, btnHover == BTN_CLOSE)
             if texClose != null {
-                drawIcon(r, texClose, closeP)
+                drawIcon(r, texClose, imgClose, closeP)
             } else {
                 // 矢量：X 叉
                 //   ★ 2026-12-08：原来是 h*0.25（38px 高 ⇒ X 斜跨 19px），比最大化方框
@@ -1120,7 +1122,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             var texv = actionTex.get(id, null)
             if texv != null {
                 var t = texv as Ptr[u8]
-                drawIconEx(r, t, bx, szOver, tint)
+                drawIconEx(r, t, icon, bx, szOver, tint)
             } else {
                 r.fillCircle(cx, cy, sz * 0.35)   // 还没加载出来：先点一个点，别留空白 ✗
             }
@@ -1275,50 +1277,72 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         }
     }
 
+    // ★ 2026-12-16：图标清晰绘制 —— 源纹理比目标物理像素大时走 BOX 预缩放缓存 + 物理像素对齐
+    pri func _drawIconScaled(Renderer r, Ptr[u8] tex, string path, float gx, float gy,
+                             float dw, float dh, int tintColor) {
+        if tex == null or dw <= 0.0 or dh <= 0.0 { return }
+        Ptr[u8] drawTex = tex
+        float drawW = dw; float drawH = dh
+        float sf = r.getSSAA()
+        if sf <= 0.0 { sf = r.getDensity() }
+        if sf <= 0.0 { sf = 1.0 }
+        if path != "" {
+            int ptw = _int(dw * sf + 0.5); if ptw < 1 { ptw = 1 }
+            int pth = _int(dh * sf + 0.5); if pth < 1 { pth = 1 }
+            var[float, float](nw, nh) = r.getTextureSize(tex)
+            if _float(ptw) < nw - 0.01 or _float(pth) < nh - 0.01 {
+                Ptr[u8] st = tcx.acquireScaled(r.handle, path, ptw, pth)
+                if st != null {
+                    drawTex = st; drawW = _float(ptw) / sf; drawH = _float(pth) / sf
+                }
+            }
+        }
+        r.setTextureAlpha(drawTex, 255)
+        r.setTextureColor(drawTex, tintColor)
+        float sx = _float(maths.roundi(gx * sf)) / sf
+        float sy = _float(maths.roundi(gy * sf)) / sf
+        r.drawTextureAt(drawTex, sx, sy, drawW, drawH)
+    }
+
     // 居中绘制图标图片（可覆写尺寸 / 是否按 icon_color 着色）
-    pri func drawIconEx(Renderer r, Ptr[u8] tex, float bx, float szOver, bool tint) {
+    pri func drawIconEx(Renderer r, Ptr[u8] tex, string path, float bx, float szOver, bool tint) {
         float sz = if szOver > 0.0 then szOver else iconImgSize
         if sz <= 0.0 { sz = h * 0.5 }
         float ix = bx + (btnWidth - sz) * 0.5
         float iy = y + (h - sz) * 0.5
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, if tint then iconColor else #FFFFFFFF)
         var[float, float](nw, nh) = r.getTextureSize(tex)
         float dw = sz; float dh = sz
         if nw > 0.0 and nh > 0.0 {
             float s = sz / nw; if sz / nh < s { s = sz / nh }
             dw = nw * s; dh = nh * s
         }
-        r.drawTextureAt(tex, ix + (sz - dw) * 0.5, iy + (sz - dh) * 0.5, dw, dh)
+        _drawIconScaled(r, tex, path, ix + (sz - dw) * 0.5, iy + (sz - dh) * 0.5, dw, dh,
+                        if tint then iconColor else #FFFFFFFF)
     }
     // 居中绘制图标图片
-    pri func drawIcon(Renderer r, Ptr[u8] tex, float bx) {
+    pri func drawIcon(Renderer r, Ptr[u8] tex, string path, float bx) {
         float sz = iconImgSize
         if sz <= 0.0 { sz = h * 0.5 }
         float ix = bx + (btnWidth - sz) * 0.5
         float iy = y + (h - sz) * 0.5
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, #FFFFFFFF)
         var[float, float](nw, nh) = r.getTextureSize(tex)
         float dw = sz; float dh = sz
         if nw > 0.0 and nh > 0.0 {
             float s = sz / nw; if sz / nh < s { s = sz / nh }
             dw = nw * s; dh = nh * s
         }
-        r.drawTextureAt(tex, ix + (sz - dw) * 0.5, iy + (sz - dh) * 0.5, dw, dh)
+        _drawIconScaled(r, tex, path, ix + (sz - dw) * 0.5, iy + (sz - dh) * 0.5, dw, dh, #FFFFFFFF)
     }
 
     // 标题前的应用图标：按指定边长**等比**缩放后画在 (bx, by)（与 drawIcon 同一套等比算法 ✓）
-    pri func drawTitleIcon(Renderer r, Ptr[u8] tex, float bx, float by, float sz) {
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, #FFFFFFFF)
+    pri func drawTitleIcon(Renderer r, Ptr[u8] tex, string path, float bx, float by, float sz) {
         var[float, float](nw, nh) = r.getTextureSize(tex)
         float dw = sz; float dh = sz
         if nw > 0.0 and nh > 0.0 {
             float s = sz / nw; if sz / nh < s { s = sz / nh }
             dw = nw * s; dh = nh * s
         }
-        r.drawTextureAt(tex, bx + (sz - dw) * 0.5, by + (sz - dh) * 0.5, dw, dh)
+        _drawIconScaled(r, tex, path, bx + (sz - dw) * 0.5, by + (sz - dh) * 0.5, dw, dh, #FFFFFFFF)
     }
 
     // 矢量最大化/还原图标

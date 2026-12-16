@@ -29,6 +29,7 @@ export struct Anim {
     Ptr[u8] renderer = null
     Array[Ptr[u8]] frames = []     // 纹理（与 delays 等长）
     Array[int] delays = []
+    Array[string] framePaths = []  // ★ 2026-12-16：每帧源文件路径（空 = 合成帧/无文件 ⇒ 不走预缩放）
     int idx = 0
     int acc = 0                    // 当前帧已累计的毫秒
     int w = 0
@@ -64,6 +65,10 @@ export struct Anim {
     // 画当前帧（按 w×h 缩放）
     func drawTo(Renderer ren, float x, float y, float w, float h): bool {
         if not ok or frames.len() == 0 { return false }
+        // ★ 2026-12-16：有源文件路径的帧走统一清晰绘制（预缩放 + 物理像素对齐）
+        if idx < framePaths.len() and framePaths[idx] != "" {
+            return ren.drawImageCrisp(frames[idx], framePaths[idx], x, y, w, h, 255, #FFFFFFFF)
+        }
         return ren.drawTextureAt(frames[idx], x, y, w, h)
     }
 
@@ -72,7 +77,12 @@ export struct Anim {
     //   flip=0 走普通批处理路径，不付 Rotated 的 flush 代价
     func drawToFlip(Renderer ren, float x, float y, float w, float h, int flip): bool {
         if not ok or frames.len() == 0 { return false }
-        if flip == 0 { return ren.drawTextureAt(frames[idx], x, y, w, h) }
+        if flip == 0 {
+            if idx < framePaths.len() and framePaths[idx] != "" {
+                return ren.drawImageCrisp(frames[idx], framePaths[idx], x, y, w, h, 255, #FFFFFFFF)
+            }
+            return ren.drawTextureAt(frames[idx], x, y, w, h)
+        }
         return ren.drawTextureRotated(frames[idx], x, y, w, h, 0.0, 0.0, 0.0, flip)
     }
 
@@ -104,6 +114,7 @@ export struct Anim {
         }
         frames = []
         delays = []
+        framePaths = []
         raw = null
         ok = false
     }
@@ -125,6 +136,7 @@ export func loadFrames(Ptr[u8] renderer, Array[string] paths, int delayMs): Anim
         if tex == null { continue }
         a.frames.add(tex)
         a.delays.add(d)
+        a.framePaths.add(p)     // 与 frames 对齐（continue 的帧两边都不加 ✓）
     }
     a.ok = a.frames.len() > 0
     return a
@@ -160,6 +172,7 @@ export func load(Ptr[u8] renderer, string path, bool loop): Anim {
             if tex != null {
                 a.frames.add(tex)
                 a.delays.add(_int(e.get("delay", 100)))
+                a.framePaths.add("")   // GIF 帧由像素合成，无单一路径 ⇒ 走普通绘制
                 a.w = im.w
                 a.h = im.h
             }
@@ -173,6 +186,7 @@ export func load(Ptr[u8] renderer, string path, bool loop): Anim {
     if tex != null {
         a.frames.add(tex)
         a.delays.add(100)
+        a.framePaths.add(path)     // 静态图单帧也走统一清晰绘制 ✓
         a.ok = true
     } else {
         print("[anim] 加载失败 " + path + "：" + core.lib().SDL_GetError() + "\n")

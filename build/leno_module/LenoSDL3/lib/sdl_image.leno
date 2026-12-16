@@ -74,6 +74,20 @@ export func loadTextureAuto(Ptr[u8] renderer, string path): Ptr[u8] {
     return textureFromPixels(renderer, im.w, im.h, im.px)
 }
 
+// ★ 2026-12-16：解码后按**目标像素尺寸**做 BOX 面积平均缩放再建纹理（图标小尺寸清晰度用）。
+//   为什么：48×48 图标用 LINEAR 直接画到 12~18px 时，GPU 双线性只采样 2×2 个像素（丢 3/4 以上的源像素）
+//   ⇒ 边缘锯齿/细节丢失；BOX 面积平均等价于正确的区域降采样，配合 1:1 贴图 + 物理像素对齐即清晰。
+export func loadTextureScaled(Ptr[u8] renderer, string path, int tw, int th): Ptr[u8] {
+    if tw <= 0 or th <= 0 { return null }
+    var r = limg.decodeAutoFile(path)
+    if r.isErr() { return null }
+    var im = r.val
+    if im.w != tw or im.h != th {
+        im = limg.resize(im, tw, th, 0)   // 0 = MODE_BOX（面积平均）
+    }
+    return textureFromPixels(renderer, tw, th, im.px)
+}
+
 // ==================== 保存 ====================
 // 把 surface 的像素读成 LenoImage 的 Image（要求 surface 是 ARGB8888；其它格式先转换）
 func _imageFromSurface(Ptr[u8] surface): limg.Image {

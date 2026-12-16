@@ -298,6 +298,10 @@ export struct ImageView impl Widget, HitTest, Themeable, Visible {
                 // 圆角合成纹理再旋转：圆形蒙版转起来看不出来，里面的封面在转 ⇒ 唱片效果 ✓
                 if rrTex != null { blit(r, rrTex, dx, dy, dw, dh) }
                 else { blit(r, tex, dx, dy, dw, dh) }                // 环境不支持 ⇒ 回落方角 ✓
+            } else if rotDeg == 0.0 {
+                // ★ 2026-12-16：不旋转时走统一清晰绘制（大图缩小时 BOX 预缩放 + 物理像素对齐）
+                Color tc = if tint >= 0 then tint else #FFFFFFFF
+                r.drawImageCrisp(tex, imagePath, dx, dy, dw, dh, alpha, tc)
             } else {
                 blit(r, tex, dx, dy, dw, dh)
             }
@@ -320,9 +324,8 @@ export struct ImageView impl Widget, HitTest, Themeable, Visible {
                 s = _float(maths.roundi(s))
                 float ox = _float(_int(x + (_w - s) / 2.0 + 0.5))
                 float oy = _float(_int(y + (_h - s) / 2.0 + 0.5))
-                r.setTextureAlpha(overlayTex, 235)
-                r.setTextureColor(overlayTex, #FFFFFFFF)
-                r.drawTextureAt(overlayTex, ox, oy, s, s)
+                // ★ 2026-12-16：叠加图走统一清晰绘制（预缩放 + 物理像素对齐）
+                r.drawImageCrisp(overlayTex, overlayPath, ox, oy, s, s, 235, #FFFFFFFF)
             }
         }
 

@@ -384,16 +384,14 @@ export struct PopMenu {
     pri func drawImg(Renderer r, string path, float x, float y): bool {
         Ptr[u8] tex = getTex(r, path)
         if tex == null { return false }
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, #FFFFFFFF)
         var[float, float](nw, nh) = r.getTextureSize(tex)
         if nw <= 0.0 or nh <= 0.0 { return false }
         float s = _ICO_W / nw
         if _ICO_W / nh < s { s = _ICO_W / nh }
         float dw = nw * s
         float dh = nh * s
-        r.drawTextureFromTo(tex, 0.0, 0.0, nw, nh,
-                            x + (_ICO_W - dw) / 2.0, y + (_ICO_W - dh) / 2.0, dw, dh)
+        r.drawImageCrisp(tex, path, x + (_ICO_W - dw) / 2.0, y + (_ICO_W - dh) / 2.0,
+                         dw, dh, 255, #FFFFFFFF)
         return true
     }
 

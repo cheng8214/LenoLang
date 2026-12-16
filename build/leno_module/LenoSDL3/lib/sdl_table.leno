@@ -2531,27 +2531,27 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         if imgSize <= 0.0 { return 0.0 }
         float imgX = cx + imgPad
         float imgY = ry + (rh - imgSize) / 2.0
-        r.setTextureAlpha(tex, 255)
-        r.setTextureColor(tex, #FFFFFFFF)
         var[float, float](nw, nh) = r.getTextureSize(tex)
         switch imgMode {
             case 1 {
                 // stretch：直接拉伸填满
-                r.drawTextureFromTo(tex, 0.0, 0.0, nw, nh, imgX, imgY, imgSize, imgSize)
+                r.drawImageCrisp(tex, ipath, imgX, imgY, imgSize, imgSize, 255, #FFFFFFFF)
             }
             case 2 {
                 // aspectFill（裁边填满）：覆盖缩放 + 居中裁剪源矩形
+                // ★ 2026-12-16：走带源裁切的统一清晰绘制（BOX 预缩放 + 物理像素对齐）
                 float s = imgSize / nw; if imgSize / nh > s { s = imgSize / nh }
                 float sw = imgSize / s, sh = imgSize / s
                 float sx = (nw - sw) / 2.0, sy = (nh - sh) / 2.0
-                r.drawTextureFromTo(tex, sx, sy, sw, sh, imgX, imgY, imgSize, imgSize)
+                r.drawImageCrispRect(tex, ipath, sx, sy, sw, sh,
+                                     imgX, imgY, imgSize, imgSize, 255, #FFFFFFFF)
             }
             default {
                 // aspectFit（默认，留边）：保持比例完整显示
                 float s = imgSize / nw; if imgSize / nh < s { s = imgSize / nh }
                 float dw = nw * s, dh = nh * s
-                r.drawTextureFromTo(tex, 0.0, 0.0, nw, nh,
-                    imgX + (imgSize - dw) / 2.0, imgY + (imgSize - dh) / 2.0, dw, dh)
+                r.drawImageCrisp(tex, ipath, imgX + (imgSize - dw) / 2.0,
+                                 imgY + (imgSize - dh) / 2.0, dw, dh, 255, #FFFFFFFF)
             }
         }
         return imgSize + imgGap   // 返回图标总占宽（含间距），文字需右移此量

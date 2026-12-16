@@ -700,10 +700,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if iconPath != "" {
                 Ptr[u8] itex = get_tex(r, iconPath)
                 if itex != null {
-                    r.setTextureAlpha(itex, 255); r.setTextureColor(itex, #FFFFFFFF)
                     float iy = y + (h - iconSize) / 2.0
-                    r.drawTextureAt(itex, _float(maths.roundi(x + padX)), _float(maths.roundi(iy)),
-                                    iconSize, iconSize)
+                    r.drawImageCrisp(itex, iconPath, x + padX, iy, iconSize, iconSize, 255, #FFFFFFFF)
                 }
             }
             edit.render(r)
@@ -734,12 +732,12 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                     float isz = imgSize
                     if isz > h - 8.0 { isz = h - 8.0 }
                     float iy = y + (h - isz) / 2.0
-                    r.setTextureAlpha(tex, 255); r.setTextureColor(tex, #FFFFFFFF)
                     var[float, float](nw, nh) = r.getTextureSize(tex)
                     if nw > 0.0 and nh > 0.0 {
                         float s = isz / nw; if isz / nh < s { s = isz / nh }
                         float dw = nw * s, dh = nh * s
-                        r.drawTextureAt(tex, textX + (isz - dw) / 2.0, iy + (isz - dh) / 2.0, dw, dh)
+                        r.drawImageCrisp(tex, itemImages[sel], textX + (isz - dw) / 2.0,
+                                         iy + (isz - dh) / 2.0, dw, dh, 255, #FFFFFFFF)
                     }
                     textX = textX + isz + imgGap
                 }
@@ -823,12 +821,12 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                         float isz = imgSize
                         if isz > itemH - 4.0 { isz = itemH - 4.0 }
                         float iy2 = iy + (itemH - isz) / 2.0
-                        r.setTextureAlpha(tex, 255); r.setTextureColor(tex, #FFFFFFFF)
                         var[float, float](nw, nh) = r.getTextureSize(tex)
                         if nw > 0.0 and nh > 0.0 {
                             float s = isz / nw; if isz / nh < s { s = isz / nh }
                             float dw = nw * s, dh = nh * s
-                            r.drawTextureAt(tex, tx + (isz - dw) / 2.0, iy2 + (isz - dh) / 2.0, dw, dh)
+                            r.drawImageCrisp(tex, itemImages[i], tx + (isz - dw) / 2.0,
+                                             iy2 + (isz - dh) / 2.0, dw, dh, 255, #FFFFFFFF)
                         }
                         tx = tx + isz + imgGap
                     }

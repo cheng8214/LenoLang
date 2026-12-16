@@ -855,9 +855,30 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
                         }
                     }
                     if rrTex != null { r.drawTextureRect(rrTex, null, drectF.to_ptr()) }
-                    else { r.drawTextureRect(tex, srcPtr, drectF.to_ptr()) }
+                    else if srcPtr == null {
+                        // ★ 2026-12-16：圆角合成不可用时也走统一清晰绘制（无源裁切才可预缩放 ✓）
+                        Color ccR = if tint >= 0 then tint else #FFFFFFFF
+                        r.drawImageCrisp(tex, imagePath, drectF.x, drectF.y, drectF.w, drectF.h,
+                                         255, ccR)
+                    }
+                    else {
+                        Color ccR2 = if tint >= 0 then tint else #FFFFFFFF
+                        r.drawImageCrispRect(tex, imagePath, srectF.x, srectF.y, srectF.w, srectF.h,
+                                             drectF.x, drectF.y, drectF.w, drectF.h, 255, ccR2)
+                    }
                 }
-                else { r.drawTextureRect(tex, srcPtr, drectF.to_ptr()) }
+                else if srcPtr == null {
+                    // ★ 2026-12-16：aspectFit / stretch 无源裁切 ⇒ 统一清晰绘制（BOX 预缩放 + 像素对齐）
+                    Color ccC = if tint >= 0 then tint else #FFFFFFFF
+                    r.drawImageCrisp(tex, imagePath, drectF.x, drectF.y, drectF.w, drectF.h,
+                                     255, ccC)
+                }
+                else {
+                    // ★ 2026-12-16：aspectFill 裁源 ⇒ 带源裁切的统一清晰绘制
+                    Color ccF = if tint >= 0 then tint else #FFFFFFFF
+                    r.drawImageCrispRect(tex, imagePath, srectF.x, srectF.y, srectF.w, srectF.h,
+                                         drectF.x, drectF.y, drectF.w, drectF.h, 255, ccF)
+                }
             }
         }
 
@@ -907,8 +928,8 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
                 r.fillRoundedRect(bx, by, pw, ph, ph / 2.0)
                 float tx0 = bx + 7.0
                 if b.tex != null {
-                    r.setTextureColor(b.tex, bfg)
-                    r.drawTextureAt(b.tex, tx0, by + 4.0, bth, bth)
+                    // ★ 2026-12-16：角标图标统一清晰绘制（预缩放 + 物理像素对齐）
+                    r.drawImageCrisp(b.tex, b.icon, tx0, by + 4.0, bth, bth, 255, bfg)
                     tx0 = tx0 + icw
                 }
                 r.drawText(b.f, b.text, tx0, by + 4.0, bfg)

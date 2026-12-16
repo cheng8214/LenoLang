@@ -954,9 +954,9 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
                         var tex = tab_icon_tex(r, i)
                         if tex != null {
                             float iy = rr[1] + (rr[3] - tabIconSize) / 2.0
-                            // 落整像素：半像素偏移会让线条被采样掉（和卡片图标同一个坑 ✓）
-                            r.drawTextureAt(tex, _float(maths.roundi(bx)), _float(maths.roundi(iy)),
-                                            tabIconSize, tabIconSize)
+                            // 落整像素 + BOX 预缩放（避免小图标被 LINEAR 跳采样糊/锯齿）
+                            r.drawImageCrisp(tex, _tabIcons[i], bx, iy, tabIconSize, tabIconSize,
+                                             255, #FFFFFFFF)
                         }
                         bx = bx + iw + gap
                     }

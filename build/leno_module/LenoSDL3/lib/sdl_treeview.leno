@@ -1214,26 +1214,27 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if ipath != "" {
                 Ptr[u8] itex = get_tex(r, ipath)
                 if itex != null {
-                    r.setTextureAlpha(itex, 255)
-                    r.setTextureColor(itex, #FFFFFFFF)
                     int mode = flatImgMode[i]
                     if mode < 0 { mode = imgMode }   // 节点未指定则用全局模式
                     var[float, float](nw, nh) = r.getTextureSize(itex)
                     if mode == 1 {
                         // stretch：直接拉伸填满（会变形）
-                        r.drawTextureFromTo(itex, 0.0, 0.0, nw, nh, imgX, imgDrawY, imgSize, imgSize)
+                        r.drawImageCrisp(itex, ipath, imgX, imgDrawY, imgSize, imgSize,
+                                         255, #FFFFFFFF)
                     } else if mode == 2 {
                         // aspectFill（裁边填满）：覆盖缩放 + 居中裁剪源矩形
+                        // ★ 2026-12-16：走带源裁切的统一清晰绘制（BOX 预缩放 + 物理像素对齐）
                         float s = imgSize / nw; if imgSize / nh > s { s = imgSize / nh }
                         float sw = imgSize / s, sh = imgSize / s
                         float sx = (nw - sw) / 2.0, sy = (nh - sh) / 2.0
-                        r.drawTextureFromTo(itex, sx, sy, sw, sh, imgX, imgDrawY, imgSize, imgSize)
+                        r.drawImageCrispRect(itex, ipath, sx, sy, sw, sh,
+                                             imgX, imgDrawY, imgSize, imgSize, 255, #FFFFFFFF)
                     } else {
                         // aspectFit（默认，留边）：保持比例完整显示
                         float s = imgSize / nw; if imgSize / nh < s { s = imgSize / nh }
                         float dw = nw * s, dh = nh * s
-                        r.drawTextureFromTo(itex, 0.0, 0.0, nw, nh,
-                            imgX + (imgSize - dw) / 2.0, imgDrawY + (imgSize - dh) / 2.0, dw, dh)
+                        r.drawImageCrisp(itex, ipath, imgX + (imgSize - dw) / 2.0,
+                                         imgDrawY + (imgSize - dh) / 2.0, dw, dh, 255, #FFFFFFFF)
                     }
                     checkOff = checkOff + imgSize + imgGap   // 文字右移，给图标让位
                 }

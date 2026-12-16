@@ -998,6 +998,78 @@ const BX_TEX    = 4   // 批处理文字纹理
         if old >= 0 and texture != null { _lib.SDL_SetTextureAlphaMod(texture, old) }
     }
 
+    // ★ 2026-12-16：图标/图片清晰绘制（全 SDL3 控件统一入口）——
+    //   源纹理像素明显大于目标物理像素时，改用 tcx.acquireScaled 的 BOX 面积平均预缩放纹理，
+    //   按目标物理像素 1:1 绘制 + 物理像素对齐（避免 LINEAR 在大幅缩小时跳采样造成锯齿/发虚）。
+    //   path 为空或未缩小时等同原 drawTextureAt；alpha 0~255，color 为纹理调制色。
+    func drawImageCrisp(Ptr[u8] tex, string path, float x, float y, float w, float h,
+                        int alpha, Color color): bool {
+        if tex == null or w <= 0.0 or h <= 0.0 { return false }
+        float sf = _renderFactor()
+        Ptr[u8] useTex = tex
+        float uw = w; float uh = h
+        if path != "" {
+            int ptw = maths.roundi(w * sf); if ptw < 1 { ptw = 1 }
+            int pth = maths.roundi(h * sf); if pth < 1 { pth = 1 }
+            var[float, float](sw, sh) = getTextureSize(tex)
+            if _float(ptw) < sw - 0.01 or _float(pth) < sh - 0.01 {
+                Ptr[u8] st = tcx.acquireScaled(handle, path, ptw, pth)
+                if st != null { useTex = st; uw = _float(ptw) / sf; uh = _float(pth) / sf }
+            }
+        }
+        setTextureAlpha(useTex, alpha)
+        setTextureColor(useTex, color)
+        float gx = _float(maths.roundi(x * sf)) / sf
+        float gy = _float(maths.roundi(y * sf)) / sf
+        return drawTextureAt(useTex, gx, gy, uw, uh)
+    }
+
+    // ★ 2026-12-16：带源矩形裁切的清晰绘制（aspectFill 等"裁源填满"场景）——
+    //   源矩形 (sx,sy,sw,sh) 取自纹理自然像素坐标，目标逻辑矩形 (dx,dy,dw,dh)。
+    //   源区域大于目标物理像素时，按同一比例把整张图 BOX 预缩放到缓存纹理，
+    //   再在缩放后的纹理上映射裁切源矩形，按物理像素对齐 1:1 绘制。
+    func drawImageCrispRect(Ptr[u8] tex, string path,
+                            float sx, float sy, float sw, float sh,
+                            float dx, float dy, float dw, float dh,
+                            int alpha, Color color): bool {
+        if tex == null or sw <= 0.0 or sh <= 0.0 or dw <= 0.0 or dh <= 0.0 { return false }
+        float sf = _renderFactor()
+        Ptr[u8] useTex = tex
+        float usx = sx; float usy = sy; float usw = sw; float ush = sh
+        float udw = dw; float udh = dh
+        if path != "" {
+            var[float, float](nw, nh) = getTextureSize(tex)
+            int ptw = maths.roundi(dw * sf); if ptw < 1 { ptw = 1 }
+            int pth = maths.roundi(dh * sf); if pth < 1 { pth = 1 }
+            if nw > 0.0 and nh > 0.0 and (_float(ptw) < sw - 0.01 or _float(pth) < sh - 0.01) {
+                // 源裁切 → 目标物理像素的比例（aspectFill 下 x/y 同一比例 ⇒ 整图等比预缩放）
+                float kx = _float(ptw) / sw
+                float ky = _float(pth) / sh
+                int nwI = maths.roundi(nw); int nhI = maths.roundi(nh)
+                int fw = maths.roundi(nw * kx); if fw < 1 { fw = 1 }
+                int fh = maths.roundi(nh * ky); if fh < 1 { fh = 1 }
+                if fw > nwI { fw = nwI }
+                if fh > nhI { fh = nhI }
+                if fw < nwI or fh < nhI {
+                    Ptr[u8] st = tcx.acquireScaled(handle, path, fw, fh)
+                    if st != null {
+                        useTex = st
+                        float ax = _float(fw) / nw
+                        float ay = _float(fh) / nh
+                        usx = sx * ax; usy = sy * ay
+                        usw = sw * ax; ush = sh * ay
+                        udw = usw / sf; udh = ush / sf
+                    }
+                }
+            }
+        }
+        setTextureAlpha(useTex, alpha)
+        setTextureColor(useTex, color)
+        float gx = _float(maths.roundi(dx * sf)) / sf
+        float gy = _float(maths.roundi(dy * sf)) / sf
+        return drawTextureFromTo(useTex, usx, usy, usw, ush, gx, gy, udw, udh)
+    }
+
     // 在指定位置绘制纹理（按 w×h 缩放）
     func drawTextureAt(Ptr[u8] texture, float x, float y, float w, float h): bool {
         flushBatches()

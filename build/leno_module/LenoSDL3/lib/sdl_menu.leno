@@ -975,17 +975,16 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         if tex == null { return 0.0 }
         float imgX = px + imgPad
         float imgY = ry + (itemH - imgSize) / 2.0
-        r.setTextureAlpha(tex, 255)
         // 图标源统一是纯白透明 PNG：白 × txtColor = txtColor。
         // 这样浅色主题里是深灰图标、深色主题里是浅色图标，不再"白底上白图标" ✗
         // ★ 2026-12-01：彩色图标源可关掉（`icon_follow_text = false` ⇒ 不用乘法着色，按原色画）
-        if iconFollowText { r.setTextureColor(tex, txtColor) } else { r.setTextureColor(tex, #FFFFFFFF) }
+        Color icC = if iconFollowText then txtColor else #FFFFFFFF
         var[float, float](nw, nh) = r.getTextureSize(tex)
         // aspectFit：保持比例完整显示
         float s = imgSize / nw; if imgSize / nh < s { s = imgSize / nh }
         float dw = nw * s, dh = nh * s
-        r.drawTextureFromTo(tex, 0.0, 0.0, nw, nh,
-            imgX + (imgSize - dw) / 2.0, imgY + (imgSize - dh) / 2.0, dw, dh)
+        r.drawImageCrisp(tex, ipath,
+            imgX + (imgSize - dw) / 2.0, imgY + (imgSize - dh) / 2.0, dw, dh, 255, icC)
         return imgPad + imgSize + imgGap
     }
 
