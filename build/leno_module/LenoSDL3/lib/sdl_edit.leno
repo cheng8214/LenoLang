@@ -520,7 +520,15 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
                 float curX = line_width_to(cursorLine, cursorCol)
                 if curX - scrollX > tw { scrollX = curX - tw + 4.0 }
                 if curX - scrollX < 0 { scrollX = curX - 4.0 }
-                if scrollX < 0 { scrollX = 0 }
+                // ★ 2026-12-16：宽度变大后要收回残留横向滚动！
+                //   实测 LenoIDE 刚启动的终端：Edit 创建时默认 w=200，初始化提示符时按窄宽滚出
+                //   scrollX>0；首帧布局把宽撑到整条底栏后，光标在可见区内 ⇒ 上面两条都不触发，
+                //   scrollX 永远留在原位，左半截文字被裁掉（"LenoIDE" 显示成 "XE"），
+                //   拖一下光标到行首才回 0。这里按真实文本可视宽 tw 夹住最大值。
+                float maxSX = max_line_width() + 8.0 - tw
+                if maxSX < 0.0 { maxSX = 0.0 }
+                if scrollX > maxSX { scrollX = maxSX }
+                if scrollX < 0.0 { scrollX = 0.0 }
             }
         } else {
             scrollX = 0.0
@@ -4250,22 +4258,12 @@ _drawBorder = opts.get("border", true)
             }
         }
 
-        // ---- 括号配对引导线（★ 2026-12-06）----
-        // 画在文字**之下**（和 VS Code 一样，低透明度，不压字）：从开括号所在行连到闭括号所在行，
-        // 位置就在开括号那一列 —— 这也是"线刚好顶到 } 头上"的观感来源。
-        if bracketColor and mOL >= 0 and mCL >= 0 and not wordWrap and drCount > 0 {
-            int r1 = disp_row_of(mOL, mOC)
-            int r2 = disp_row_of(mCL, mCC)
-            if r2 > r1 {
-                var l1 = lines[mOL]
-                var[float, float](gxw, _gxh) = _font.measureString(l1.slice(0, mOC - 1))
-                float gx = x + pad + gw + gxw - scrollX
-                float gy1 = y + pad + r1 * lineHeight - scrollY + lineHeight - 3.0
-                float gy2 = y + pad + r2 * lineHeight - scrollY + lineHeight - 3.0
-                r.setColor(theme.withAlpha(txtColor, 60))
-                r.fillRect(r.snapX(gx), gy1, 1.0, gy2 - gy1)
-            }
-        }
+        // ---- 括号配对引导线（已移除 ★ 2026-12-16）----
+        // 原来会在开/闭括号之间画一条竖线（列 = 开括号所在字符列）。实测光标停在长行末尾的 `{`
+        // 上时（如还原会话/刚打开文件），这条竖线从括号列贯穿中间所有代码行，正好压在
+        // 缩进更浅、但长度超过该列的文字上，看起来就是"线条盖在文字上"；点一下编辑器光标
+        // 离开括号才消失 ⇒ 用户报告"刚打开 LenoIDE 有线条在文字上，点 Edit 才正常"。
+        // 括号配对本身已有上下两块高亮框提示，不需要再跨行拉一条压字的线。
 
         // ---- 行内装饰（诊断下划线 / 波浪线 / 背景 / inlay 提示）----
         if decorations.len() > 0 and lines.len() > 0 {
