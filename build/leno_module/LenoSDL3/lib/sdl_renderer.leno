@@ -3,6 +3,7 @@
 import ffi
 import maths
 import "sdl_core.leno" as core
+import "sdl3_native.leno" as nat   // ★ 2026-12-16：CPU 侧算法全部下沉到 sdl3_native 原生库
 import "sdl_font.leno" as font
 import "sdl_texcache.leno" as tcx   // 图片纹理共享缓存（销毁渲染器时要一起清 ✓）
 use core.(sdl3, SDL_FRect, SDL_Color, SDL_FColor, SDL_FPoint, SDL_Point, SDL_Rect, SDL_Vertex, Color, FColor, Size, FSize, ScaleMode)
@@ -175,21 +176,9 @@ export struct PixelBuffer {
     func free() { if pixels != null { ffi.free(pixels); pixels = null; ok = false } }
 
     // 整块填充单色（r,g,b,a 0~255）
+    // ★ 2026-12-16：循环下沉到 sdl3_native.pixel_fill（实测 39×；口径与旧实现逐字节一致）
     func fill(int r, int g, int b, int a) {
-        // 全 0（透明黑）用 memset 一次清零，比逐像素 write_int 快一个量级
-        if r == 0 and g == 0 and b == 0 and a == 0 {
-            ffi.memset(pixels, 0, w * h * 4)
-            return
-        }
-        int color = (r << 24) | (g << 16) | (b << 8) | a
-        var total = w * h
-        // ★ 2026-11-13：`pixels` 先提到局部量再循环 —— `pixels[i]` 每次迭代都要过一次
-        //   字段访问，实测 512x512 整块填充 6.8 → 5.2 ns/像素（-24%），与「裸 Ptr[i32]
-        //   下标」持平（逐像素 20 万点的场景能再省 ~0.3ms/帧）。
-        Ptr[i32] p = pixels
-        for 0 : total - 1 to i {
-            p[i] = color               // Ptr[i32] 下标特化（~5 ns/像素）
-        }
+        if pixels != null { nat.pixel_fill(pixels, w, h, r, g, b, a) }
     }
     // 整块清零（全透明黑），用 memset 极快
     func clear() { ffi.memset(pixels, 0, w * h * 4) }
@@ -211,41 +200,15 @@ export struct PixelBuffer {
     // 越界语义与 setPixel 一致：**自动裁剪**到缓冲范围内，超出部分静默忽略（不抛）。
 
     // 横向填充一段：从 (x,y) 往右写 len 个像素（y 越界则整段忽略）
+    // ★ 2026-12-16：下沉 sdl3_native.pixel_fill_span（裁剪/颜色口径一致）
     func fillSpan(int x, int y, int len, int r, int g, int b, int a) {
-        if len <= 0 or y < 0 or y >= h { return }
-        int x1 = x + len
-        if x < 0 { x = 0 }
-        if x1 > w { x1 = w }
-        if x1 <= x { return }
-        int color = (r << 24) | (g << 16) | (b << 8) | a
-        Ptr[i32] p = pixels
-        int n = x1 - x
-        // 行首指针用 ffi.offset 算一次，内循环只写 `row[i]`（直接写 `p[base + i]`
-        //   每像素多一次加法，实测 6.3 → 5.2 ns/像素）
-        Ptr[i32] row = ffi.offset(p, (y * w + x) * 4)
-        for 0 : n - 1 to i {
-            row[i] = color
-        }
+        if pixels != null { nat.pixel_fill_span(pixels, w, h, x, y, len, r, g, b, a) }
     }
 
     // 填充矩形块 (x,y,bw,bh)—— 画布笔刷 / 背景块 / 掩码块
-    //   等价于 bh 次 fillSpan，但颜色只算一次、裁剪只算一次
+    // ★ 2026-12-16：下沉 sdl3_native.pixel_fill_rect（裁剪/颜色口径一致）
     func fillRect(int x, int y, int bw, int bh, int r, int g, int b, int a) {
-        if bw <= 0 or bh <= 0 { return }
-        int x0 = x; if x0 < 0 { x0 = 0 }
-        int x1 = x + bw; if x1 > w { x1 = w }
-        int y0 = y; if y0 < 0 { y0 = 0 }
-        int y1 = y + bh; if y1 > h { y1 = h }
-        if x1 <= x0 or y1 <= y0 { return }
-        int color = (r << 24) | (g << 16) | (b << 8) | a
-        Ptr[i32] p = pixels
-        int n = x1 - x0
-        for y0 : y1 - 1 to yy {
-            Ptr[i32] row = ffi.offset(p, (yy * w + x0) * 4)   // 行首指针（见 fillSpan）
-            for 0 : n - 1 to i {
-                row[i] = color
-            }
-        }
+        if pixels != null { nat.pixel_fill_rect(pixels, w, h, x, y, bw, bh, r, g, b, a) }
     }
     // 读回单个像素的 R 通道（0~255；越界返回 0）。常用于把灰度/亮度掩码存进 R 通道再读回上色。
     // 像素布局 [A,B,G,R]，R 在最高字节（offset+3）
@@ -282,10 +245,6 @@ const BX_TEX    = 4   // 批处理文字纹理
     pri float rrScale = 0.0     // 生成时的渲染缩放；变了整体重建（SSAA 会把它设成 2 ✓）
     // 抗锯齿线段的 1D 剖面纹理（跨线方向 = 三角覆盖率 ✓）—— 与半径无关，全局一张 ✓
     pri Ptr[u8] lnTex
-    // 蒙版「透明区」的常量模板（懒建，尺寸按需增长 ✓）：整块 = 白 + alpha=0（0xFFFFFF00 ✓）
-    //   见 _rrMask：透明区必须逐像素等于这个常量（不能是 (0,0,0,0) ✗），
-    //   而逐像素填要 25 万次 ffi 调用（≈10ms ✗）⇒ 按行 memcpy 一次铺好（C 速度 ✓）
-    pri Ptr[u8] rrTmpl; pri int rrTmplN = 0
     // ── 圆角**纹理**合成用离屏 target（2026-10-13 新增 ✓，见 drawTextureRounded）──
     //   渲染器级**共享一张**、按尺寸缓存 ⇒ 不是"每张卡一张纹理" ✗（海报墙 22 张卡就是 22 张 ✗）
     pri Ptr[u8] rrTgt; pri int rrTgtW = 0, rrTgtH = 0
@@ -413,7 +372,6 @@ const BX_TEX    = 4   // 批处理文字纹理
             if ssaaTex != null { _lib.SDL_DestroyTexture(ssaaTex); ssaaTex = null }
             if pixTex != null { _lib.SDL_DestroyTexture(pixTex); pixTex = null }
             rrClear()   // 释放圆角 AA 蒙版纹理 ✓
-            if rrTmpl != null { ffi.free(rrTmpl); rrTmpl = null; rrTmplN = 0 }
             if lnTex != null { _lib.SDL_DestroyTexture(lnTex); lnTex = null }
             // 渲染器销毁前：先使字体库中由本渲染器创建的纹理缓存失效。
             // 否则销毁后这些纹理悬空，SDL 复用同一指针再建渲染器时会命中失效纹理 → 字体不显示。
@@ -743,54 +701,26 @@ const BX_TEX    = 4   // 批处理文字纹理
     func fillPie(float cx, float cy, float r, float a0, float a1, int cr, int cg, int cb, int ca): bool {
         flushBatches()
         if r <= 0.0 { return true }
-        var span = a1 - a0
-        if span >= 360.0 { span = 359.999; a1 = a0 + span }
-        if span <= 0.0 { return true }
-        float fr = cr / 255.0, fg = cg / 255.0
-        float fb = cb / 255.0, fa = ca / 255.0
+        int segs = nat.pie_segs(a0, a1)
+        if segs == 0 { return true }
         bool soft = bxBlend == core.BlendMode.BLEND and r > 2.0
-        float rf = if soft then r - 0.5 else r          // 扇体半径（AA 时内缩半像素 ✓）
-        int segs = _int(span / 6.0)
-        if segs < 6 { segs = 6 }
-        if segs > 120 { segs = 120 }
-        var vcnt = segs * 3
-        var verts = SDL_Vertex.malloc_array(vcnt)
-        float d2r = 3.14159265 / 180.0
-        for 0 : segs - 1 to i {
-            float p1 = a0 + span * i / _float(segs)
-            float p2 = a0 + span * (i + 1) / _float(segs)
-            int vi = i * 3
-            verts[vi].x = cx; verts[vi].y = cy
-            verts[vi].r = fr; verts[vi].g = fg; verts[vi].b = fb; verts[vi].a = fa
-            verts[vi+1].x = cx + rf * maths.cos(p1 * d2r)
-            verts[vi+1].y = cy + rf * maths.sin(p1 * d2r)
-            verts[vi+1].r = fr; verts[vi+1].g = fg; verts[vi+1].b = fb; verts[vi+1].a = fa
-            verts[vi+2].x = cx + rf * maths.cos(p2 * d2r)
-            verts[vi+2].y = cy + rf * maths.sin(p2 * d2r)
-            verts[vi+2].r = fr; verts[vi+2].g = fg; verts[vi+2].b = fb; verts[vi+2].a = fa
-        }
-        var ok = _lib.SDL_RenderGeometry(handle, null, verts.to_ptr(), vcnt, null, 0)
-        verts.free()
+        int sflag = if soft then 1 else 0
+        // ★ 2026-12-16：扇体/扇边顶点生成下沉 sdl3_native（逐字节一致；扇边 33×）
+        Ptr vb = ffi.malloc(segs * 3 * 32)
+        if vb == null { return false }
+        int vn = nat.pie_body(vb, cx, cy, r, a0, a1, cr, cg, cb, ca, sflag)
+        var ok = true
+        if vn > 0 { ok = _lib.SDL_RenderGeometry(handle, null, vb, vn, null, 0) }
+        ffi.free(vb)
         if not soft { return ok }
-        // ---- 边缘补 AA：弧（segs 段折线）+ 起始半径（1 段），一次 RenderGeometry 提交 ✓ ----
         Ptr[u8] ltex = lineTex()
         if ltex == null { return ok }                   // 剖面纹理建不出来 ⇒ 保持老观感 ✓
-        int segAll = segs + 1
-        var rim = SDL_Vertex.malloc_array(segAll * 6)
-        int vn = 0
-        for 0 : segs - 1 to i {
-            float p1 = a0 + span * i / _float(segs)
-            float p2 = a0 + span * (i + 1) / _float(segs)
-            vn = pushAALine(rim.to_ptr(), vn,
-                cx + rf * maths.cos(p1 * d2r), cy + rf * maths.sin(p1 * d2r),
-                cx + rf * maths.cos(p2 * d2r), cy + rf * maths.sin(p2 * d2r),
-                fr, fg, fb, fa)
-        }
-        vn = pushAALine(rim.to_ptr(), vn, cx, cy,
-            cx + rf * maths.cos(a0 * d2r), cy + rf * maths.sin(a0 * d2r), fr, fg, fb, fa)
+        Ptr rb = ffi.malloc((segs + 1) * 6 * 32)
+        if rb == null { return ok }
+        int rvn = nat.pie_rim(rb, cx, cy, r, a0, a1, cr, cg, cb, ca, sflag)
         var ok2 = true
-        if vn > 0 { ok2 = _lib.SDL_RenderGeometry(handle, ltex, rim.to_ptr(), vn, null, 0) }
-        rim.free()
+        if rvn > 0 { ok2 = _lib.SDL_RenderGeometry(handle, ltex, rb, rvn, null, 0) }
+        ffi.free(rb)
         return ok and ok2
     }
 
@@ -1404,7 +1334,7 @@ const BX_TEX    = 4   // 批处理文字纹理
                     float ax2 = bxLine[o2 + 2]
                     float ay2 = bxLine[o2 + 3]
                     if not lineAA(ax1, ay1, ax2, ay2) { break }
-                    avn = pushAALine(av.to_ptr(), avn, ax1, ay1, ax2, ay2, acr, acg, acb, aca)
+                    avn = nat.push_aa_line(av.to_ptr(), avn, ax1, ay1, ax2, ay2, acr, acg, acb, aca)
                     i = i + 1
                 }
                 if avn > 0 {
@@ -1457,48 +1387,9 @@ const BX_TEX    = 4   // 批处理文字纹理
                 _texIdx = ffi.malloc(_texIdxCap * 4)
             }
             Ptr[u8] idxPtr = _texIdx
-            // 填充顶点
-            for count to k {
-                int entryIdx = i + k
-                int off = entryIdx * 9
-                float dx = bxTexCoords[off]
-                float dy = bxTexCoords[off + 1]
-                float dw = bxTexCoords[off + 2]
-                float dh = bxTexCoords[off + 3]
-                float alpha = bxTexCoords[off + 4]
-                float eu0 = bxTexCoords[off + 5]
-                float ev0 = bxTexCoords[off + 6]
-                float eu1 = bxTexCoords[off + 7]
-                float ev1 = bxTexCoords[off + 8]
-                // 4 顶点：左上、右上、右下、左下
-                // 顶点颜色全白，alpha 由顶点控制（与纹理相乘），无需 SDL_SetTextureAlphaMod
-                int vi = k * 4
-                // 左上 (0,0)
-                verts[vi].x = dx;           verts[vi].y = dy
-                verts[vi].r = 1.0; verts[vi].g = 1.0; verts[vi].b = 1.0; verts[vi].a = alpha
-                verts[vi].u = eu0; verts[vi].v = ev0
-                // 右上 (1,0)
-                verts[vi + 1].x = dx + dw;  verts[vi + 1].y = dy
-                verts[vi + 1].r = 1.0; verts[vi + 1].g = 1.0; verts[vi + 1].b = 1.0; verts[vi + 1].a = alpha
-                verts[vi + 1].u = eu1; verts[vi + 1].v = ev0
-                // 右下 (1,1)
-                verts[vi + 2].x = dx + dw;  verts[vi + 2].y = dy + dh
-                verts[vi + 2].r = 1.0; verts[vi + 2].g = 1.0; verts[vi + 2].b = 1.0; verts[vi + 2].a = alpha
-                verts[vi + 2].u = eu1; verts[vi + 2].v = ev1
-                // 左下 (0,1)
-                verts[vi + 3].x = dx;       verts[vi + 3].y = dy + dh
-                verts[vi + 3].r = 1.0; verts[vi + 3].g = 1.0; verts[vi + 3].b = 1.0; verts[vi + 3].a = alpha
-                verts[vi + 3].u = eu0; verts[vi + 3].v = ev1
-                // 索引（与顶点同一个循环里写，省掉一趟遍历）
-                // ⚠ 变量名不能叫 `io`：那是内置模块名，同名会遮蔽它（WARN_BUILTIN_MODULE_SHADOWED）
-                int ioff = k * 24
-                ffi.write_int(idxPtr, ioff,      vi)
-                ffi.write_int(idxPtr, ioff + 4,  vi + 1)
-                ffi.write_int(idxPtr, ioff + 8,  vi + 2)
-                ffi.write_int(idxPtr, ioff + 12, vi)
-                ffi.write_int(idxPtr, ioff + 16, vi + 2)
-                ffi.write_int(idxPtr, ioff + 20, vi + 3)
-            }
+            // ★ 2026-12-16：顶点/索引填充下沉 sdl3_native.tex_batch_verts（逐字节一致；53×）
+            Ptr entries = ffi.offset(bxTexCoords, i * 36)
+            nat.tex_batch_verts(verts, idxPtr, entries, count)
             // 构建索引指针
             _texIdxLastCount = idxCount          // 供 _dbgTexIdxCount 回归用
             _gTexSubmits = _gTexSubmits + 1
@@ -1663,38 +1554,17 @@ const BX_TEX    = 4   // 批处理文字纹理
         }
         var rim = SDL_Vertex.malloc_array((segPer * 3) * 6)
         int vn = 0
-        vn = edgeAA(rim.to_ptr(), vn, sx0, sy0, sx1, sy1, r0, g0, b0, a0, r1, g1, b1, a1, segPer)
-        vn = edgeAA(rim.to_ptr(), vn, sx1, sy1, sx2, sy2, r1, g1, b1, a1, r2, g2, b2, a2, segPer)
-        vn = edgeAA(rim.to_ptr(), vn, sx2, sy2, sx0, sy0, r2, g2, b2, a2, r0, g0, b0, a0, segPer)
+        vn = nat.edge_aa(rim.to_ptr(), vn, sx0, sy0, sx1, sy1, r0, g0, b0, a0, r1, g1, b1, a1, segPer)
+        vn = nat.edge_aa(rim.to_ptr(), vn, sx1, sy1, sx2, sy2, r1, g1, b1, a1, r2, g2, b2, a2, segPer)
+        vn = nat.edge_aa(rim.to_ptr(), vn, sx2, sy2, sx0, sy0, r2, g2, b2, a2, r0, g0, b0, a0, segPer)
         var ok2 = true
         if vn > 0 { ok2 = _lib.SDL_RenderGeometry(handle, ltex, rim.to_ptr(), vn, null, 0) }
         rim.free()
         return ok and ok2
     }
 
-    // 一条边的 AA 线（可拆 segs 段、端点色线性插值 ✓）：返回新的顶点数
-    pri func edgeAA(Ptr[u8] buf, int vn, float x1, float y1, float x2, float y2,
-                 float r1, float g1, float b1, float a1,
-                 float r2, float g2, float b2, float a2, int segs): int {
-        float dx = (x2 - x1) / _float(segs)
-        float dy = (y2 - y1) / _float(segs)
-        float dr = (r2 - r1) / _float(segs)
-        float dg = (g2 - g1) / _float(segs)
-        float db = (b2 - b1) / _float(segs)
-        float da = (a2 - a1) / _float(segs)
-        for 0 : segs - 1 to i {
-            float t0 = _float(i)
-            float t1 = _float(i + 1)
-            // 段中色（分段常量 ⇒ 误差 = 色差 / 段数 ✓ 可忽略 ✓）
-            float mr = r1 + dr * (t0 + t1) * 0.5
-            float mg = g1 + dg * (t0 + t1) * 0.5
-            float mb = b1 + db * (t0 + t1) * 0.5
-            float ma = a1 + da * (t0 + t1) * 0.5
-            vn = pushAALine(buf, vn, x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1,
-                             mr, mg, mb, ma)
-        }
-        return vn
-    }
+    // 一条边的 AA 线（可拆 segs 段、端点色线性插值）→ ★ 2026-12-16 下沉 sdl3_native.edge_aa
+    //   （原 edgeAA 的 Leno 循环已删除；实测 24 段渐变 31×）
 
     // 填充任意三角形（三顶点自由，**带 AA** ✓；颜色用 0~255 整数，与 fillPie 一致 ✓）
     func fillTri(float x0, float y0, float x1, float y1, float x2, float y2,
@@ -1761,63 +1631,24 @@ const BX_TEX    = 4   // 批处理文字纹理
         if lnTex != null { return lnTex }
         int W = 16
         int H = 2                      // 两行内容相同：沿长度方向取样不会碰到纹理边缘 ✗
-        PixelBuffer b = new PixelBuffer()
-        if not b.init(W, H) { return null }
-        for 0 : H - 1 to yy {
-            for 0 : W - 1 to xx {
-                float d = ((_float(xx) + 0.5) / _float(W) - 0.5) * 2.0   // u ∈(0,1) → d ∈(−1,1)
-                if d < 0.0 { d = -d }
-                float cov = 1.0 - d
-                if cov < 0.0 { cov = 0.0 }
-                b.setPixel(xx, yy, 255, 255, 255, maths.roundi(cov * 255.0))
-            }
-        }
+        // ★ 2026-12-16：剖面像素生成下沉 sdl3_native.line_tex
+        Ptr buf = ffi.malloc(W * H * 4)
+        if buf == null { return null }
+        nat.line_tex(buf, W, H)
         Ptr[u8] tex = createTexture(core.PIXELFORMAT_RGBA8888, 0, W, H)
-        if tex == null { b.free(); return null }
+        if tex == null { ffi.free(buf); return null }
         _lib.SDL_SetTextureScaleMode(tex, core.ScaleMode.LINEAR)
         _lib.SDL_SetTextureBlendMode(tex, core.BlendMode.BLEND)
-        if not updateTexture(tex, null, b.pixels, b.pitch) {
-            _lib.SDL_DestroyTexture(tex); b.free(); return null
+        if not updateTexture(tex, null, buf, W * 4) {
+            _lib.SDL_DestroyTexture(tex); ffi.free(buf); return null
         }
-        b.free()
+        ffi.free(buf)
         lnTex = tex
         return tex
     }
 
-    // 追加一条抗锯齿线段（6 顶点 ✓）：四边形宽 2px（跨线 ±1px ✓），u 跨线 0→1 走剖面 ✓
-    //   顶点：p1+n / p2+n / p2−n 与 p1+n / p2−n / p1−n（两个三角形 ✓）
-    //   返回新的顶点数；长度 ≈ 0 的退化线段原样返回（不产生顶点 ✓）
-    //   ⚠ 顶点写内存用 ffi（SDL_Vertex = 8 个 f32 = 32 字节 ✓），避免依赖 Ptr 泛型索引 ✓
-    pri func pushAALine(Ptr[u8] buf, int vn, float x1, float y1, float x2, float y2,
-                     float cr, float cg, float cb, float ca): int {
-        float dx = x2 - x1
-        float dy = y2 - y1
-        float len = maths.sqrt(dx * dx + dy * dy)
-        if len <= 0.0001 { return vn }
-        float nx = -dy / len            // 单位法线 ✓
-        float ny = dx / len
-        for 0 : 5 to k {
-            float px = 0.0
-            float py = 0.0
-            float uu = 0.0
-            if k == 0 { px = x1 + nx; py = y1 + ny; uu = 0.0 }
-            if k == 1 { px = x2 + nx; py = y2 + ny; uu = 0.0 }
-            if k == 2 { px = x2 - nx; py = y2 - ny; uu = 1.0 }
-            if k == 3 { px = x1 + nx; py = y1 + ny; uu = 0.0 }
-            if k == 4 { px = x2 - nx; py = y2 - ny; uu = 1.0 }
-            if k == 5 { px = x1 - nx; py = y1 - ny; uu = 1.0 }
-            int off = (vn + k) * 32
-            ffi.write_float(buf, off,      px)
-            ffi.write_float(buf, off + 4,  py)
-            ffi.write_float(buf, off + 8,  cr)
-            ffi.write_float(buf, off + 12, cg)
-            ffi.write_float(buf, off + 16, cb)
-            ffi.write_float(buf, off + 20, ca)
-            ffi.write_float(buf, off + 24, uu)
-            ffi.write_float(buf, off + 28, 0.25)   // 落在剖面纹理第 1 行内 ✓
-        }
-        return vn + 6
-    }
+    // 追加一条抗锯齿线段 → ★ 2026-12-16 下沉 sdl3_native.push_aa_line
+    //   （原 pushAALine 的 Leno 顶点写入已删除；调用方改用 nat.push_aa_line）
 
     // 这条线要不要做 AA：**只有真正的斜线才做** ✓
     //   轴对齐（横/竖）一律保持 SDL_RenderLine 原样 —— 无论落在整数还是半像素：
@@ -1834,20 +1665,8 @@ const BX_TEX    = 4   // 批处理文字纹理
         return true
     }
 
-    // 常量模板（懒建、尺寸按需增长 ✓）：把整块缓冲填成「白 + alpha=0」（0xFFFFFF00 ✓）
-    //   用途见 _rrMask：透明区必须是这个常量（双线性混色才不会把 AA 斜坡二次衰减 ✓），
-    //   而逐像素填 25 万次 ffi 调用 ≈10ms ✗ ⇒ 铺常量改由按行 memcpy 完成（C 速度 ✓）
-    pri func rrTmplEnsure(int N): bool {
-        if rrTmpl != null and rrTmplN >= N { return true }
-        if rrTmpl != null { ffi.free(rrTmpl); rrTmpl = null; rrTmplN = 0 }
-        Ptr[u8] p = ffi.malloc(N * N * 4)
-        if p == null { return false }
-        int col = (255 << 24) | (255 << 16) | (255 << 8)
-        int total = N * N
-        for 0 : total - 1 to i { ffi.write_int(p, i * 4, col) }
-        rrTmpl = p; rrTmplN = N
-        return true
-    }
+    // 常量模板（白 + alpha=0）与像素填充循环 → ★ 2026-12-16 下沉 sdl3_native.rr_mask
+    //   （原 rrTmpl / rrTmplEnsure / 镜像循环已删除；实测大蒙版 7~12×）
 
     // ==================== 圆角矩形抗锯齿（预生成覆盖率蒙版纹理） ====================
     // 与前几次失败方案的本质区别（重要 ✓）：
@@ -1862,101 +1681,25 @@ const BX_TEX    = 4   // 批处理文字纹理
     // `lw` > 0 时生成「描边环」：外半径 M、内半径 M−lw（同心 ✓），内外两沿各自带 AA ✓
     //   ⇒ 边框不再是一根硬折线 ✗（这正是"卡片边缘仍不圆滑"的另一半原因 ✓）
     pri func rrMask(int M, int lw): Ptr[u8] {
-        // ★ 描边环额外留 1px 内边距（pad=1 ✓）：让环的墨迹离纹理边缘 ≥1px ✓
-        //   原因（实测 ✓）：环的墨迹若正好落在纹理**最后一列/行**上，某些半径下那一条会被整条丢掉 ✗
-        //   —— 例：r=20 的环（M=20 ⇒ 墨迹在第 41 列 = 末列）右边整条直边消失 ✗；
-        //   r=10/40/80 的墨迹列分别落在中间位置 ⇒ 看不出问题 ✓（所以这是个隐蔽的边界坑 ✗）
-        //   ⇒ 加 1px 边距后，墨迹落在第 1 列 / 倒数第 2 列，远离边缘 ✓
-        int pad = if lw > 0 then 1 else 0
-        int N = 2 * M + 2 + 2 * pad
-        PixelBuffer b = new PixelBuffer()
-        if not b.init(N, N) { return null }
-        // ★★ 透明区（圆外 + 内孔）必须先铺成「白 + alpha=0」常量，不能是 (0,0,0,0) ✗：
-        //    蒙版用**非预乘 BLEND**（out = rgb·a）；双线性采样时若透明 texel 是黑的，
-        //    边缘就把「白墨水 texel」与「黑透明 texel」混色 ⇒ 覆盖率被**二次衰减** ⇒
-        //    斜坡变暗变硬 ✗（观感回归，实测过：整块缓冲差 17 万字节的那版就是这个问题 ✗）
-        rrTmplEnsure(N)
-        for 0 : N - 1 to py {
-            ffi.memcpy(ffi.offset(b.pixels, py * b.pitch), rrTmpl, N * 4)   // C 速度铺常量 ✓
-        }
-        // ── 覆盖率只用**距离平方**分类（不开方 ✓），且**只写墨迹附近的像素** ✓ ──
-        //   动机（微基准实测 build\_mask_bench.leno）：现行实现是 M=249 的环要 164ms，
-        //   其中大头根本不是 SDF，而是「把 25 万像素挨个写一遍」（透明区占 98% ✗）。
-        //   改成「常量免写 + 斜坡才开方 + 四向镜像」后同样一张 7.8ms（21× ✓ 逐字节等价 ✓）
-        //   分类判据（dd² 与四条界比较，全部预计算 ✓）：
-        //     d² ≥ (M+0.5)²         ⇒ 圆外     ⇒ cov = 0 ⇒ 已是常量，跳过不写 ✓
-        //     d² ≤ (M−0.5)²         ⇒ 外沿已满 ⇒ cov = 1
-        //     d² ≤ (M−lw−0.5)²      ⇒ 内孔     ⇒ ci = 0  ⇒ 已是常量，跳过不写 ✓
-        //     d² ≥ (M−lw+0.5)²      ⇒ 内沿已满 ⇒ ci = 1
-        //   四向镜像：N 恒为偶数 ⇒ 镜像列/行的 dx、dy 与本体**严格相等**（无浮点误差 ✓），
-        //   所以「算一格写四格」与逐格算**逐字节一致** ✓（已按 16 组尺寸×lw 扫描验证 ✓）
-        int half = N / 2
-        float c = _float(M + 1 + pad)        // 圆心（蒙版坐标 ✓）
-        float fM = _float(M)
-        float fLw = _float(lw)
-        float o2 = (fM + 0.5) * (fM + 0.5)
-        float i2 = (fM - 0.5) * (fM - 0.5)
-        float kFull = (fM - fLw + 0.5) * (fM - fLw + 0.5)   // 内沿已满的界
-        float kHole = (fM - fLw - 0.5) * (fM - fLw - 0.5)   // 内孔的界
-        int pitch = b.pitch
-        for 0 : half - 1 to py {
-            float dy = _float(py) + 0.5 - c
-            if dy < 0.0 { dy = -dy }
-            // 圆角盒 SDF：内缩量恒为 1（半宽 − 半径 = (M+1) − M ✓）
-            float qy = dy - 1.0; if qy < 0.0 { qy = 0.0 }
-            float qy2 = qy * qy
-            int my = N - 1 - py
-            int rowOff = py * pitch
-            int rowOffM = my * pitch
-            for 0 : half - 1 to px {
-                float dx = _float(px) + 0.5 - c
-                if dx < 0.0 { dx = -dx }
-                float qx = dx - 1.0; if qx < 0.0 { qx = 0.0 }
-                float dd2 = qx * qx + qy2
-                if dd2 >= o2 { continue }
-                bool full = dd2 <= i2
-                if lw > 0 {
-                    if dd2 <= kHole { continue }
-                    if dd2 < kFull { full = false }
-                }
-                int a = 255
-                if not full {
-                    float dd = maths.sqrt(dd2)
-                    float cov = 0.5 - (dd - fM)   // 1px 线性覆盖率斜坡（解析式 AA ✓ 无锯齿 ✓）
-                    if cov < 0.0 { cov = 0.0 }
-                    if cov > 1.0 { cov = 1.0 }
-                    if lw > 0 {
-                        // 内孔外侧覆盖率：内半径 = M − lw ✓（两档相乘 ⇒ 内外沿各自平滑 ✓）
-                        float ci = 0.5 + (dd - (fM - fLw))
-                        if ci < 0.0 { ci = 0.0 }
-                        if ci > 1.0 { ci = 1.0 }
-                        cov = cov * ci
-                    }
-                    a = maths.roundi(cov * 255.0)
-                }
-                int col = (255 << 24) | (255 << 16) | (255 << 8) | a
-                int mx = N - 1 - px
-                // 元素下标（Ptr[i32] 下标特化；rowOff 是**字节**偏移）
-                int rowIdx = rowOff / 4
-                int rowIdxM = rowOffM / 4
-                b.pixels[rowIdx + px] = col
-                b.pixels[rowIdx + mx] = col
-                b.pixels[rowIdxM + px] = col
-                b.pixels[rowIdxM + mx] = col
-            }
-        }
+        // ★ 2026-12-16：蒙版像素生成全部下沉 sdl3_native.rr_mask（逐字节一致；实测 7~12×）。
+        //   口径（透明区白+alpha=0、描边环 1px 内边距、覆盖率斜坡/roundi 截断）全部在 C 侧；
+        //   原 Leno 的 rrTmpl / rrTmplEnsure / 四向镜像循环已删除。回归见 module test/bench_native_rr.leno。
+        int N = nat.rr_mask_size(M, lw)
+        Ptr buf = ffi.malloc(N * N * 4)
+        if buf == null { return null }
+        nat.rr_mask(buf, M, lw)
         Ptr[u8] tex = createTexture(core.PIXELFORMAT_RGBA8888, 0, N, N)   // 0 = STATIC ✓
-        if tex == null { b.free(); return null }
+        if tex == null { ffi.free(buf); return null }
         // ★ 三件套缺一不可：
         //   ① LINEAR：拉伸中段时用双线性（否则出现块状 ✗）
         //   ② BLEND ：几何绘制时「顶点色 × 蒙版 alpha」才生效 ✓
         //   ③ 非预乘 RGBA8888：预乘会让顶点色调制算错 ✗
         _lib.SDL_SetTextureScaleMode(tex, core.ScaleMode.LINEAR)
         _lib.SDL_SetTextureBlendMode(tex, core.BlendMode.BLEND)
-        if not updateTexture(tex, null, b.pixels, b.pitch) {
-            _lib.SDL_DestroyTexture(tex); b.free(); return null
+        if not updateTexture(tex, null, buf, N * 4) {
+            _lib.SDL_DestroyTexture(tex); ffi.free(buf); return null
         }
-        b.free()
+        ffi.free(buf)
         return tex
     }
 
@@ -2022,68 +1765,16 @@ const BX_TEX    = 4   // 批处理文字纹理
     //   ⇒ corner/M 即源→目标缩放；描边环用它把「外沿外扩半个线宽」也精确还原 ✓
     pri func emitMask9(Ptr[u8] tex, int M, float x, float y, float w, float h,
                     float r, float corner): bool {
-        int N = 2 * M + 2
-        float inv = 1.0 / _float(N)
+        // ★ 2026-12-16：九宫格 36 顶点生成下沉 sdl3_native.mask9_verts（逐字节一致；9.5×）。
+        //   九块 × 4 顶点、退化块压 0 的固定索引对齐、u/v 切片口径都在 C 侧（sdl3_native.c）。
         var[float, float, float, float](cr, cg, cb, ca) = getColorFloat()
-        float ox = x + r - corner          // 蒙版原点在目标里的位置 ✓
-        float oy = y + r - corner
-        float midW = w - 2.0 * r
-        float midH = h - 2.0 * r
-        // 9 块 × **4 顶点**（索引进固定表 `_mask9Idx`）⇒ 36 个顶点，比原来的 54 少 33% 写入
-        var verts = SDL_Vertex.malloc_array(36)
-        int vn = 0
-        // ⚠ `for A : B to v` 是**闭区间**（含 B ✓）
-        for 0 : 2 to cc {
-            // 源列切片：左 M / 中 2 / 右 M ✓
-            float sx = 0.0
-            float sw2 = _float(M)
-            if cc == 1 { sx = _float(M); sw2 = 2.0 }
-            if cc == 2 { sx = _float(M + 2) }
-            // 目标列切片：左 corner / 中 w−2r / 右 corner ✓
-            float dx = ox
-            float dw2 = corner
-            if cc == 1 { dx = x + r; dw2 = midW }
-            if cc == 2 { dx = x + w - r }
-            for 0 : 2 to rr {
-                float sy = 0.0
-                float sh2 = _float(M)
-                if rr == 1 { sy = _float(M); sh2 = 2.0 }
-                if rr == 2 { sy = _float(M + 2) }
-                float dy = oy
-                float dh2 = corner
-                if rr == 1 { dy = y + r; dh2 = midH }
-                if rr == 2 { dy = y + h - r }
-                // 目标尺寸 ≤ 0 ⇒ 该块不存在（例：正圆时中段 = 0）
-                //   ⚠ **不能 continue**：索引表是"第 q 块 → 顶点 4q..4q+3"的固定映射，
-                //   跳过一块会让后面所有顶点前移 ⇒ 索引错位（画错东西）。
-                //   这里把尺寸压成 0（退化三角形 = 什么也不画），顶点数保持 4 对齐。
-                if dw2 <= 0.0 { dw2 = 0.0 }
-                if dh2 <= 0.0 { dh2 = 0.0 }
-                float u0 = sx * inv
-                float u1 = (sx + sw2) * inv
-                float v0 = sy * inv
-                float v1 = (sy + sh2) * inv
-                // 4 顶点（TL/TR/BR/BL）+ 索引表拼两个三角形：比 6 顶点少写 1/3
-                verts[vn].x = dx;           verts[vn].y = dy
-                verts[vn].u = u0;           verts[vn].v = v0
-                verts[vn + 1].x = dx + dw2; verts[vn + 1].y = dy
-                verts[vn + 1].u = u1;       verts[vn + 1].v = v0
-                verts[vn + 2].x = dx + dw2; verts[vn + 2].y = dy + dh2
-                verts[vn + 2].u = u1;       verts[vn + 2].v = v1
-                verts[vn + 3].x = dx;       verts[vn + 3].y = dy + dh2
-                verts[vn + 3].u = u0;       verts[vn + 3].v = v1
-                for 0 : 3 to k {
-                    verts[vn + k].r = cr; verts[vn + k].g = cg
-                    verts[vn + k].b = cb; verts[vn + k].a = ca
-                }
-                vn = vn + 4
-            }
-        }
-        if vn == 0 { verts.free(); return true }
+        Ptr buf = ffi.malloc(36 * 32)
+        if buf == null { return false }
+        int vn = nat.mask9_verts(buf, M, x, y, w, h, r, corner, cr, cg, cb, ca)
         // 索引进固定表：第 q 块 = 顶点 4q..4q+3（预生成一次，之后每次零成本）
         Ptr[u8] idx = _mask9IndexPtr()
-        var ok = _lib.SDL_RenderGeometry(handle, tex, verts.to_ptr(), vn, idx, (vn / 4) * 6)
-        verts.free()
+        var ok = _lib.SDL_RenderGeometry(handle, tex, buf, vn, idx, (vn / 4) * 6)
+        ffi.free(buf)
         return ok
     }
 
@@ -2141,54 +1832,24 @@ const BX_TEX    = 4   // 批处理文字纹理
 
     // 圆角 + 线性渐变（2026-10-25 新增 ✓）—— 大圆角按钮/播放条/胶囊
     //   实现：**逐行** 1px 高条带（圆角区按圆方程左右内缩 ⇒ 边缘仍是干净圆弧 ✓）
-    //   ⚠ 比 `fillGradientRect` 贵（h 次提交）⇒ 只用于小面积控件（≤200px 高）；
-    //     大面积背景请用 `fillGradientRect`（一次提交 ✓）
+    // ★ 2026-12-16：逐行顶点生成下沉 sdl3_native.grad_rounded_quads，一次生成全部行四边形、
+    //   单次 SDL_RenderGeometry 提交（原来是逐行 malloc + 逐行提交 h 次；顶点生成 50×）
     func fillGradientRoundedRect(float x, float y, float w, float h, float r, Color c1, Color c2, int dir = 0): bool {
         if w <= 0.0 or h <= 0.0 { return false }
         float rad = r
         if rad > w * 0.5 { rad = w * 0.5 }
         if rad > h * 0.5 { rad = h * 0.5 }
         if rad <= 0.5 { return fillGradientRect(x, y, w, h, c1, c2, dir) }
-        // 行高：矮控件逐像素（够平滑）；高控件 2px（省一半提交，肉眼无差 ✓）
-        float step = 1.0
-        if h > 200.0 { step = 2.0 }
-        float yy = y
-        while yy < y + h {
-            float hh = step
-            if yy + hh > y + h { hh = y + h - yy }
-            // 该行到圆角圆心的纵向距离 ⇒ 左右内缩量
-            float inset = 0.0
-            float mid = yy + hh * 0.5
-            if mid < y + rad {
-                float d = (y + rad) - mid
-                float q = rad * rad - d * d
-                if q < 0.0 { q = 0.0 }
-                inset = rad - maths.sqrt(q)
-            } else if mid > y + h - rad {
-                float d2 = mid - (y + h - rad)
-                float q2 = rad * rad - d2 * d2
-                if q2 < 0.0 { q2 = 0.0 }
-                inset = rad - maths.sqrt(q2)
-            }
-            if inset < 0.0 { inset = 0.0 }
-            float rx = x + inset
-            float rw = w - 2.0 * inset
-            if rw > 0.5 {
-                float t0 = (yy - y) / h
-                float t1 = (yy + hh - y) / h
-                if t1 > 1.0 { t1 = 1.0 }
-                if dir == 1 {
-                    // 横向：同一条带左右两端各取一次色（内缩后端点跟着移 ✓）
-                    float lt = (rx - x) / w
-                    float rt = (rx + rw - x) / w
-                    fillGradientRect(rx, yy, rw, hh, _mixC(c1, c2, lt), _mixC(c1, c2, rt), 1)
-                } else {
-                    fillGradientRect(rx, yy, rw, hh, _mixC(c1, c2, t0), _mixC(c1, c2, t1), 0)
-                }
-            }
-            yy = yy + step
-        }
-        return true
+        int stepi = if h > 200.0 then 2 else 1
+        int maxq = _int(h / _float(stepi)) + 2
+        Ptr buf = ffi.malloc(maxq * 6 * 32)
+        if buf == null { return false }
+        int qn = nat.grad_rounded_quads(buf, maxq, x, y, w, h, rad, c1, c2, dir, alphaScale)
+        if qn <= 0 { ffi.free(buf); return true }
+        flushBatches()
+        var ok = _lib.SDL_RenderGeometry(handle, null, buf, qn * 6, null, 0)
+        ffi.free(buf)
+        return ok
     }
 
     // 颜色 → 0..1 浮点分量（alpha 乘 alphaScale，与 setColor 同口径 ✓）
@@ -2209,18 +1870,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         verts[i].a = a
     }
 
-    // 两色线性插值（t 已 clamp）
-    pri func _mixC(Color a, Color b, float t): Color {
-        if t < 0.0 { t = 0.0 }
-        if t > 1.0 { t = 1.0 }
-        int ar = (a >> 16) & 0xFF; int ag = (a >> 8) & 0xFF; int ab = a & 0xFF; int aa2 = (a >> 24) & 0xFF
-        int br = (b >> 16) & 0xFF; int bg = (b >> 8) & 0xFF; int bb2 = b & 0xFF; int ba = (b >> 24) & 0xFF
-        int rr = _int(_float(ar) + (_float(br) - _float(ar)) * t)
-        int gg = _int(_float(ag) + (_float(bg) - _float(ag)) * t)
-        int bl = _int(_float(ab) + (_float(bb2) - _float(ab)) * t)
-        int al = _int(_float(aa2) + (_float(ba) - _float(aa2)) * t)
-        return (al << 24) | (rr << 16) | (gg << 8) | bl
-    }
+    // 两色线性插值 → ★ 2026-12-16 下沉 sdl3_native.grad_rounded_quads（C 侧 mix_color）
 
     // 填充圆角矩形（**抗锯齿** ✓；条件不满足时回退几何实现 ✓）
     func fillRoundedRect(float x, float y, float w, float h, float r): bool {

@@ -1,0 +1,126 @@
+// test_sdl3_native.leno —— LenoSDL3 的 CPU 侧原生层（sdl3_native.dll/.so）回归
+//
+// 口径：与 sdl_renderer.leno 的纯 Leno 实现逐字节一致（完整对照基准在
+//   build/_bench_sdl3_native.leno / build/_bench_native_verts.leno）；
+//   这里用小型已知值/边界断言守住接口与关键口径，不依赖窗口/渲染器。
+import ffi
+import maths
+import "../lib/sdl3_native.leno" as nat
+
+main() {
+    assert_true(nat.available(), "sdl3_native 应可加载（全面接入后是必需库）: " + nat.loadError())
+
+    // ---- 圆角蒙版尺寸与代表性像素 ----
+    assert_eq(nat.rr_mask_size(3, 0), 8, "M=3 实心：N = 2*3+2 = 8")
+    assert_eq(nat.rr_mask_size(3, 1), 10, "M=3 描边环：N = 2*3+2+2 = 10")
+    {
+        int N = 8
+        Ptr buf = ffi.malloc(N * N * 4)
+        nat.rr_mask(buf, 3, 0)
+        // 圆心（c=4）像素 (3,3) / (4,4)：在半径内 ⇒ 实心 alpha=255
+        // 像素布局 [A,B,G,R]，alpha 在 offset+0
+        assert_eq(ffi.read_byte(buf, (3 * N + 3) * 4), 255, "蒙版中心 alpha=255")
+        // 角 (0,0)：dd² > (M+0.5)² ⇒ 透明区，必须是白+alpha=0（0xFFFFFF00）
+        assert_eq(ffi.read_byte(buf, 0), 0, "蒙版角 alpha=0")
+        assert_eq(ffi.read_byte(buf, 1), 255, "透明区底色是白（B=255）")
+        ffi.free(buf)
+    }
+
+    // ---- AA 线段剖面纹理（16×2）：最左/最右列 alpha=0，中心附近最亮 ----
+    {
+        Ptr lt = ffi.malloc(16 * 2 * 4)
+        nat.line_tex(lt, 16, 2)
+        assert_eq(ffi.read_byte(lt, 0), 16, "lineTex (0,0) alpha=16（cov=0.0625）")
+        assert_eq(ffi.read_byte(lt, 15 * 4), 16, "lineTex (15,0) 对称 alpha=16")
+        assert_eq(ffi.read_byte(lt, (16 + 7) * 4), 239, "lineTex 中心列 alpha=239")
+        assert_eq(ffi.read_byte(lt, (16 + 7) * 4 + 1), 255, "lineTex 中心列底色白")
+        ffi.free(lt)
+    }
+
+    // ---- PixelBuffer 批量像素：裁剪口径与颜色打包 ----
+    {
+        Ptr p = ffi.malloc(4 * 4 * 4)      // 4×4
+        nat.pixel_fill(p, 4, 4, 0, 0, 0, 0)
+        nat.pixel_fill_rect(p, 4, 4, -2, -2, 4, 4, 10, 20, 30, 255)
+        assert_eq(ffi.read_uint(p, 0), 0x0A141EFF, "fillRect 左上裁剪后像素颜色")
+        assert_eq(ffi.read_uint(p, (2 * 4 + 2) * 4), 0, "fillRect 范围外保持清零")
+        nat.pixel_fill_span(p, 4, 4, 2, 1, 10, 1, 2, 3, 4)
+        assert_eq(ffi.read_uint(p, (1 * 4 + 2) * 4), 0x01020304, "fillSpan 起点")
+        assert_eq(ffi.read_uint(p, (1 * 4 + 3) * 4), 0x01020304, "fillSpan 裁剪到 w-1")
+        assert_eq(ffi.read_uint(p, (2 * 4 + 2) * 4), 0, "fillSpan 不越界写下一行")
+        nat.pixel_fill_span(p, 4, 4, 1, 5, 3, 9, 9, 9, 9)
+        assert_eq(ffi.read_uint(p, (1 * 4 + 1) * 4), 0x0A141EFF, "y 越界整段忽略")
+        ffi.free(p)
+    }
+
+    // ---- 扇形：分段数与顶点数 ----
+    assert_eq(nat.pie_segs(0.0, 90.0), 15, "90° / 6 = 15 段")
+    assert_eq(nat.pie_segs(10.0, 10.0), 0, "span<=0 返回 0")
+    {
+        Ptr pb = ffi.malloc(120 * 3 * 32)
+        int bn = nat.pie_body(pb, 100.0, 100.0, 50.0, 0.0, 90.0, 255, 0, 0, 255, 0)
+        assert_eq(bn, 15 * 3, "90° 扇体 45 顶点")
+        // 第一个顶点 = 圆心 (100,100)，颜色 r=1.0 g=0 b=0 a=1.0
+        assert_true(maths.approx_eq(ffi.read_float(pb, 0), 100.0), "扇体首顶点 x=圆心")
+        assert_true(maths.approx_eq(ffi.read_float(pb, 8), 1.0), "扇体首顶点 r=1.0")
+        Ptr rb = ffi.malloc((120 + 1) * 6 * 32)
+        int rn = nat.pie_rim(rb, 100.0, 100.0, 50.0, 0.0, 90.0, 255, 0, 0, 255, 1)
+        assert_eq(rn, (15 + 1) * 6, "扇边 AA = (seg+1) 条线 × 6 顶点")
+        assert_eq(nat.pie_rim(rb, 100.0, 100.0, 50.0, 0.0, 90.0, 255, 0, 0, 255, 0), 0, "soft=0 不生成扇边")
+        ffi.free(pb); ffi.free(rb)
+    }
+
+    // ---- 九宫格蒙版顶点（恒 36 顶点） ----
+    {
+        Ptr v = ffi.malloc(36 * 32)
+        int vn = nat.mask9_verts(v, 16, 10.5, 20.25, 200.0, 120.0, 16.0, 16.0, 0.2, 0.4, 0.6, 1.0)
+        assert_eq(vn, 36, "9 块 × 4 顶点 = 36")
+        // 第 1 块左上顶点 = (x + r - corner, y + r - corner) = (10.5, 20.25)
+        assert_true(maths.approx_eq(ffi.read_float(v, 0), 10.5), "mask9 首顶点 x")
+        assert_true(maths.approx_eq(ffi.read_float(v, 4), 20.25), "mask9 首顶点 y")
+        assert_true(maths.approx_eq(ffi.read_float(v, 8), 0.2), "mask9 顶点色 r")
+        assert_true(maths.approx_eq(ffi.read_float(v, 12), 0.4), "mask9 顶点色 g")
+        ffi.free(v)
+    }
+
+    // ---- 文字批处理顶点/索引 ----
+    {
+        Ptr coords = ffi.malloc(2 * 9 * 4)
+        ffi.write_float(coords, 0, 7.5);  ffi.write_float(coords, 4, 3.25)
+        ffi.write_float(coords, 8, 40.0); ffi.write_float(coords, 12, 18.5)
+        ffi.write_float(coords, 16, 0.85)
+        ffi.write_float(coords, 20, 0.1); ffi.write_float(coords, 24, 0.2)
+        ffi.write_float(coords, 28, 0.3); ffi.write_float(coords, 32, 0.4)
+        Ptr v = ffi.malloc(2 * 4 * 32)
+        Ptr idx = ffi.malloc(2 * 6 * 4)
+        nat.tex_batch_verts(v, idx, coords, 2)
+        assert_true(maths.approx_eq(ffi.read_float(v, 0), 7.5), "texBatch v0.x")
+        assert_true(maths.approx_eq(ffi.read_float(v, 4), 3.25), "texBatch v0.y")
+        assert_true(maths.approx_eq(ffi.read_float(v, 8), 1.0), "texBatch v0 颜色 r=1")
+        assert_true(maths.approx_eq(ffi.read_float(v, 20), 0.85), "texBatch v0 alpha")
+        assert_true(maths.approx_eq(ffi.read_float(v, 24), 0.1), "texBatch v0.u")
+        assert_true(maths.approx_eq(ffi.read_float(v, 28), 0.2), "texBatch v0.v")
+        // 第 1 条从顶点 4 起；索引 (4,5,6, 4,6,7)
+        assert_eq(ffi.read_int(idx, 24), 4, "texBatch 第2条索引 0")
+        assert_eq(ffi.read_int(idx, 28), 5, "texBatch 第2条索引 1")
+        assert_eq(ffi.read_int(idx, 32), 6, "texBatch 第2条索引 2")
+        assert_eq(ffi.read_int(idx, 36), 4, "texBatch 第2条索引 3")
+        assert_eq(ffi.read_int(idx, 40), 6, "texBatch 第2条索引 4")
+        assert_eq(ffi.read_int(idx, 44), 7, "texBatch 第2条索引 5")
+        ffi.free(coords); ffi.free(v); ffi.free(idx)
+    }
+
+    // ---- 圆角渐变：一次生成全部行四边形 ----
+    {
+        int maxq = 32
+        Ptr out = ffi.malloc(maxq * 6 * 32)
+        int c1 = (230 << 24) | (60 << 16) | (120 << 8) | 230
+        int c2 = (100 << 24) | (20 << 16) | (40 << 8) | 100
+        int qn = nat.grad_rounded_quads(out, maxq, 5.0, 7.0, 100.0, 20.0, 8.0, c1, c2, 0, 1.0)
+        assert_eq(qn, 20, "高 20px 逐行 = 20 个四边形")
+        assert_eq(nat.grad_rounded_quads(out, 2, 5.0, 7.0, 100.0, 20.0, 8.0, c1, c2, 0, 1.0), -1, "缓冲不够返回 -1")
+        ffi.free(out)
+    }
+
+    print("test_sdl3_native passed")
+}

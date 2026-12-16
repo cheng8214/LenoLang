@@ -1975,6 +1975,17 @@ static int gen_clib_call(CodeGen* gen, Ast* obj_ast, const char* fname,
     char sname[BUFFER_SMALL];
     snprintf(sname, sizeof(sname), "%s", ot->struct_name);
     type_free(ot);
+    // ★ 2026-12-14：超限时**不能**继续生成 —— 原来 C 操作数写真实 nargs、尾部类型只写
+    //   min(nargs,12) 个字节 ⇒ 字节码自相矛盾，序列化往返被 verifier 拒绝，外层报
+    //   「内存反序列化失败(6)」（语义阶段另有同口径报错，这里是兜底，防畸形字节码落盘）。
+    //   ⚠ 必须在确认「确实是 clib 调用」之后检查：gen_method_call 对**所有**方法调用/
+    //   隐式 self 调用都会先调本函数（edgeAA/triFillAA 等 16~20 实参的普通调用曾在此误报）
+    if (nargs > CLIB_CALL_MAX_ARGS) {
+        error_add_fmt(ERR_SEMANTIC, line,
+                      "clib 调用参数过多：最多 %d 个（FFI 调用上限），实际 %d 个",
+                      CLIB_CALL_MAX_ARGS, nargs);
+        return 1;
+    }
 
     Symbol* clib_sym = scope_resolve(gen->sem->root_scope, sname);
     if (!clib_sym) clib_sym = scope_resolve(gen->sem->current, sname);
@@ -3036,6 +3047,13 @@ void gen_module_call(CodeGen* gen, Ast* ast, int dst) {
     //   `base.loadCore()` 这类 .leno 模块调用虽然返回 clib，但 lib_ref.name 为空 ⇒ 走普通路径。
     if (ast->cached_type && ast->cached_type->kind == TYPE_CLIB && ast->cached_type->struct_name &&
         ast->u.module_call.lib_ref.name) {
+        // ★ 2026-12-14：与 gen_clib_call 同口径兜底（超过 12 个实参不得生成畸形 OP_CLIB_CALL）
+        if (nargs > CLIB_CALL_MAX_ARGS) {
+            error_add_fmt(ERR_SEMANTIC, ast->line,
+                          "clib 调用参数过多：最多 %d 个（FFI 调用上限），实际 %d 个",
+                          CLIB_CALL_MAX_ARGS, nargs);
+            return;
+        }
         const char* clib_name = ast->cached_type->struct_name;
         Symbol* clib_sym = scope_resolve(gen->sem->root_scope, clib_name);
         if (!clib_sym) clib_sym = scope_resolve(gen->sem->current, clib_name);

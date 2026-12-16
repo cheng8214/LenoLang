@@ -1,0 +1,16 @@
+// 负例：clib 函数声明超过 12 个参数应编译失败
+// 预期: 编译失败，提示 clib 函数参数过多（最多 12 个，FFI 调用上限）
+// 背景：2026-12-14 前能编过（--check 也是绿的），但 codegen 只写 min(nargs,12) 个
+//   参数类型字节、指令里仍带真实 nargs ⇒ 运行前内存序列化往返被 bytecode_verify
+//   拒绝，用户只看到「内存反序列化失败(6)」
+
+import ffi
+
+clib too_many {
+    i32 f(i32 a, i32 b, i32 c, i32 d, i32 e, i32 g, i32 h, i32 i, i32 j, i32 k, i32 l, i32 m, i32 n)
+}
+
+main() {
+    too_many lib = null
+    if lib != null { print(_str(lib.f(1,2,3,4,5,6,7,8,9,10,11,12,13))) }
+}

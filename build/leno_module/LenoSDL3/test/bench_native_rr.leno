@@ -1,0 +1,179 @@
+// 基准：Leno 现实现（sdl_renderer 的算法原样抄来）vs sdl3_native.dll（C 原生层）
+// 同时做逐字节一致性验证（不一致说明 C 版口径漂了，不能替换）
+import ffi
+import maths
+import times
+import "../lib/sdl3_native.leno" as nat
+
+// ==================== Leno 参考实现：rrMask（与 sdl_renderer.leno 同算法） ====================
+func leno_rr_mask(Ptr[i32] out, Ptr[i32] tmpl, int M, int lw) {
+    int pad = if lw > 0 then 1 else 0
+    int N = 2 * M + 2 + 2 * pad
+    int pitch = N * 4
+    for 0 : N - 1 to py {
+        ffi.memcpy(ffi.offset(out, py * pitch), tmpl, N * 4)
+    }
+    int half = N / 2
+    float c = _float(M + 1 + pad)
+    float fM = _float(M)
+    float fLw = _float(lw)
+    float o2 = (fM + 0.5) * (fM + 0.5)
+    float i2 = (fM - 0.5) * (fM - 0.5)
+    float kFull = (fM - fLw + 0.5) * (fM - fLw + 0.5)
+    float kHole = (fM - fLw - 0.5) * (fM - fLw - 0.5)
+    Ptr[i32] b = out
+    for 0 : half - 1 to py {
+        float dy = _float(py) + 0.5 - c
+        if dy < 0.0 { dy = 0.0 - dy }
+        float qy = dy - 1.0; if qy < 0.0 { qy = 0.0 }
+        float qy2 = qy * qy
+        int my = N - 1 - py
+        int rowIdx = py * N
+        int rowIdxM = my * N
+        for 0 : half - 1 to px {
+            float dx = _float(px) + 0.5 - c
+            if dx < 0.0 { dx = 0.0 - dx }
+            float qx = dx - 1.0; if qx < 0.0 { qx = 0.0 }
+            float dd2 = qx * qx + qy2
+            if dd2 >= o2 { continue }
+            bool full = dd2 <= i2
+            if lw > 0 {
+                if dd2 <= kHole { continue }
+                if dd2 < kFull { full = false }
+            }
+            int a = 255
+            if not full {
+                float dd = maths.sqrt(dd2)
+                float cov = 0.5 - (dd - fM)
+                if cov < 0.0 { cov = 0.0 }
+                if cov > 1.0 { cov = 1.0 }
+                if lw > 0 {
+                    float ci = 0.5 + (dd - (fM - fLw))
+                    if ci < 0.0 { ci = 0.0 }
+                    if ci > 1.0 { ci = 1.0 }
+                    cov = cov * ci
+                }
+                a = maths.roundi(cov * 255.0)
+            }
+            int col = (255 << 24) | (255 << 16) | (255 << 8) | a
+            int mx = N - 1 - px
+            b[rowIdx + px] = col
+            b[rowIdx + mx] = col
+            b[rowIdxM + px] = col
+            b[rowIdxM + mx] = col
+        }
+    }
+}
+
+func same_bytes(Ptr a, Ptr b, int n): bool {
+    var sa = _str(ffi.read_bytes(a, 0, n))
+    return ffi.compare_bytes(b, 0, n, sa) == 0
+}
+
+func bench_rr(string tag, int M, int lw, int iters) {
+    int N = nat.rr_mask_size(M, lw)
+    int nbytes = N * N * 4
+    Ptr[i32] bufL = ffi.malloc(nbytes)
+    Ptr[i32] bufC = ffi.malloc(nbytes)
+    Ptr[i32] tmpl = ffi.malloc(nbytes)
+    int bg = (255 << 24) | (255 << 16) | (255 << 8)
+    for 0 : N * N - 1 to i { tmpl[i] = bg }
+    leno_rr_mask(bufL, tmpl, M, lw)
+    nat.rr_mask(bufC, M, lw)
+    bool eq = same_bytes(bufL, bufC, nbytes)
+    float t0 = times.us()
+    for 0 : iters - 1 to it { leno_rr_mask(bufL, tmpl, M, lw) }
+    float t1 = times.us()
+    for 0 : iters - 1 to it { nat.rr_mask(bufC, M, lw) }
+    float t2 = times.us()
+    float uL = (t1 - t0) / _float(iters)
+    float uC = (t2 - t1) / _float(iters)
+    print("rrMask " + tag + " M=" + _str(M) + " lw=" + _str(lw) + " N=" + _str(N)
+        + "  eq=" + _str(eq)
+        + "  leno=" + _str(maths.roundi(uL)) + "us  dll=" + _str(maths.roundi(uC)) + "us"
+        + "  speedup=" + _str(_float(maths.roundi(uL / uC * 10.0)) / 10.0) + "x")
+    ffi.free(bufL); ffi.free(bufC); ffi.free(tmpl)
+}
+
+// ==================== Leno 参考实现：PixelBuffer.fillRect / fillSpan ====================
+func leno_fill_rect(Ptr[i32] p, int w, int h, int x, int y, int bw, int bh, int r, int g, int b, int a) {
+    if bw <= 0 or bh <= 0 { return }
+    int x0 = x; if x0 < 0 { x0 = 0 }
+    int x1 = x + bw; if x1 > w { x1 = w }
+    int y0 = y; if y0 < 0 { y0 = 0 }
+    int y1 = y + bh; if y1 > h { y1 = h }
+    if x1 <= x0 or y1 <= y0 { return }
+    int color = (r << 24) | (g << 16) | (b << 8) | a
+    int n = x1 - x0
+    for y0 : y1 - 1 to yy {
+        Ptr[i32] row = ffi.offset(p, (yy * w + x0) * 4)
+        for 0 : n - 1 to i {
+            row[i] = color
+        }
+    }
+}
+
+func leno_fill_span(Ptr[i32] p, int w, int h, int x, int y, int len, int r, int g, int b, int a) {
+    if len <= 0 or y < 0 or y >= h { return }
+    int x1 = x + len
+    if x < 0 { x = 0 }
+    if x1 > w { x1 = w }
+    if x1 <= x { return }
+    int color = (r << 24) | (g << 16) | (b << 8) | a
+    int n = x1 - x
+    Ptr[i32] row = ffi.offset(p, (y * w + x) * 4)
+    for 0 : n - 1 to i { row[i] = color }
+}
+
+func bench_pixel(int w, int h, int iters) {
+    int nbytes = w * h * 4
+    Ptr[i32] bufL = ffi.malloc(nbytes)
+    Ptr[i32] bufC = ffi.malloc(nbytes)
+    nat.pixel_fill(bufL, w, h, 0, 0, 0, 0)
+    nat.pixel_fill(bufC, w, h, 0, 0, 0, 0)
+    // 全屏 fillRect
+    leno_fill_rect(bufL, w, h, 0, 0, w, h, 12, 34, 56, 200)
+    nat.pixel_fill_rect(bufC, w, h, 0, 0, w, h, 12, 34, 56, 200)
+    bool eq = same_bytes(bufL, bufC, nbytes)
+    float t0 = times.us()
+    for 0 : iters - 1 to it { leno_fill_rect(bufL, w, h, 0, 0, w, h, 12, 34, 56, 200) }
+    float t1 = times.us()
+    for 0 : iters - 1 to it { nat.pixel_fill_rect(bufC, w, h, 0, 0, w, h, 12, 34, 56, 200) }
+    float t2 = times.us()
+    float uL = (t1 - t0) / _float(iters)
+    float uC = (t2 - t1) / _float(iters)
+    print("fillRect " + _str(w) + "x" + _str(h) + "  eq=" + _str(eq)
+        + "  leno=" + _str(maths.roundi(uL)) + "us  dll=" + _str(maths.roundi(uC)) + "us"
+        + "  speedup=" + _str(_float(maths.roundi(uL / uC * 10.0)) / 10.0) + "x")
+    // 小块 fillSpan 多次（模拟画布笔刷/扫描线）
+    leno_fill_span(bufL, w, h, 37, 111, 400, 250, 120, 30, 255)
+    nat.pixel_fill_span(bufC, w, h, 37, 111, 400, 250, 120, 30, 255)
+    bool eq2 = same_bytes(bufL, bufC, nbytes)
+    float t3 = times.us()
+    for 0 : iters - 1 to it { leno_fill_span(bufL, w, h, 37, 111, 400, 250, 120, 30, 255) }
+    float t4 = times.us()
+    for 0 : iters - 1 to it { nat.pixel_fill_span(bufC, w, h, 37, 111, 400, 250, 120, 30, 255) }
+    float t5 = times.us()
+    float sL = (t4 - t3) / _float(iters)
+    float sC = (t5 - t4) / _float(iters)
+    print("fillSpan 400px  eq=" + _str(eq2)
+        + "  leno=" + _str(maths.roundi(sL * 10.0) / 10.0) + "us  dll=" + _str(maths.roundi(sC * 10.0) / 10.0) + "us"
+        + "  speedup=" + _str(_float(maths.roundi(sL / sC * 10.0)) / 10.0) + "x")
+    ffi.free(bufL); ffi.free(bufC)
+}
+
+main() {
+    if not nat.available() { print("sdl3_native unavailable: " + nat.loadError()); return }
+    print("=== rrMask (SDF 圆角蒙版) ===")
+    bench_rr("small", 16, 0, 200)
+    bench_rr("card", 32, 0, 100)
+    bench_rr("ring32", 32, 1, 100)
+    bench_rr("card64", 64, 0, 40)
+    bench_rr("ring64", 64, 2, 40)
+    bench_rr("big128", 128, 0, 15)
+    bench_rr("ring128", 128, 2, 15)
+    bench_rr("big256", 256, 0, 6)
+    bench_rr("ring249", 249, 2, 6)
+    print("=== PixelBuffer 批量像素 ===")
+    bench_pixel(512, 512, 40)
+}

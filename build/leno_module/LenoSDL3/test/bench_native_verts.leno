@@ -1,0 +1,522 @@
+// 第二组基准：顶点生成类函数（Leno 现实现 vs sdl3_native.dll）
+// 参考实现均对照 sdl_renderer.leno 原样搬运（含 float/double 口径），结果要求逐字节一致
+import ffi
+import maths
+import times
+import "../lib/sdl3_native.leno" as nat
+import "../lib/sdl_core.leno" as core
+use core.(SDL_Vertex)
+
+func same_bytes(Ptr a, Ptr b, int n): bool {
+    var sa = _str(ffi.read_bytes(a, 0, n))
+    return ffi.compare_bytes(b, 0, n, sa) == 0
+}
+
+// ==================== lineTex ====================
+func leno_line_tex(Ptr out, int W, int H) {
+    Ptr[i32] p = out
+    for 0 : H - 1 to yy {
+        for 0 : W - 1 to xx {
+            float d = ((_float(xx) + 0.5) / _float(W) - 0.5) * 2.0
+            if d < 0.0 { d = 0.0 - d }
+            float cov = 1.0 - d
+            if cov < 0.0 { cov = 0.0 }
+            p[yy * W + xx] = (255 << 24) | (255 << 16) | (255 << 8) | maths.roundi(cov * 255.0)
+        }
+    }
+}
+
+// ==================== pushAALine / edgeAA ====================
+func leno_push_aa_line(Ptr buf, int vn, float x1, float y1, float x2, float y2,
+                       float cr, float cg, float cb, float ca): int {
+    float dx = x2 - x1
+    float dy = y2 - y1
+    float len = maths.sqrt(dx * dx + dy * dy)
+    if len <= 0.0001 { return vn }
+    float nx = -dy / len
+    float ny = dx / len
+    for 0 : 5 to k {
+        float px = 0.0
+        float py = 0.0
+        float uu = 0.0
+        if k == 0 { px = x1 + nx; py = y1 + ny; uu = 0.0 }
+        if k == 1 { px = x2 + nx; py = y2 + ny; uu = 0.0 }
+        if k == 2 { px = x2 - nx; py = y2 - ny; uu = 1.0 }
+        if k == 3 { px = x1 + nx; py = y1 + ny; uu = 0.0 }
+        if k == 4 { px = x2 - nx; py = y2 - ny; uu = 1.0 }
+        if k == 5 { px = x1 - nx; py = y1 - ny; uu = 1.0 }
+        int off = (vn + k) * 32
+        ffi.write_float(buf, off, px)
+        ffi.write_float(buf, off + 4, py)
+        ffi.write_float(buf, off + 8, cr)
+        ffi.write_float(buf, off + 12, cg)
+        ffi.write_float(buf, off + 16, cb)
+        ffi.write_float(buf, off + 20, ca)
+        ffi.write_float(buf, off + 24, uu)
+        ffi.write_float(buf, off + 28, 0.25)
+    }
+    return vn + 6
+}
+
+func leno_edge_aa(Ptr buf, int vn, float x1, float y1, float x2, float y2,
+                  float r1, float g1, float b1, float a1,
+                  float r2, float g2, float b2, float a2, int segs): int {
+    float dx = (x2 - x1) / _float(segs)
+    float dy = (y2 - y1) / _float(segs)
+    float dr = (r2 - r1) / _float(segs)
+    float dg = (g2 - g1) / _float(segs)
+    float db = (b2 - b1) / _float(segs)
+    float da = (a2 - a1) / _float(segs)
+    for 0 : segs - 1 to i {
+        float t0 = _float(i)
+        float t1 = _float(i + 1)
+        float mr = r1 + dr * (t0 + t1) * 0.5
+        float mg = g1 + dg * (t0 + t1) * 0.5
+        float mb = b1 + db * (t0 + t1) * 0.5
+        float ma = a1 + da * (t0 + t1) * 0.5
+        vn = leno_push_aa_line(buf, vn, x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1,
+                               mr, mg, mb, ma)
+    }
+    return vn
+}
+
+// ==================== pie body / rim ====================
+func leno_pie_body(Ptr[SDL_Vertex] verts, float cx, float cy, float r, float a0, float a1,
+                   int cr, int cg, int cb, int ca, int soft): int {
+    float span = a1 - a0
+    if span >= 360.0 { span = 359.999 }
+    if span <= 0.0 { return 0 }
+    float fr = cr / 255.0, fg = cg / 255.0
+    float fb = cb / 255.0, fa = ca / 255.0
+    float rf = if soft != 0 then r - 0.5 else r
+    int segs = _int(span / 6.0)
+    if segs < 6 { segs = 6 }
+    if segs > 120 { segs = 120 }
+    float d2r = 3.14159265 / 180.0
+    for 0 : segs - 1 to i {
+        float p1 = a0 + span * i / _float(segs)
+        float p2 = a0 + span * (i + 1) / _float(segs)
+        int vi = i * 3
+        verts[vi].x = cx; verts[vi].y = cy
+        verts[vi].r = fr; verts[vi].g = fg; verts[vi].b = fb; verts[vi].a = fa
+        verts[vi+1].x = cx + rf * maths.cos(p1 * d2r)
+        verts[vi+1].y = cy + rf * maths.sin(p1 * d2r)
+        verts[vi+1].r = fr; verts[vi+1].g = fg; verts[vi+1].b = fb; verts[vi+1].a = fa
+        verts[vi+2].x = cx + rf * maths.cos(p2 * d2r)
+        verts[vi+2].y = cy + rf * maths.sin(p2 * d2r)
+        verts[vi+2].r = fr; verts[vi+2].g = fg; verts[vi+2].b = fb; verts[vi+2].a = fa
+    }
+    return segs * 3
+}
+
+func leno_pie_rim(Ptr out, float cx, float cy, float r, float a0, float a1,
+                  int cr, int cg, int cb, int ca, int soft): int {
+    if soft == 0 { return 0 }
+    float span = a1 - a0
+    if span >= 360.0 { span = 359.999 }
+    if span <= 0.0 { return 0 }
+    float fr = cr / 255.0, fg = cg / 255.0
+    float fb = cb / 255.0, fa = ca / 255.0
+    float rf = r - 0.5
+    int segs = _int(span / 6.0)
+    if segs < 6 { segs = 6 }
+    if segs > 120 { segs = 120 }
+    float d2r = 3.14159265 / 180.0
+    int vn = 0
+    for 0 : segs - 1 to i {
+        float p1 = a0 + span * i / _float(segs)
+        float p2 = a0 + span * (i + 1) / _float(segs)
+        vn = leno_push_aa_line(out, vn,
+            cx + rf * maths.cos(p1 * d2r), cy + rf * maths.sin(p1 * d2r),
+            cx + rf * maths.cos(p2 * d2r), cy + rf * maths.sin(p2 * d2r),
+            fr, fg, fb, fa)
+    }
+    vn = leno_push_aa_line(out, vn, cx, cy,
+        cx + rf * maths.cos(a0 * d2r), cy + rf * maths.sin(a0 * d2r), fr, fg, fb, fa)
+    return vn
+}
+
+// ==================== mask9（emitMask9） ====================
+func leno_mask9(Ptr[SDL_Vertex] verts, int M, float x, float y, float w, float h,
+                float r, float corner, float cr, float cg, float cb, float ca): int {
+    int N = 2 * M + 2
+    float inv = 1.0 / _float(N)
+    float ox = x + r - corner
+    float oy = y + r - corner
+    float midW = w - 2.0 * r
+    float midH = h - 2.0 * r
+    int vn = 0
+    for 0 : 2 to cc {
+        float sx = 0.0
+        float sw2 = _float(M)
+        if cc == 1 { sx = _float(M); sw2 = 2.0 }
+        if cc == 2 { sx = _float(M + 2) }
+        float dx = ox
+        float dw2 = corner
+        if cc == 1 { dx = x + r; dw2 = midW }
+        if cc == 2 { dx = x + w - r }
+        for 0 : 2 to rr {
+            float sy = 0.0
+            float sh2 = _float(M)
+            if rr == 1 { sy = _float(M); sh2 = 2.0 }
+            if rr == 2 { sy = _float(M + 2) }
+            float dy = oy
+            float dh2 = corner
+            if rr == 1 { dy = y + r; dh2 = midH }
+            if rr == 2 { dy = y + h - r }
+            if dw2 <= 0.0 { dw2 = 0.0 }
+            if dh2 <= 0.0 { dh2 = 0.0 }
+            float u0 = sx * inv
+            float u1 = (sx + sw2) * inv
+            float v0 = sy * inv
+            float v1 = (sy + sh2) * inv
+            verts[vn].x = dx; verts[vn].y = dy
+            verts[vn].u = u0; verts[vn].v = v0
+            verts[vn + 1].x = dx + dw2; verts[vn + 1].y = dy
+            verts[vn + 1].u = u1; verts[vn + 1].v = v0
+            verts[vn + 2].x = dx + dw2; verts[vn + 2].y = dy + dh2
+            verts[vn + 2].u = u1; verts[vn + 2].v = v1
+            verts[vn + 3].x = dx; verts[vn + 3].y = dy + dh2
+            verts[vn + 3].u = u0; verts[vn + 3].v = v1
+            for 0 : 3 to k {
+                verts[vn + k].r = cr; verts[vn + k].g = cg
+                verts[vn + k].b = cb; verts[vn + k].a = ca
+            }
+            vn = vn + 4
+        }
+    }
+    return vn
+}
+
+// ==================== text batch verts ====================
+func leno_tex_batch(Ptr[SDL_Vertex] verts, Ptr idxPtr, Ptr[f32] coords, int start, int count) {
+    for 0 : count - 1 to k {
+        int entryIdx = start + k
+        int off = entryIdx * 9
+        float dx = coords[off]
+        float dy = coords[off + 1]
+        float dw = coords[off + 2]
+        float dh = coords[off + 3]
+        float alpha = coords[off + 4]
+        float eu0 = coords[off + 5]
+        float ev0 = coords[off + 6]
+        float eu1 = coords[off + 7]
+        float ev1 = coords[off + 8]
+        int vi = k * 4
+        verts[vi].x = dx; verts[vi].y = dy
+        verts[vi].r = 1.0; verts[vi].g = 1.0; verts[vi].b = 1.0; verts[vi].a = alpha
+        verts[vi].u = eu0; verts[vi].v = ev0
+        verts[vi + 1].x = dx + dw; verts[vi + 1].y = dy
+        verts[vi + 1].r = 1.0; verts[vi + 1].g = 1.0; verts[vi + 1].b = 1.0; verts[vi + 1].a = alpha
+        verts[vi + 1].u = eu1; verts[vi + 1].v = ev0
+        verts[vi + 2].x = dx + dw; verts[vi + 2].y = dy + dh
+        verts[vi + 2].r = 1.0; verts[vi + 2].g = 1.0; verts[vi + 2].b = 1.0; verts[vi + 2].a = alpha
+        verts[vi + 2].u = eu1; verts[vi + 2].v = ev1
+        verts[vi + 3].x = dx; verts[vi + 3].y = dy + dh
+        verts[vi + 3].r = 1.0; verts[vi + 3].g = 1.0; verts[vi + 3].b = 1.0; verts[vi + 3].a = alpha
+        verts[vi + 3].u = eu0; verts[vi + 3].v = ev1
+        int ioff = k * 24
+        ffi.write_int(idxPtr, ioff, vi)
+        ffi.write_int(idxPtr, ioff + 4, vi + 1)
+        ffi.write_int(idxPtr, ioff + 8, vi + 2)
+        ffi.write_int(idxPtr, ioff + 12, vi)
+        ffi.write_int(idxPtr, ioff + 16, vi + 2)
+        ffi.write_int(idxPtr, ioff + 20, vi + 3)
+    }
+}
+
+// ==================== 圆角渐变（fillGradientRoundedRect 的逐行顶点） ====================
+func leno_mixC(int a, int b, float t): int {
+    if t < 0.0 { t = 0.0 }
+    if t > 1.0 { t = 1.0 }
+    int ar = (a >> 16) & 0xFF; int ag = (a >> 8) & 0xFF; int ab = a & 0xFF; int aa2 = (a >> 24) & 0xFF
+    int br = (b >> 16) & 0xFF; int bg = (b >> 8) & 0xFF; int bb2 = b & 0xFF; int ba = (b >> 24) & 0xFF
+    int rr = _int(_float(ar) + (_float(br) - _float(ar)) * t)
+    int gg = _int(_float(ag) + (_float(bg) - _float(ag)) * t)
+    int bl = _int(_float(ab) + (_float(bb2) - _float(ab)) * t)
+    int al = _int(_float(aa2) + (_float(ba) - _float(aa2)) * t)
+    return (al << 24) | (rr << 16) | (gg << 8) | bl
+}
+
+func leno_rgba_f(int c, float alphaScale): [float, float, float, float] {
+    int aa = (c >> 24) & 0xFF
+    int rr = (c >> 16) & 0xFF
+    int gg = (c >> 8) & 0xFF
+    int bb = c & 0xFF
+    if alphaScale < 1.0 { aa = _int(_float(aa) * alphaScale) }
+    return _float(rr) / 255.0, _float(gg) / 255.0, _float(bb) / 255.0, _float(aa) / 255.0
+}
+
+func leno_grad_rounded(Ptr[SDL_Vertex] verts, float x, float y, float w, float h,
+                       float rad, int c1, int c2, int dir, float alphaScale): int {
+    if w <= 0.0 or h <= 0.0 { return 0 }
+    if rad > w * 0.5 { rad = w * 0.5 }
+    if rad > h * 0.5 { rad = h * 0.5 }
+    float step = 1.0
+    if h > 200.0 { step = 2.0 }
+    float yy = y
+    int qn = 0
+    while yy < y + h {
+        float hh = step
+        if yy + hh > y + h { hh = y + h - yy }
+        float inset = 0.0
+        float mid = yy + hh * 0.5
+        if mid < y + rad {
+            float d = (y + rad) - mid
+            float q = rad * rad - d * d
+            if q < 0.0 { q = 0.0 }
+            inset = rad - maths.sqrt(q)
+        } else if mid > y + h - rad {
+            float d2 = mid - (y + h - rad)
+            float q2 = rad * rad - d2 * d2
+            if q2 < 0.0 { q2 = 0.0 }
+            inset = rad - maths.sqrt(q2)
+        }
+        if inset < 0.0 { inset = 0.0 }
+        float rx = x + inset
+        float rw = w - 2.0 * inset
+        if rw > 0.5 {
+            float t0 = (yy - y) / h
+            float t1 = (yy + hh - y) / h
+            if t1 > 1.0 { t1 = 1.0 }
+            int mc1 = 0; int mc2 = 0; int d = dir
+            if dir == 1 {
+                float lt = (rx - x) / w
+                float rt = (rx + rw - x) / w
+                mc1 = leno_mixC(c1, c2, lt)
+                mc2 = leno_mixC(c1, c2, rt)
+                d = 1
+            } else {
+                mc1 = leno_mixC(c1, c2, t0)
+                mc2 = leno_mixC(c1, c2, t1)
+                d = 0
+            }
+            var[float, float, float, float](r1, g1, b1, a1) = leno_rgba_f(mc1, alphaScale)
+            var[float, float, float, float](r2, g2, b2, a2) = leno_rgba_f(mc2, alphaScale)
+            float x2 = rx + rw
+            float y2 = yy + hh
+            int base = qn * 6
+            verts[base].x = rx; verts[base].y = yy; verts[base].u = 0.0; verts[base].v = 0.0
+            verts[base+1].x = x2; verts[base+1].y = yy; verts[base+1].u = 0.0; verts[base+1].v = 0.0
+            verts[base+2].x = x2; verts[base+2].y = y2; verts[base+2].u = 0.0; verts[base+2].v = 0.0
+            verts[base+3].x = rx; verts[base+3].y = yy; verts[base+3].u = 0.0; verts[base+3].v = 0.0
+            verts[base+4].x = x2; verts[base+4].y = y2; verts[base+4].u = 0.0; verts[base+4].v = 0.0
+            verts[base+5].x = rx; verts[base+5].y = y2; verts[base+5].u = 0.0; verts[base+5].v = 0.0
+            if d == 1 {
+                verts[base].r = r1; verts[base].g = g1; verts[base].b = b1; verts[base].a = a1
+                verts[base+3].r = r1; verts[base+3].g = g1; verts[base+3].b = b1; verts[base+3].a = a1
+                verts[base+5].r = r1; verts[base+5].g = g1; verts[base+5].b = b1; verts[base+5].a = a1
+                verts[base+1].r = r2; verts[base+1].g = g2; verts[base+1].b = b2; verts[base+1].a = a2
+                verts[base+2].r = r2; verts[base+2].g = g2; verts[base+2].b = b2; verts[base+2].a = a2
+                verts[base+4].r = r2; verts[base+4].g = g2; verts[base+4].b = b2; verts[base+4].a = a2
+            } else {
+                verts[base].r = r1; verts[base].g = g1; verts[base].b = b1; verts[base].a = a1
+                verts[base+1].r = r1; verts[base+1].g = g1; verts[base+1].b = b1; verts[base+1].a = a1
+                verts[base+3].r = r1; verts[base+3].g = g1; verts[base+3].b = b1; verts[base+3].a = a1
+                verts[base+2].r = r2; verts[base+2].g = g2; verts[base+2].b = b2; verts[base+2].a = a2
+                verts[base+4].r = r2; verts[base+4].g = g2; verts[base+4].b = b2; verts[base+4].a = a2
+                verts[base+5].r = r2; verts[base+5].g = g2; verts[base+5].b = b2; verts[base+5].a = a2
+            }
+            qn = qn + 1
+        }
+        yy = yy + step
+    }
+    return qn
+}
+
+main() {
+    if not nat.available() { print("unavailable: " + nat.loadError()); return }
+
+    // ---- lineTex ----
+    {
+        int W = 16; int H = 2; int n = W * H * 4
+        Ptr a = ffi.malloc(n); Ptr b = ffi.malloc(n)
+        leno_line_tex(a, W, H); nat.line_tex(b, W, H)
+        print("lineTex eq=" + _str(same_bytes(a, b, n)))
+        ffi.free(a); ffi.free(b)
+    }
+
+    // ---- pushAALine / edgeAA ----
+    {
+        Ptr a = ffi.malloc(6 * 32)
+        Ptr b = ffi.malloc(6 * 32)
+        int iters = 20000
+        float t0 = times.us()
+        for 0 : iters - 1 to it {
+            leno_push_aa_line(a, 0, 10.5, 20.25, 180.75, 90.5, 0.2, 0.4, 0.6, 0.8)
+        }
+        float t1 = times.us()
+        for 0 : iters - 1 to it {
+            nat.push_aa_line(b, 0, 10.5, 20.25, 180.75, 90.5, 0.2, 0.4, 0.6, 0.8)
+        }
+        float t2 = times.us()
+        print("pushAALine eq=" + _str(same_bytes(a, b, 6 * 32))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        // edgeAA（24 段渐变）
+        Ptr ea = ffi.malloc(24 * 6 * 32)
+        Ptr eb = ffi.malloc(24 * 6 * 32)
+        int iters2 = 3000
+        t0 = times.us()
+        for 0 : iters2 - 1 to it {
+            leno_edge_aa(ea, 0, 3.5, 4.5, 221.5, 137.5, 0.1, 0.2, 0.3, 1.0, 0.9, 0.8, 0.7, 0.5, 24)
+        }
+        t1 = times.us()
+        for 0 : iters2 - 1 to it {
+            nat.edge_aa(eb, 0, 3.5, 4.5, 221.5, 137.5, 0.1, 0.2, 0.3, 1.0, 0.9, 0.8, 0.7, 0.5, 24)
+        }
+        t2 = times.us()
+        print("edgeAA(24) eq=" + _str(same_bytes(ea, eb, 24 * 6 * 32))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters2) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters2) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        ffi.free(a); ffi.free(b); ffi.free(ea); ffi.free(eb)
+    }
+
+    // ---- pie body/rim ----
+    {
+        int segs = 120
+        var lb = SDL_Vertex.malloc_array(segs * 3)
+        Ptr cb = ffi.malloc(segs * 3 * 32)
+        int iters = 2000
+        float t0 = times.us()
+        for 0 : iters - 1 to it {
+            leno_pie_body(lb, 200.0, 200.0, 150.0, 20.0, 320.0, 40, 120, 200, 255, 1)
+        }
+        float t1 = times.us()
+        for 0 : iters - 1 to it {
+            nat.pie_body(cb, 200.0, 200.0, 150.0, 20.0, 320.0, 40, 120, 200, 255, 1)
+        }
+        float t2 = times.us()
+        int n = segs * 3 * 32
+        print("pieBody(120) eq=" + _str(same_bytes(lb.to_ptr(), cb, n))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        int rn = (segs + 1) * 6 * 32
+        Ptr lr = ffi.malloc(rn)
+        Ptr cr = ffi.malloc(rn)
+        t0 = times.us()
+        for 0 : iters - 1 to it {
+            leno_pie_rim(lr, 200.0, 200.0, 150.0, 20.0, 320.0, 40, 120, 200, 255, 1)
+        }
+        t1 = times.us()
+        for 0 : iters - 1 to it {
+            nat.pie_rim(cr, 200.0, 200.0, 150.0, 20.0, 320.0, 40, 120, 200, 255, 1)
+        }
+        t2 = times.us()
+        print("pieRim(120) eq=" + _str(same_bytes(lr, cr, rn))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        lb.free(); ffi.free(cb); ffi.free(lr); ffi.free(cr)
+    }
+
+    // ---- mask9 ----
+    {
+        var lv = SDL_Vertex.malloc_array(36)
+        Ptr cv = ffi.malloc(36 * 32)
+        int iters = 10000
+        float t0 = times.us()
+        for 0 : iters - 1 to it {
+            leno_mask9(lv, 16, 10.5, 20.25, 200.0, 120.0, 16.0, 16.0, 0.2, 0.4, 0.6, 1.0)
+        }
+        float t1 = times.us()
+        for 0 : iters - 1 to it {
+            nat.mask9_verts(cv, 16, 10.5, 20.25, 200.0, 120.0, 16.0, 16.0, 0.2, 0.4, 0.6, 1.0)
+        }
+        float t2 = times.us()
+        int n = 36 * 32
+        print("mask9(36v) eq=" + _str(same_bytes(lv.to_ptr(), cv, n))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        lv.free(); ffi.free(cv)
+    }
+
+    // ---- tex batch ----
+    {
+        int count = 300
+        int entriesTotal = 320  // 模拟从第 start 条开始（start=20）
+        Ptr[f32] coords = ffi.malloc(entriesTotal * 9 * 4)
+        for 0 : entriesTotal - 1 to e {
+            float base = _float(e)
+            int off = e * 9
+            coords[off] = base * 7.5
+            coords[off + 1] = base * 3.25 + 1.0
+            coords[off + 2] = 40.0 + base * 0.5
+            coords[off + 3] = 18.5
+            coords[off + 4] = 0.85
+            coords[off + 5] = 0.01 * base
+            coords[off + 6] = 0.02 * base
+            coords[off + 7] = 0.01 * base + 0.05
+            coords[off + 8] = 0.02 * base + 0.05
+        }
+        var lv = SDL_Vertex.malloc_array(count * 4)
+        Ptr li = ffi.malloc(count * 6 * 4)
+        Ptr cv = ffi.malloc(count * 4 * 32)
+        Ptr ci = ffi.malloc(count * 6 * 4)
+        int iters = 3000
+        int start = 20
+        Ptr coff = ffi.offset(coords, start * 9 * 4)
+        float t0 = times.us()
+        for 0 : iters - 1 to it {
+            leno_tex_batch(lv, li, coords, start, count)
+        }
+        float t1 = times.us()
+        for 0 : iters - 1 to it {
+            nat.tex_batch_verts(cv, ci, coff, count)
+        }
+        float t2 = times.us()
+        print("texBatch(300) verts eq=" + _str(same_bytes(lv.to_ptr(), cv, count * 4 * 32))
+            + " idx eq=" + _str(same_bytes(li, ci, count * 6 * 4))
+            + " leno=" + _str(maths.roundi((t1 - t0) / _float(iters) * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / _float(iters) * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        lv.free(); ffi.free(li); ffi.free(cv); ffi.free(ci); ffi.free(coords)
+    }
+
+    // ---- 圆角渐变 ----
+    {
+        float w = 240.0; float h = 56.0; float rad = 16.0
+        int maxq = 64
+        int c1 = (230 << 24) | (60 << 16) | (120 << 8) | 230
+        int c2 = (100 << 24) | (20 << 16) | (40 << 8) | 100
+        int qts = 30
+        var lv = SDL_Vertex.malloc_array(maxq * 6)
+        Ptr cv = ffi.malloc(maxq * 6 * 32)
+        float t0 = times.us()
+        int ql = 0
+        for 0 : 999 to it { ql = leno_grad_rounded(lv, 5.0, 7.0, w, h, rad, c1, c2, 0, 0.75) }
+        float t1 = times.us()
+        int qc = 0
+        for 0 : 999 to it { qc = nat.grad_rounded_quads(cv, maxq, 5.0, 7.0, w, h, rad, c1, c2, 0, 0.75) }
+        float t2 = times.us()
+        int n = ql * 6 * 32
+        print("gradRounded(56行) ql=" + _str(ql) + " qc=" + _str(qc)
+            + " eq=" + _str(same_bytes(lv.to_ptr(), cv, n))
+            + " leno=" + _str(maths.roundi((t1 - t0) / 1000.0 * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / 1000.0 * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        // 高控件（>200 走 step=2）
+        lv.free(); ffi.free(cv)
+        maxq = 160
+        lv = SDL_Vertex.malloc_array(maxq * 6)
+        cv = ffi.malloc(maxq * 6 * 32)
+        t0 = times.us()
+        ql = 0
+        for 0 : 299 to it { ql = leno_grad_rounded(lv, 5.0, 7.0, 320.0, 320.0, 24.0, c1, c2, 1, 0.6) }
+        t1 = times.us()
+        qc = 0
+        for 0 : 299 to it { qc = nat.grad_rounded_quads(cv, maxq, 5.0, 7.0, 320.0, 320.0, 24.0, c1, c2, 1, 0.6) }
+        t2 = times.us()
+        n = ql * 6 * 32
+        print("gradRounded(320x320 hdir) ql=" + _str(ql) + " qc=" + _str(qc)
+            + " eq=" + _str(same_bytes(lv.to_ptr(), cv, n))
+            + " leno=" + _str(maths.roundi((t1 - t0) / 300.0 * 10.0) / 10.0) + "us"
+            + " dll=" + _str(maths.roundi((t2 - t1) / 300.0 * 10.0) / 10.0) + "us"
+            + " speedup=" + _str(_float(maths.roundi((t1 - t0) / (t2 - t1) * 10.0)) / 10.0) + "x")
+        lv.free(); ffi.free(cv)
+    }
+}

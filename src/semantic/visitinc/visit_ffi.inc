@@ -311,6 +311,17 @@
             {
                 // 1. 验证函数签名中的类型是否有效（clib 只允许 C 布局类型）
                 for (int i = 0; i < ast->u.clib_def.func_count; i++) {
+                    // ★ 2026-12-14：clib 函数参数上限 12（= FFI_MAX_ARGS，见 src/module/ffi/leno_ffi.h）。
+                    //   此前超过 12 个参数能通过编译（--check 也是绿的 ✗）：codegen 只写
+                    //   min(nargs,12) 个参数类型字节，但指令里仍带真实 nargs ⇒ 内存序列化往返时
+                    //   bytecode_verify 判非法，用户只看到一句「内存反序列化失败(6)」。
+                    //   这里在语义阶段直接报错；口径与 VM OP_CLIB_CALL 的
+                    //   `user_arg_count > FFI_MAX_ARGS` 守卫一致。
+                    if (ast->u.clib_def.func_param_counts[i] > 12) {
+                        error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
+                                 "clib 函数 '%s' 参数过多：最多 12 个（FFI 调用上限），实际 %d 个",
+                                 ast->u.clib_def.func_names[i], ast->u.clib_def.func_param_counts[i]);
+                    }
                     TypeInfo* ret_type = ast->u.clib_def.func_return_types[i];
                     // 允许 TYPE_NULL (void), TYPE_I32, TYPE_U32, TYPE_I64, TYPE_U64, TYPE_F32, TYPE_F64,
                     // TYPE_PTR, TYPE_PTR_GENERIC, TYPE_BOOL, TYPE_STR8, TYPE_STR16
