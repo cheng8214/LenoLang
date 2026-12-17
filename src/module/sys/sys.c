@@ -24,6 +24,8 @@
     #include <sys/wait.h>   // waitpid（reap 子进程，别积僵尸）
     #include <fcntl.h>      // open(O_CREAT|O_RDWR) —— _single_instance 的锁文件
     #include <sys/file.h>   // flock(LOCK_EX|LOCK_NB) —— 内核持有、进程一死自动释放 ✓
+    #include <termios.h>    // struct winsize / TIOCSCTTY（_pty_open 的 POSIX 实现）
+    #include <sys/ioctl.h>  // ioctl(TIOCSCTTY / TIOCSWINSZ)
     #ifdef __linux__
         #include <sys/prctl.h>  // PR_SET_PDEATHSIG —— "父进程一死就杀我"（仅 Linux 有）
     #endif
@@ -1733,13 +1735,92 @@ static Value native_pty_open(int argCount, Value* args) {
     return val_int(idx + 1);
 }
 #else
-// POSIX PTY：posix_openpt 系列（<stdlib.h> 提供声明，通常无需额外链接库）。
-// 子进程 setsid + ioctl(TIOCSWINSZ) 设窗口大小，stdin/out/err 全接到从设备 ⇒ ANSI 正常。
+// POSIX PTY：posix_openpt 系列（<stdlib.h> 提供声明，无需额外链接库）。
+// 子进程 setsid + ioctl(TIOCSCTTY) 取得控制终端、TIOCSWINSZ 设窗口大小，
+// stdin/out/err 全接到从设备 ⇒ 子进程以为自己在真终端里，ANSI/VT 正常。
+// 父进程只持有主设备（pty_fd，非阻塞读），读写都走它（见 _pipe_read / _pipe_write）。
 static Value native_pty_open(int argCount, Value* args) {
-    // 本机无 Linux 构建环境可实测 ⇒ 保守返回 -1，应用降级到普通管道。
-    // 保留入口使 API 跨平台一致；真正启用前需在 Linux 机器补实现并跑 assert。
-    (void)argCount; (void)args;
-    return val_int(-1);
+    if (argCount < 1 || !val_is_string(args[0])) return val_int(-1);
+    const char* exe = ((ObjString*)val_as_obj(args[0]))->chars;
+    const char* extra = "";
+    if (argCount >= 2 && val_is_string(args[1])) extra = ((ObjString*)val_as_obj(args[1]))->chars;
+    int cols = (argCount >= 3 && val_is_int(args[2])) ? (int)val_as_int(args[2]) : 120;
+    int rows = (argCount >= 4 && val_is_int(args[3])) ? (int)val_as_int(args[3]) : 32;
+    if (exe[0] == '\0') return val_int(-1);
+
+    // 与 _spawn_pipe 同口径：exe 必须存在且可执行
+    if (!spawn_exe_runnable(exe)) return val_int(-1);
+
+    size_t need = strlen(exe) + strlen(extra) + 8;
+    char* cmd = (char*)malloc(need);
+    if (!cmd) return val_int(-1);
+    snprintf(cmd, need, "\"%s\" %s", exe, extra);
+
+    // ① 分配伪终端主/从设备对
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    if (master < 0) { free(cmd); return val_int(-1); }
+    if (grantpt(master) != 0 || unlockpt(master) != 0) { close(master); free(cmd); return val_int(-1); }
+    const char* sname = ptsname(master);
+    if (!sname) { close(master); free(cmd); return val_int(-1); }
+    char slave_path[256];
+    snprintf(slave_path, sizeof(slave_path), "%s", sname);
+
+    pid_t parent_pid = getpid();
+    pid_t pid = fork();
+    if (pid < 0) { close(master); free(cmd); return val_int(-1); }
+    if (pid == 0) {
+        // ② 子进程：新会话 → 打开从设备 → 设为控制终端 → stdio 全接过去
+        setsid();
+#ifdef __linux__
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
+        if (getppid() != parent_pid) _exit(127);
+        int slave = open(slave_path, O_RDWR);
+        if (slave < 0) _exit(127);
+        ioctl(slave, TIOCSCTTY, 0);
+        struct winsize ws;
+        memset(&ws, 0, sizeof(ws));
+        ws.ws_col = (unsigned short)(cols > 0 ? cols : 120);
+        ws.ws_row = (unsigned short)(rows > 0 ? rows : 32);
+        ioctl(slave, TIOCSWINSZ, &ws);
+        dup2(slave, 0); dup2(slave, 1); dup2(slave, 2);
+        if (slave > 2) close(slave);
+        close(master);
+        // 关掉父进程其它既有管道的两端（fork 后只做异步信号安全的事）
+        for (int i = 0; i < LENO_SPAWN_MAX; i++) {
+            if (!s_spawn_slots[i].used) continue;
+            if (s_spawn_slots[i].pin_fd  >= 0) close(s_spawn_slots[i].pin_fd);
+            if (s_spawn_slots[i].pout_fd >= 0) close(s_spawn_slots[i].pout_fd);
+            if (s_spawn_slots[i].is_pty && s_spawn_slots[i].pty_fd >= 0) close(s_spawn_slots[i].pty_fd);
+        }
+        execl("/bin/sh", "sh", "-c", cmd, (char*)NULL);
+        _exit(127);
+    }
+    free(cmd);
+
+    // ③ 父进程：主端设非阻塞，_pipe_read 才不会卡界面
+    int fl = fcntl(master, F_GETFL);
+    if (fl >= 0) fcntl(master, F_SETFL, fl | O_NONBLOCK);
+
+    spawn_lock();
+    int idx = spawn_alloc_slot_locked();
+    if (idx < 0) {
+        spawn_unlock();
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        close(master);
+        return val_int(-1);
+    }
+    memset(&s_spawn_slots[idx], 0, sizeof(s_spawn_slots[idx]));
+    s_spawn_slots[idx].used = 1;
+    s_spawn_slots[idx].pid = (int)pid;
+    s_spawn_slots[idx].pgid = (int)pid;
+    s_spawn_slots[idx].pin_fd = -1;    // PTY 槽读写都走 pty_fd
+    s_spawn_slots[idx].pout_fd = -1;
+    s_spawn_slots[idx].is_pty = 1;
+    s_spawn_slots[idx].pty_fd = master;
+    spawn_unlock();
+    return val_int(idx + 1);
 }
 #endif
 
@@ -1757,7 +1838,11 @@ static Value native_pipe_write(int argCount, Value* args) {
     // PTY 槽的 pin/pout 就是 ConPTY 的 I/O 管道端（普通匿名管道），照常读写
     HANDLE wr = used ? s_spawn_slots[idx].pin : NULL;
 #else
-    int wr = used ? s_spawn_slots[idx].pin_fd : -1;
+    // POSIX PTY 槽：写主设备；普通管道槽：写 pin_fd
+    int wr = -1;
+    if (used) {
+        wr = s_spawn_slots[idx].is_pty ? s_spawn_slots[idx].pty_fd : s_spawn_slots[idx].pin_fd;
+    }
 #endif
     spawn_unlock();
 #ifdef _WIN32
@@ -1833,7 +1918,11 @@ static Value native_pipe_read(int argCount, Value* args) {
 #ifdef _WIN32
     HANDLE rd = used ? s_spawn_slots[idx].pout : NULL;
 #else
-    int rd = used ? s_spawn_slots[idx].pout_fd : -1;
+    // POSIX PTY 槽：读主设备；普通管道槽：读 pout_fd
+    int rd = -1;
+    if (used) {
+        rd = s_spawn_slots[idx].is_pty ? s_spawn_slots[idx].pty_fd : s_spawn_slots[idx].pout_fd;
+    }
 #endif
     spawn_unlock();
 
