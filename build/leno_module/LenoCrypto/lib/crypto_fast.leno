@@ -307,21 +307,27 @@ func _ecb(int which, int mode, Array[int] key, Array[int] data): Array[int] {
     int cap = d.byte_len() + 16
     Ptr[u8] p = ffi.malloc(cap)
     int m = 0
-    if which == 1 {
-        if mode == 0 { m = _load().cn_tea_encrypt(k, d, d.byte_len(), p) }
-        else { m = _load().cn_tea_decrypt(k, d, d.byte_len(), p) }
-    } else if which == 2 {
-        if mode == 0 { m = _load().cn_xtea_encrypt(k, d, d.byte_len(), p) }
-        else { m = _load().cn_xtea_decrypt(k, d, d.byte_len(), p) }
-    } else if which == 3 {
-        if mode == 0 { m = _load().cn_xxtea_encrypt(k, d, d.byte_len(), p) }
-        else { m = _load().cn_xxtea_decrypt(k, d, d.byte_len(), p) }
-    } else if which == 4 {
-        if mode == 0 { m = _load().cn_rc5_encrypt(k, d, d.byte_len(), p) }
-        else { m = _load().cn_rc5_decrypt(k, d, d.byte_len(), p) }
-    } else {
-        if mode == 0 { m = _load().cn_speck_encrypt(k, d, d.byte_len(), p) }
-        else { m = _load().cn_speck_decrypt(k, d, d.byte_len(), p) }
+    switch which {
+        case 1 {
+            if mode == 0 { m = _load().cn_tea_encrypt(k, d, d.byte_len(), p) }
+            else { m = _load().cn_tea_decrypt(k, d, d.byte_len(), p) }
+        }
+        case 2 {
+            if mode == 0 { m = _load().cn_xtea_encrypt(k, d, d.byte_len(), p) }
+            else { m = _load().cn_xtea_decrypt(k, d, d.byte_len(), p) }
+        }
+        case 3 {
+            if mode == 0 { m = _load().cn_xxtea_encrypt(k, d, d.byte_len(), p) }
+            else { m = _load().cn_xxtea_decrypt(k, d, d.byte_len(), p) }
+        }
+        case 4 {
+            if mode == 0 { m = _load().cn_rc5_encrypt(k, d, d.byte_len(), p) }
+            else { m = _load().cn_rc5_decrypt(k, d, d.byte_len(), p) }
+        }
+        default {
+            if mode == 0 { m = _load().cn_speck_encrypt(k, d, d.byte_len(), p) }
+            else { m = _load().cn_speck_decrypt(k, d, d.byte_len(), p) }
+        }
     }
     if m < 0 { ffi.free(p); throw "原生分组密码调用失败（参数或填充非法）" }
     return _take(p, m)

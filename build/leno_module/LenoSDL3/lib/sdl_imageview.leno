@@ -269,19 +269,22 @@ export struct ImageView impl Widget, HitTest, Themeable, Visible {
                 // stretch：拉伸填满
                 dw = _w; dh = _h
             } else if _natW > 0.0 and _natH > 0.0 {
-                if _mode == MODE_ASPECT_FIT {
-                    // aspectFit：完整显示（可能留边，居中）
-                    float s = _w / _natW
-                    if _h / _natH < s { s = _h / _natH }
-                    if not allowUpscale and s > 1.0 { s = 1.0 }
-                    dw = _natW * s; dh = _natH * s
-                    dx = x + (_w - dw) / 2.0; dy = y + (_h - dh) / 2.0
-                } else if _mode == MODE_ASPECT_FILL {
-                    // aspectFill：覆盖填满（可能裁剪，居中）
-                    float s = _w / _natW
-                    if _h / _natH > s { s = _h / _natH }
-                    dw = _natW * s; dh = _natH * s
-                    dx = x + (_w - dw) / 2.0; dy = y + (_h - dh) / 2.0
+                switch _mode {
+                    case MODE_ASPECT_FIT {
+                        // aspectFit：完整显示（可能留边，居中）
+                        float s = _w / _natW
+                        if _h / _natH < s { s = _h / _natH }
+                        if not allowUpscale and s > 1.0 { s = 1.0 }
+                        dw = _natW * s; dh = _natH * s
+                        dx = x + (_w - dw) / 2.0; dy = y + (_h - dh) / 2.0
+                    }
+                    case MODE_ASPECT_FILL {
+                        // aspectFill：覆盖填满（可能裁剪，居中）
+                        float s = _w / _natW
+                        if _h / _natH > s { s = _h / _natH }
+                        dw = _natW * s; dh = _natH * s
+                        dx = x + (_w - dw) / 2.0; dy = y + (_h - dh) / 2.0
+                    }
                 }
             }
             // `radius > 0` 时**图片本身也要圆角** ——

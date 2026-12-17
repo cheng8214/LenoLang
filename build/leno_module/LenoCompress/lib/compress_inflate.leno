@@ -504,15 +504,20 @@ func _inflateAll(_State st) {
         if st.bad { return }
         int t = _bits(st, 2)
         if st.bad { return }
-        if t == 0 {
-            _storedBlock(st)
-        } else if t == 1 {
-            _huffBlock(st, _fixedLitHuff(), _fixedDistHuff())
-        } else if t == 2 {
-            _dynamicBlock(st)
-        } else {
-            _fail(st, "非法块类型（11）")
-            return
+        switch t {
+            case 0 {
+                _storedBlock(st)
+            }
+            case 1 {
+                _huffBlock(st, _fixedLitHuff(), _fixedDistHuff())
+            }
+            case 2 {
+                _dynamicBlock(st)
+            }
+            default {
+                _fail(st, "非法块类型（11）")
+                return
+            }
         }
     }
 }

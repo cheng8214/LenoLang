@@ -49,27 +49,35 @@ func _addTag(Array[Token] toks, string content) {
         return
     }
     string first = content.slice(0, 0)
-    if first == "!" {
-        t.kind = "comment"
-    } else if first == "#" {
-        t.kind = "open"
-        t.name = strings.trim(content.slice(1, content.len() - 1))
-    } else if first == "^" {
-        t.kind = "inverted"
-        t.name = strings.trim(content.slice(1, content.len() - 1))
-    } else if first == "/" {
-        t.kind = "close"
-        t.name = strings.trim(content.slice(1, content.len() - 1))
-    } else if first == ">" {
-        // {{> name }} 引入片段（由 renderWithPartials 的 partials 表提供）
-        t.kind = "partial"
-        t.name = strings.trim(content.slice(1, content.len() - 1))
-    } else if first == "&" {
-        t.kind = "raw"
-        t.name = strings.trim(content.slice(1, content.len() - 1))
-    } else {
-        t.kind = "var"
-        t.name = content
+    switch first {
+        case "!" {
+            t.kind = "comment"
+        }
+        case "#" {
+            t.kind = "open"
+            t.name = strings.trim(content.slice(1, content.len() - 1))
+        }
+        case "^" {
+            t.kind = "inverted"
+            t.name = strings.trim(content.slice(1, content.len() - 1))
+        }
+        case "/" {
+            t.kind = "close"
+            t.name = strings.trim(content.slice(1, content.len() - 1))
+        }
+        case ">" {
+            // {{> name }} 引入片段（由 renderWithPartials 的 partials 表提供）
+            t.kind = "partial"
+            t.name = strings.trim(content.slice(1, content.len() - 1))
+        }
+        case "&" {
+            t.kind = "raw"
+            t.name = strings.trim(content.slice(1, content.len() - 1))
+        }
+        default {
+            t.kind = "var"
+            t.name = content
+        }
     }
     toks.add(t)
 }
@@ -194,36 +202,42 @@ func _renderTokens(Array[Token] toks, int start, int end, Dict ctx, Array[string
     int i = start
     while i <= end {
         string k = toks[i].kind
-        if k == "text" {
-            out.add(toks[i].text)
-        } else if k == "var" {
-            out.add(_escape(_strVal(_lookup(ctx, toks[i].name))))
-        } else if k == "raw" {
-            out.add(_strVal(_lookup(ctx, toks[i].name)))
-        } else if k == "partial" {
-            // 片段：用**当前上下文**渲染 partials[name]（与 Mustache 一致）。
-            //   depth 上限 64 防循环引用（a 引 b、b 引 a）；缺失的片段静默为空
-            //   （渲染期拿不到表就报错会很吵，check() 已经在编译期管结构）。
-            if depth < 64 and partials.len() > 0 and partials.has(toks[i].name) {
-                var pv = partials[toks[i].name]
-                if pv is string {
-                    Array[Token] sub = tokenize(pv as string)
-                    _renderTokens(sub, 0, sub.len() - 1, ctx, out, partials, depth + 1)
+        switch k {
+            case "text" {
+                out.add(toks[i].text)
+            }
+            case "var" {
+                out.add(_escape(_strVal(_lookup(ctx, toks[i].name))))
+            }
+            case "raw" {
+                out.add(_strVal(_lookup(ctx, toks[i].name)))
+            }
+            case "partial" {
+                // 片段：用**当前上下文**渲染 partials[name]（与 Mustache 一致）。
+                //   depth 上限 64 防循环引用（a 引 b、b 引 a）；缺失的片段静默为空
+                //   （渲染期拿不到表就报错会很吵，check() 已经在编译期管结构）。
+                if depth < 64 and partials.len() > 0 and partials.has(toks[i].name) {
+                    var pv = partials[toks[i].name]
+                    if pv is string {
+                        Array[Token] sub = tokenize(pv as string)
+                        _renderTokens(sub, 0, sub.len() - 1, ctx, out, partials, depth + 1)
+                    }
                 }
             }
-        } else if k == "open" or k == "inverted" {
-            int closeIdx = _findClose(toks, i)
-            // 没配到（未闭合 / 名字不匹配）：宽松渲染到末尾，结构问题由 check() 报
-            if closeIdx < 0 { closeIdx = toks.len() - 1 }
-            var v = _lookup(ctx, toks[i].name)
-            bool tv = _truthy(v)
-            if k == "open" and tv {
-                _renderSection(toks, i + 1, closeIdx - 1, ctx, v, out, partials, depth)
-            } else if k == "inverted" and not tv {
-                _renderTokens(toks, i + 1, closeIdx - 1, ctx, out, partials, depth)
+            case "open", "inverted" {
+                int closeIdx = _findClose(toks, i)
+                // 没配到（未闭合 / 名字不匹配）：宽松渲染到末尾，结构问题由 check() 报
+                if closeIdx < 0 { closeIdx = toks.len() - 1 }
+                var v = _lookup(ctx, toks[i].name)
+                bool tv = _truthy(v)
+                if k == "open" and tv {
+                    _renderSection(toks, i + 1, closeIdx - 1, ctx, v, out, partials, depth)
+                } else if k == "inverted" and not tv {
+                    _renderTokens(toks, i + 1, closeIdx - 1, ctx, out, partials, depth)
+                }
+                i = closeIdx + 1
+                continue
             }
-            i = closeIdx + 1
-            continue
         }
         // comment / close 等：跳过
         i++

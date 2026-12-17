@@ -961,14 +961,19 @@ func _toTextInto(HtmlNode node, Array[string] parts) {
         parts.add("\n")
     }
     // 标题：前后空行，加 # 标记
-    if tag == "h1" {
-        parts.add("\n# ")
-    } else if tag == "h2" {
-        parts.add("\n## ")
-    } else if tag == "h3" {
-        parts.add("\n### ")
-    } else if tag in ["h4", "h5", "h6"] {
-        parts.add("\n#### ")
+    switch tag {
+        case "h1" {
+            parts.add("\n# ")
+        }
+        case "h2" {
+            parts.add("\n## ")
+        }
+        case "h3" {
+            parts.add("\n### ")
+        }
+        case "h4", "h5", "h6" {
+            parts.add("\n#### ")
+        }
     }
     // 列表项：前缀 "- "
     if tag == "li" {
@@ -993,15 +998,19 @@ export func stripTags(string html): string {
     Array[int] out_bytes = []
     for 0:n-1 to i {
         int b = html.byte(i)
-        if b == 60 {
-            // <
-            inTag = true
-        } else if b == 62 {
-            // >
-            inTag = false
-        } else {
-            if not inTag {
-                out_bytes.add(b)
+        switch b {
+            case 60 {
+                // <
+                inTag = true
+            }
+            case 62 {
+                // >
+                inTag = false
+            }
+            default {
+                if not inTag {
+                    out_bytes.add(b)
+                }
             }
         }
     }
@@ -1883,14 +1892,19 @@ func _nodeMatches(HtmlNode node, string selector): bool {
 // "本段与上一段的组合器"只有这一处分派 —— select / HtmlNode.select / :has / :not 全走它，
 // 避免各写一份 if（加组合器时漏改某处会变成静默的另一种语义）。
 func _collectRelated(HtmlNode node, SelectorPart sel, Array[HtmlNode] out) {
-    if sel.comb == ">" {
-        _findDirectChildren(node, sel, out)
-    } else if sel.comb == "+" {
-        _findNextSibling(node, sel, out)
-    } else if sel.comb == "~" {
-        _findFollowingSiblings(node, sel, out)
-    } else {
-        _findDescendants(node, sel, out)
+    switch sel.comb {
+        case ">" {
+            _findDirectChildren(node, sel, out)
+        }
+        case "+" {
+            _findNextSibling(node, sel, out)
+        }
+        case "~" {
+            _findFollowingSiblings(node, sel, out)
+        }
+        default {
+            _findDescendants(node, sel, out)
+        }
     }
 }
 

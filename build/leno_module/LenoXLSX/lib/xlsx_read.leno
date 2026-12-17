@@ -79,14 +79,18 @@ func _parseSheet(string xml, Array[string] shared): Array[Array[string]] {
                 var vtext = ""
                 Array[string] vs = x.blocks(cb, "v")
                 if vs.len() > 0 { vtext = x.inner(vs[0], "v") }
-                if t == "s" {
-                    var si = 0
-                    if vtext != "" { si = _int(vtext) }
-                    if si >= 0 and si < shared.len() { val = shared[si] }
-                } else if t == "b" {
-                    val = if vtext == "1" then "true" else "false"
-                } else {
-                    val = vtext          // 数字 / 公式字符串 / 空
+                switch t {
+                    case "s" {
+                        var si = 0
+                        if vtext != "" { si = _int(vtext) }
+                        if si >= 0 and si < shared.len() { val = shared[si] }
+                    }
+                    case "b" {
+                        val = if vtext == "1" then "true" else "false"
+                    }
+                    default {
+                        val = vtext          // 数字 / 公式字符串 / 空
+                    }
                 }
             }
             cur[colIdx] = val

@@ -907,20 +907,25 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
                 float m = 6.0
                 float bx = _ix + _iw - pw - m - offRT
                 float by = _iy + fud + m
-                if b.pos == BADGE_LT {
-                    bx = _ix + m + offLT
-                    by = _iy + fud + m
-                    offLT = offLT + pw + 4.0
-                } eif b.pos == BADGE_LB {
-                    bx = _ix + m + offLB
-                    by = _iy + fud + _ih - ph - m - offLB
-                    offLB = offLB + ph + 4.0
-                } eif b.pos == BADGE_RB {
-                    bx = _ix + _iw - pw - m - offRB
-                    by = _iy + fud + _ih - ph - m - offRB
-                    offRB = offRB + ph + 4.0
-                } else {
-                    offRT = offRT + pw + 4.0
+                switch b.pos {
+                    case BADGE_LT {
+                        bx = _ix + m + offLT
+                        by = _iy + fud + m
+                        offLT = offLT + pw + 4.0
+                    }
+                    case BADGE_LB {
+                        bx = _ix + m + offLB
+                        by = _iy + fud + _ih - ph - m - offLB
+                        offLB = offLB + ph + 4.0
+                    }
+                    case BADGE_RB {
+                        bx = _ix + _iw - pw - m - offRB
+                        by = _iy + fud + _ih - ph - m - offRB
+                        offRB = offRB + ph + 4.0
+                    }
+                    default {
+                        offRT = offRT + pw + 4.0
+                    }
                 }
                 if bx < _ix { bx = _ix }
                 if by < _iy + fud { by = _iy + fud }

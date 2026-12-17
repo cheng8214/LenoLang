@@ -350,16 +350,21 @@ func flac_map(File r): FlacMap {
         int ln = hd[1]
         int last = hd[2]
         int dataOff = pos + 4
-        if typ == 4 {
-            m.vcLen = m.vcLen + 4 + ln
-        } eif typ == 6 {
-            m.picLen = m.picLen + 4 + ln
-        } eif typ == 1 {
-            m.padLen = m.padLen + ln
-        } else {
-            m.keepType.add(typ)
-            m.keepOff.add(dataOff)
-            m.keepLen.add(ln)
+        switch typ {
+            case 4 {
+                m.vcLen = m.vcLen + 4 + ln
+            }
+            case 6 {
+                m.picLen = m.picLen + 4 + ln
+            }
+            case 1 {
+                m.padLen = m.padLen + ln
+            }
+            default {
+                m.keepType.add(typ)
+                m.keepOff.add(dataOff)
+                m.keepLen.add(ln)
+            }
         }
         pos = dataOff + ln
         if last != 0 {

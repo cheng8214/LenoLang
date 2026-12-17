@@ -175,36 +175,42 @@ func _widget_opts(Dict d): Dict[string, any] {
         string scope = sch.key_scope(typ, k)
         if scope != "widget" and scope != "both" { continue }   // layout/data/meta/size 都不进 create
         string kind = sch.typed_kind(typ, k)
-        if kind == "int" {
-            // ★ 2026-12-09 修：schema 的枚举项在 KeySpec 里是 int 索引，但 .ui 里
-            //   写的是名字（如 RingProgress 的 "mode": "value"）。旧代码直接 _int("value")
-            //   ⇒ 静默变 0（idle），圆环永远不画进度弧 ✗。按 choices 映射回索引 ✓
-            var raw = d.get(k, null)
-            Array[string] ch = sch.key_choices_for(typ, k)
-            if ch.len() > 0 and raw is string {
-                string sv = raw as string
-                bool numeric = _numeric_choices(ch)
-                bool mapped = false
-                for ch.len() to ci {
-                    if ch[ci] == sv {
-                        if numeric { o.set(k, _int(sv)) } else { o.set(k, sv) }
-                        mapped = true
-                        break
+        switch kind {
+            case "int" {
+                // ★ 2026-12-09 修：schema 的枚举项在 KeySpec 里是 int 索引，但 .ui 里
+                //   写的是名字（如 RingProgress 的 "mode": "value"）。旧代码直接 _int("value")
+                //   ⇒ 静默变 0（idle），圆环永远不画进度弧 ✗。按 choices 映射回索引 ✓
+                var raw = d.get(k, null)
+                Array[string] ch = sch.key_choices_for(typ, k)
+                if ch.len() > 0 and raw is string {
+                    string sv = raw as string
+                    bool numeric = _numeric_choices(ch)
+                    bool mapped = false
+                    for ch.len() to ci {
+                        if ch[ci] == sv {
+                            if numeric { o.set(k, _int(sv)) } else { o.set(k, sv) }
+                            mapped = true
+                            break
+                        }
                     }
+                    if mapped { continue }
                 }
-                if mapped { continue }
+                o.set(k, _int(_num(raw, 0.0)))
             }
-            o.set(k, _int(_num(raw, 0.0)))
-        } eif kind == "float" {
-            o.set(k, _num(d.get(k, null), 0.0))
-        } eif kind == "bool" {
-            // 只收真布尔（老行为：字符串 "true" 不当布尔用 ✓）
-            if d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
-        } eif kind == "color" {
-            Color c = parse_color(d.get(k, null), 0)
-            if c != 0 { o.set(k, c) }
-        } eif kind == "string" {
-            o.set(k, _str(d.get(k, "")))
+            case "float" {
+                o.set(k, _num(d.get(k, null), 0.0))
+            }
+            case "bool" {
+                // 只收真布尔（老行为：字符串 "true" 不当布尔用 ✓）
+                if d.get(k, false) is bool { o.set(k, d.get(k, false) as bool) }
+            }
+            case "color" {
+                Color c = parse_color(d.get(k, null), 0)
+                if c != 0 { o.set(k, c) }
+            }
+            case "string" {
+                o.set(k, _str(d.get(k, "")))
+            }
         }
         // array/dict（items/tabs/on）单独处理
     }
@@ -521,32 +527,36 @@ export struct UiWindow {
             }
             bool done = false
             var v = self.byId.get(id, null)
-            if ev == "click" {
-                // 2026-12-12：标题栏菜单项不是 byId 里的控件，按 id 找到 MenuItem 塞 action
-                if self.menuItemHandler.has(id) {
-                    var mbv = self.menuBar
-                    if mbv is MenuBar => mb {
-                        if mb.setItemAction(id, f) { done = true }
+            switch ev {
+                case "click" {
+                    // 2026-12-12：标题栏菜单项不是 byId 里的控件，按 id 找到 MenuItem 塞 action
+                    if self.menuItemHandler.has(id) {
+                        var mbv = self.menuBar
+                        if mbv is MenuBar => mb {
+                            if mb.setItemAction(id, f) { done = true }
+                        }
+                    }
+                    if not done {
+                        if v is Button => w { w.on_click(f); done = true }
+                        eif v is LinkButton => w { w.on_click(f); done = true }
+                        eif v is ImageView => w { w.on_click(f); done = true }
+                        eif v is RingProgress => w { w.on_click(f); done = true }
+                        eif v is Edit => w { w.on_click(f); done = true }
                     }
                 }
-                if not done {
-                    if v is Button => w { w.on_click(f); done = true }
-                    eif v is LinkButton => w { w.on_click(f); done = true }
-                    eif v is ImageView => w { w.on_click(f); done = true }
-                    eif v is RingProgress => w { w.on_click(f); done = true }
-                    eif v is Edit => w { w.on_click(f); done = true }
+                case "text" {
+                    if v is Edit => w { w.on_change(f); done = true }
                 }
-            } eif ev == "text" {
-                if v is Edit => w { w.on_change(f); done = true }
-            } eif ev == "change" {
-                if v is ComboBox => w { w.on_change(func(int n) { f() }); done = true }
-                eif v is TabControl => w { w.on_change(func(int n) { f() }); done = true }
-                eif v is Slider => w { w.on_change(func(float n) { f() }); done = true }
-                eif v is SpinBox => w { w.on_change(func(float n) { f() }); done = true }
-                eif v is CheckBox => w { w.on_change(func(bool n) { f() }); done = true }
-                eif v is RadioButton => w { w.on_change(func(bool n) { f() }); done = true }
-                eif v is Toggle => w { w.on_change(func(bool n) { f() }); done = true }
-                eif v is ListBox => w { w.on_change(func(Array[int] n) { f() }); done = true }
+                case "change" {
+                    if v is ComboBox => w { w.on_change(func(int n) { f() }); done = true }
+                    eif v is TabControl => w { w.on_change(func(int n) { f() }); done = true }
+                    eif v is Slider => w { w.on_change(func(float n) { f() }); done = true }
+                    eif v is SpinBox => w { w.on_change(func(float n) { f() }); done = true }
+                    eif v is CheckBox => w { w.on_change(func(bool n) { f() }); done = true }
+                    eif v is RadioButton => w { w.on_change(func(bool n) { f() }); done = true }
+                    eif v is Toggle => w { w.on_change(func(bool n) { f() }); done = true }
+                    eif v is ListBox => w { w.on_change(func(Array[int] n) { f() }); done = true }
+                }
             }
             if done {
                 self.applied.set(key, true)

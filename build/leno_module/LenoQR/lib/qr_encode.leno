@@ -304,51 +304,56 @@ func _encode(string text, string eccName, int forceVersion, int eci, int forcedM
         bits_push(bits, ECI_UTF8, 8)       // 分配号 26（<128 ⇒ 8 位；≥128 要 8+16 位，本库不做）
     }
     bits_push(bits, _mode_indicator(mode), 4)
-    if mode == MODE_NUM {
-        bits_push(bits, src.len(), cc_bits(mode, version))
-        // 数字模式按 3 位一组打包，步长 3/2/1 ⇒ 保留 while
-        var p = 0
-        while p < src.len() {
-            int left = src.len() - p
-            if left >= 3 {
-                int v = (src[p] - 48) * 100 + (src[p + 1] - 48) * 10 + (src[p + 2] - 48)
-                bits_push(bits, v, 10)
-                p = p + 3
-            } else if left == 2 {
-                int v = (src[p] - 48) * 10 + (src[p + 1] - 48)
-                bits_push(bits, v, 7)
-                p = p + 2
-            } else {
-                bits_push(bits, src[p] - 48, 4)
-                p++
+    switch mode {
+        case MODE_NUM {
+            bits_push(bits, src.len(), cc_bits(mode, version))
+            // 数字模式按 3 位一组打包，步长 3/2/1 ⇒ 保留 while
+            var p = 0
+            while p < src.len() {
+                int left = src.len() - p
+                if left >= 3 {
+                    int v = (src[p] - 48) * 100 + (src[p + 1] - 48) * 10 + (src[p + 2] - 48)
+                    bits_push(bits, v, 10)
+                    p = p + 3
+                } else if left == 2 {
+                    int v = (src[p] - 48) * 10 + (src[p + 1] - 48)
+                    bits_push(bits, v, 7)
+                    p = p + 2
+                } else {
+                    bits_push(bits, src[p] - 48, 4)
+                    p++
+                }
             }
         }
-    } else if mode == MODE_ALNUM {
-        bits_push(bits, src.len(), cc_bits(mode, version))
-        var p = 0
-        while p < src.len() {
-            if p + 1 < src.len() {
-                bits_push(bits, alnum_index(src[p]) * 45 + alnum_index(src[p + 1]), 11)
-                p = p + 2
-            } else {
-                bits_push(bits, alnum_index(src[p]), 6)
-                p++
+        case MODE_ALNUM {
+            bits_push(bits, src.len(), cc_bits(mode, version))
+            var p = 0
+            while p < src.len() {
+                if p + 1 < src.len() {
+                    bits_push(bits, alnum_index(src[p]) * 45 + alnum_index(src[p + 1]), 11)
+                    p = p + 2
+                } else {
+                    bits_push(bits, alnum_index(src[p]), 6)
+                    p++
+                }
             }
         }
-    } else if mode == MODE_KANJI {
-        bits_push(bits, src.len() / 2, cc_bits(mode, version))
-        var p = 0
-        while p + 1 < src.len() {
-            int c = (src[p] << 8) | src[p + 1]
-            if c >= 0x8140 and c <= 0x9FFC { c = c - 0x8140 }
-            else if c >= 0xE040 and c <= 0xEBBF { c = c - 0xC140 }
-            else { return _err("不是合法的 Shift-JIS 双字节序列（码值 " + _str(c) + "）") }
-            bits_push(bits, ((c >> 8) * 0xC0) + (c & 0xFF), 13)
-            p = p + 2
+        case MODE_KANJI {
+            bits_push(bits, src.len() / 2, cc_bits(mode, version))
+            var p = 0
+            while p + 1 < src.len() {
+                int c = (src[p] << 8) | src[p + 1]
+                if c >= 0x8140 and c <= 0x9FFC { c = c - 0x8140 }
+                else if c >= 0xE040 and c <= 0xEBBF { c = c - 0xC140 }
+                else { return _err("不是合法的 Shift-JIS 双字节序列（码值 " + _str(c) + "）") }
+                bits_push(bits, ((c >> 8) * 0xC0) + (c & 0xFF), 13)
+                p = p + 2
+            }
         }
-    } else {
-        bits_push(bits, src.len(), cc_bits(mode, version))
-        for src to by { bits_push(bits, by, 8) }
+        default {
+            bits_push(bits, src.len(), cc_bits(mode, version))
+            for src to by { bits_push(bits, by, 8) }
+        }
     }
 
     int cap = data_codewords(version, ecc) * 8

@@ -49,12 +49,16 @@ func _run(Ptr[u8] px, int w, int h, int pitch, int kind): Dict {
     if out == null { return _err("分配输出缓冲失败（" + _str(cap) + " 字节）") }
 
     int n = 0
-    if kind == 0 {
-        n = nat.scan_gray(px, w, h, pitch, out, cap)   // 灰度：pitch 就是 stride
-    } else if kind == 4 {
-        n = nat.scan_argb(px, w, h, pitch, out, cap)
-    } else {
-        n = nat.scan_rgb24(px, w, h, pitch, out, cap)
+    switch kind {
+        case 0 {
+            n = nat.scan_gray(px, w, h, pitch, out, cap)   // 灰度：pitch 就是 stride
+        }
+        case 4 {
+            n = nat.scan_argb(px, w, h, pitch, out, cap)
+        }
+        default {
+            n = nat.scan_rgb24(px, w, h, pitch, out, cap)
+        }
     }
 
     var r = _collect(out, n)

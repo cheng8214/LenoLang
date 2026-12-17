@@ -1202,6 +1202,8 @@ void gen_expr_to(CodeGen* gen, Ast* ast, int dst) {
                         emit_getglobal_to(gen, dst, ref->index, ast->line);
                     } else if (ref->kind == SYM_UPVALUE) {
                         emit_getupval_to(gen, dst, ref->index, ast->line);
+                    } else if (ref->kind == SYM_MODULE) {
+                        reg_encode_iABx(gen->chunk, OP_GET_MODULE_VAR, dst, ref->index, ast->line);
                     } else {
                         emit_loadnil_to(gen, dst, ast->line);
                     }
@@ -1870,6 +1872,8 @@ void gen_unary(CodeGen* gen, Ast* ast, int dst) {
                     emit_getglobal_to(gen, slot, ref->index, ast->line);
                 } else if (ref->kind == SYM_UPVALUE) {
                     emit_getupval_to(gen, slot, ref->index, ast->line);
+                } else if (ref->kind == SYM_MODULE) {
+                    reg_encode_iABx(gen->chunk, OP_GET_MODULE_VAR, slot, ref->index, ast->line);
                 } else {
                     emit_loadnil_to(gen, slot, ast->line);
                 }
@@ -1892,6 +1896,8 @@ void gen_unary(CodeGen* gen, Ast* ast, int dst) {
                     emit_setglobal(gen, slot, ref->index, ast->line);
                 } else if (ref->kind == SYM_UPVALUE) {
                     emit_setupval(gen, slot, ref->index, ast->line);
+                } else if (ref->kind == SYM_MODULE) {
+                    reg_encode_iABx(gen->chunk, OP_SET_MODULE_VAR, slot, ref->index, ast->line);
                 }
                 reg_free(gen, slot);
             }

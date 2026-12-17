@@ -23,5 +23,8 @@ main() {
     string r4 = mod.parse("hello world")
     assert_eq(r4, "")
 
+    // 测试5: 模块变量的 ++ / --（前后缀均覆盖）
+    assert_eq(mod.incdecTest(), 11212)
+
     print("test_module_var_assign passed")
 }

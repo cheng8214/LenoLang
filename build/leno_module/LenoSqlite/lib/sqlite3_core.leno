@@ -181,40 +181,44 @@ thread_local sqlite3 g_lib = null
 //   因此顺序错了也不会拿到"能加载但行为诡异"的库。
 export func lib(): sqlite3 {
     if g_lib == null {
-        if _os() == "windows" {
-            try {
-                g_lib = ffi.load("win/sqlite3.dll")
-            } catch e {
-                g_lib = ffi.load("sqlite3.dll")          // 兼容旧布局（库还平铺在 lib/ 的版本）
-            }
-        } else if _os() == "android" {
-            // Android 两条路，顺序有讲究：
-            //   1. 模块内 `android/<abi>/libsqlite3.so` —— 只有模块目录**真的存在于设备上**时才有意义
-            //      （当前 VM 不做运行时 import 解析，模块是编译期内联的 ⇒ 设备上通常没有这个目录，
-            //       这一步基本会失败，留着是为了将来支持运行时加载模块）
-            //   2. `libsqlite3.so` 裸名 —— **APK 上真正生效的那条**：打包器按 ABI 把库落到
-            //      /data/app/.../lib/<abi>/，与 libleno.so 同目录，dlopen 按裸名直接命中。
-            //      ⚠ 不能拼绝对路径：android linker 的 namespace 只允许"白名单库名 / 自己 lib 目录"，
-            //        拼出来的路径反而会被拒。
-            //      ⚠ 系统自带的 /system/lib64/libsqlite.so 是**另一个库名**，而且不在
-            //        public.libraries.txt 白名单 ⇒ 无论按名还是按路径都 dlopen 不了。
-            try {
-                g_lib = ffi.load("android/" + abiDir() + "/libsqlite3.so")
-            } catch e1 {
-                g_lib = ffi.load("libsqlite3.so")
-            }
-        } else {
-            // POSIX 桌面：模块自带 → 旧布局 → 系统 soname → 系统链接名
-            try {
-                g_lib = ffi.load("linux/sqlite3.so")
-            } catch e1 {
+        switch _os() {
+            case "windows" {
                 try {
-                    g_lib = ffi.load("sqlite3.so")              // 兼容旧布局
-                } catch e2 {
+                    g_lib = ffi.load("win/sqlite3.dll")
+                } catch e {
+                    g_lib = ffi.load("sqlite3.dll")          // 兼容旧布局（库还平铺在 lib/ 的版本）
+                }
+            }
+            case "android" {
+                // Android 两条路，顺序有讲究：
+                //   1. 模块内 `android/<abi>/libsqlite3.so` —— 只有模块目录**真的存在于设备上**时才有意义
+                //      （当前 VM 不做运行时 import 解析，模块是编译期内联的 ⇒ 设备上通常没有这个目录，
+                //       这一步基本会失败，留着是为了将来支持运行时加载模块）
+                //   2. `libsqlite3.so` 裸名 —— **APK 上真正生效的那条**：打包器按 ABI 把库落到
+                //      /data/app/.../lib/<abi>/，与 libleno.so 同目录，dlopen 按裸名直接命中。
+                //      ⚠ 不能拼绝对路径：android linker 的 namespace 只允许"白名单库名 / 自己 lib 目录"，
+                //        拼出来的路径反而会被拒。
+                //      ⚠ 系统自带的 /system/lib64/libsqlite.so 是**另一个库名**，而且不在
+                //        public.libraries.txt 白名单 ⇒ 无论按名还是按路径都 dlopen 不了。
+                try {
+                    g_lib = ffi.load("android/" + abiDir() + "/libsqlite3.so")
+                } catch e1 {
+                    g_lib = ffi.load("libsqlite3.so")
+                }
+            }
+            default {
+                // POSIX 桌面：模块自带 → 旧布局 → 系统 soname → 系统链接名
+                try {
+                    g_lib = ffi.load("linux/sqlite3.so")
+                } catch e1 {
                     try {
-                        g_lib = ffi.load("libsqlite3.so.0")     // 发行版运行时 soname（不需要 -dev 包）
-                    } catch e3 {
-                        g_lib = ffi.load("libsqlite3.so")       // 部分系统的链接名
+                        g_lib = ffi.load("sqlite3.so")              // 兼容旧布局
+                    } catch e2 {
+                        try {
+                            g_lib = ffi.load("libsqlite3.so.0")     // 发行版运行时 soname（不需要 -dev 包）
+                        } catch e3 {
+                            g_lib = ffi.load("libsqlite3.so")       // 部分系统的链接名
+                        }
                     }
                 }
             }

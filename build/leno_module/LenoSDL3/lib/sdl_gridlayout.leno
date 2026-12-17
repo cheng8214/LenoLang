@@ -252,17 +252,21 @@ export struct GridLayout impl Widget, HitTest, Tickable, Visible {
                         // 约束不超过格子
                         if iw > cw { iw = cw }
                         if ih > ch { ih = ch }
-                        if align == 1 {
-                            // 居中
-                            ix = startX + (cw - iw) / 2.0
-                            iy = startY + (ch - ih) / 2.0
-                        } else if align == 2 {
-                            // 右下
-                            ix = startX + cw - iw
-                            iy = startY + ch - ih
-                        } else {
-                            // 左上
-                            ix = startX; iy = startY
+                        switch align {
+                            case 1 {
+                                // 居中
+                                ix = startX + (cw - iw) / 2.0
+                                iy = startY + (ch - ih) / 2.0
+                            }
+                            case 2 {
+                                // 右下
+                                ix = startX + cw - iw
+                                iy = startY + ch - ih
+                            }
+                            default {
+                                // 左上
+                                ix = startX; iy = startY
+                            }
                         }
                     }
                     c.set_pos(ix, iy)

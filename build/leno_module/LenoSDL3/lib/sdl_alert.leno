@@ -51,14 +51,19 @@ export struct Alert impl Widget, HitTest, Visible {
     // 四套预设（浅色界面）
     pri func applyKind(int k) {
         kind = k
-        if k == Alert.KIND_INFO {
-            bg = #EFF6FFFF; bd = #BFDBFEFF; ac = #1D4ED8FF
-        } else if k == Alert.KIND_WARN {
-            bg = #FFF8E1FF; bd = #F5C77EFF; ac = #B54708FF
-        } else if k == Alert.KIND_DANGER {
-            bg = #FEF2F2FF; bd = #FECACAFF; ac = #B42318FF
-        } else {
-            bg = #ECFDF3FF; bd = #A6F4C5FF; ac = #027A48FF
+        switch k {
+            case Alert.KIND_INFO {
+                bg = #EFF6FFFF; bd = #BFDBFEFF; ac = #1D4ED8FF
+            }
+            case Alert.KIND_WARN {
+                bg = #FFF8E1FF; bd = #F5C77EFF; ac = #B54708FF
+            }
+            case Alert.KIND_DANGER {
+                bg = #FEF2F2FF; bd = #FECACAFF; ac = #B42318FF
+            }
+            default {
+                bg = #ECFDF3FF; bd = #A6F4C5FF; ac = #027A48FF
+            }
         }
     }
     // 左侧色条占用的横向宽度（含与文字的间距 ✓）

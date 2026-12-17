@@ -361,20 +361,24 @@ export func caBundle(): string {
 //     赋值给 clib 变量编译不过 ⇒ 保持懒加载。）
 export func lib(): curl {
     if g_lib == null {
-        if _os() == "windows" {
-            try { g_lib = ffi.load("win/libcurl-x64.dll") }
-            catch e { g_lib = ffi.load("libcurl-x64.dll") }
-        } else if _os() == "android" {
-            try { g_lib = ffi.load("android/" + abi_dir() + "/libcurl.so") }
-            catch e1 {
-                try { g_lib = ffi.load("libcurl.so") }
-                catch e2 { g_lib = ffi.load("libcurl.so.4") }
+        switch _os() {
+            case "windows" {
+                try { g_lib = ffi.load("win/libcurl-x64.dll") }
+                catch e { g_lib = ffi.load("libcurl-x64.dll") }
             }
-        } else {
-            try { g_lib = ffi.load("linux/libcurl.so") }
-            catch e1 {
-                try { g_lib = ffi.load("libcurl.so") }
-                catch e2 { g_lib = ffi.load("libcurl.so.4") }
+            case "android" {
+                try { g_lib = ffi.load("android/" + abi_dir() + "/libcurl.so") }
+                catch e1 {
+                    try { g_lib = ffi.load("libcurl.so") }
+                    catch e2 { g_lib = ffi.load("libcurl.so.4") }
+                }
+            }
+            default {
+                try { g_lib = ffi.load("linux/libcurl.so") }
+                catch e1 {
+                    try { g_lib = ffi.load("libcurl.so") }
+                    catch e2 { g_lib = ffi.load("libcurl.so.4") }
+                }
             }
         }
     }

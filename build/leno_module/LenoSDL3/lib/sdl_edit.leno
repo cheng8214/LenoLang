@@ -4011,16 +4011,21 @@ _drawBorder = opts.get("border", true)
                 int b6 = sp6[1]
                 float dx1 = x + pad + text_width_to(a6) - scrollX
                 float dx2 = x + pad + text_width_to(b6) - scrollX
-                if dek.kind == 0 {
-                    r.setColor(dek.color)
-                    r.fillRect(r.snapX(dx1), r.snapY(ty + textH - 3.0), dx2 - dx1, 1.5)
-                } eif dek.kind == 3 {
-                    draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(ty + textH - 2.5), dek.color)
-                } eif dek.kind == 1 {
-                    r.setColor(theme.withAlpha(dek.color, 40))
-                    r.fillRect(r.snapX(dx1), r.snapY(ty), dx2 - dx1, textH)
-                } else {
-                    r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), r.snapY(ty), dek.color)
+                switch dek.kind {
+                    case 0 {
+                        r.setColor(dek.color)
+                        r.fillRect(r.snapX(dx1), r.snapY(ty + textH - 3.0), dx2 - dx1, 1.5)
+                    }
+                    case 3 {
+                        draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(ty + textH - 2.5), dek.color)
+                    }
+                    case 1 {
+                        r.setColor(theme.withAlpha(dek.color, 40))
+                        r.fillRect(r.snapX(dx1), r.snapY(ty), dx2 - dx1, textH)
+                    }
+                    default {
+                        r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), r.snapY(ty), dek.color)
+                    }
                 }
             }
         }
@@ -4287,17 +4292,22 @@ _drawBorder = opts.get("border", true)
                     var[float, float](dw2, _dh2) = _font.measureString(dln.slice(dc0, b5 - 1))
                     float dx1 = x + pad + gw + dw1 - scrollX
                     float dx2 = x + pad + gw + dw2 - scrollX
-                    if dek.kind == 0 {
-                        r.setColor(dek.color)
-                        r.fillRect(r.snapX(dx1), r.snapY(dy1 + lineHeight - 3.0), dx2 - dx1, 1.5)
-                    } eif dek.kind == 3 {
-                        // 波浪线：贴着基线下方 2.5px 画锯齿
-                        draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(dy1 + lineHeight - 2.5), dek.color)
-                    } eif dek.kind == 1 {
-                        r.setColor(theme.withAlpha(dek.color, 40))
-                        r.fillRect(r.snapX(dx1), dy1, dx2 - dx1, lineHeight)
-                    } else {
-                        r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), dy1, dek.color)
+                    switch dek.kind {
+                        case 0 {
+                            r.setColor(dek.color)
+                            r.fillRect(r.snapX(dx1), r.snapY(dy1 + lineHeight - 3.0), dx2 - dx1, 1.5)
+                        }
+                        case 3 {
+                            // 波浪线：贴着基线下方 2.5px 画锯齿
+                            draw_squiggle(r, r.snapX(dx1), r.snapX(dx2), r.snapY(dy1 + lineHeight - 2.5), dek.color)
+                        }
+                        case 1 {
+                            r.setColor(theme.withAlpha(dek.color, 40))
+                            r.fillRect(r.snapX(dx1), dy1, dx2 - dx1, lineHeight)
+                        }
+                        default {
+                            r.drawText(_font, dek.text, r.snapX(dx1 + 4.0), dy1, dek.color)
+                        }
                     }
                 }
             }

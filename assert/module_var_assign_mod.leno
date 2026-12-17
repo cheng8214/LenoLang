@@ -13,12 +13,23 @@ func _parseWord(): string {
         int b = _g_html.byte(_g_pos)
         if b >= 97 and b <= 122 {
             word = word + strings.char(b)
-            _g_pos = _g_pos + 1
+            _g_pos++
         } else {
             break
         }
     }
     return word
+}
+
+export func incdecTest(): int {
+    _g_pos = 10
+    _g_pos++
+    ++_g_pos
+    _g_pos--
+    --_g_pos
+    int old = _g_pos++
+    int now = ++_g_pos
+    return old * 1000 + now * 100 + _g_pos
 }
 
 export func parse(string html): string {

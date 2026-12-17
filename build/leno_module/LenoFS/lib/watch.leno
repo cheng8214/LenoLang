@@ -197,22 +197,26 @@ func _winPoll(Watcher w): Array[Dict] {
                 // 否则 `exclude` 的前缀匹配（按 `/` 分段）在 Windows 上永远不命中（实测踩到）
                 string rel = strings.replace(bytes.decode_utf16le(nb, 0, nlen), "\\", "/")
                 if not _excluded(w, rel) {
-                    if act == 4 {
-                        // RENAMED_OLD_NAME：先记下，等下一条 NEW_NAME 配成一对
-                        oldName = rel
-                    } else if act == 5 {
-                        // RENAMED_NEW_NAME ⇒ 一条带 old_path 的 rename。
-                        // 原来两条孤立的 "rename" 没法判断"改名/移动"，上层只能猜。
-                        out.add({action: "rename", path: rel, old_path: oldName})
-                        oldName = ""
-                    } else {
-                        var a = "mod"
-                        if act == 1 { a = "add" }
-                        else if act == 2 { a = "del" }
-                        // 目录自身的 mod 是噪声：里面增删文件时 Windows 会同时把父目录标脏，
-                        // 而子项的 add/del 事件已经覆盖了这件事（轮询引擎同样不报目录 mod）。
-                        if a == "mod" and dirs.is_dir(dirs.join(w.root, rel)) { a = "" }
-                        if a != "" { _addEvent(out, pos, a, rel) }
+                    switch act {
+                        case 4 {
+                            // RENAMED_OLD_NAME：先记下，等下一条 NEW_NAME 配成一对
+                            oldName = rel
+                        }
+                        case 5 {
+                            // RENAMED_NEW_NAME ⇒ 一条带 old_path 的 rename。
+                            // 原来两条孤立的 "rename" 没法判断"改名/移动"，上层只能猜。
+                            out.add({action: "rename", path: rel, old_path: oldName})
+                            oldName = ""
+                        }
+                        default {
+                            var a = "mod"
+                            if act == 1 { a = "add" }
+                            else if act == 2 { a = "del" }
+                            // 目录自身的 mod 是噪声：里面增删文件时 Windows 会同时把父目录标脏，
+                            // 而子项的 add/del 事件已经覆盖了这件事（轮询引擎同样不报目录 mod）。
+                            if a == "mod" and dirs.is_dir(dirs.join(w.root, rel)) { a = "" }
+                            if a != "" { _addEvent(out, pos, a, rel) }
+                        }
                     }
                 }
             }

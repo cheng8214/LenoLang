@@ -171,11 +171,14 @@ export func toastRender(Renderer r, float vw, float vh, int wid) {
     float bh = _pillH
     float bx = (vw - bw) / 2.0
     float by = vh - _margin - bh
-    if _pos == TOAST_TOP {
-        by = _margin
-    } else if _pos == TOAST_BOTTOM_RIGHT {
-        bx = vw - _margin - bw
-        by = vh - _margin - bh
+    switch _pos {
+        case TOAST_TOP {
+            by = _margin
+        }
+        case TOAST_BOTTOM_RIGHT {
+            bx = vw - _margin - bw
+            by = vh - _margin - bh
+        }
     }
     if bx < 4.0 { bx = 4.0 }
     if by < 4.0 { by = 4.0 }

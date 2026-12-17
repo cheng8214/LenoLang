@@ -738,17 +738,23 @@ export func queryAll(string path, string sql): Array[Dict] {
         for ncol to i {
             string colName = stmt.columnName(i)
             int colType = stmt.columnType(i)
-            if colType == DataType.INTEGER {
-                row[colName] = stmt.column_int64(i)
-            } else if colType == DataType.FLOAT {
-                row[colName] = stmt.column_double(i)
-            } else if colType == DataType.TEXT {
-                row[colName] = stmt.column_text(i)
-            } else if colType == DataType.BLOB {
-                // BLOB 给字节数（保留旧口径里唯一有意义的那个数字；要内容用 column_blob）
-                row[colName] = stmt.column_bytes(i)
-            } else {
-                row[colName] = null          // SQL NULL ⇒ null（不再伪装成 ""）
+            switch colType {
+                case DataType.INTEGER {
+                    row[colName] = stmt.column_int64(i)
+                }
+                case DataType.FLOAT {
+                    row[colName] = stmt.column_double(i)
+                }
+                case DataType.TEXT {
+                    row[colName] = stmt.column_text(i)
+                }
+                case DataType.BLOB {
+                    // BLOB 给字节数（保留旧口径里唯一有意义的那个数字；要内容用 column_blob）
+                    row[colName] = stmt.column_bytes(i)
+                }
+                default {
+                    row[colName] = null          // SQL NULL ⇒ null（不再伪装成 ""）
+                }
             }
         }
         rows.add(row)
