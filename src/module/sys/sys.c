@@ -1091,7 +1091,7 @@ static void spawn_slot_clear_locked(int i) {
     waitpid((pid_t)s_spawn_slots[i].pid, &st, WNOHANG);   // 已退出的顺手 reap，别积僵尸
     if (s_spawn_slots[i].pin_fd  >= 0) close(s_spawn_slots[i].pin_fd);
     if (s_spawn_slots[i].pout_fd >= 0) close(s_spawn_slots[i].pout_fd);
-    if (s_spawn_slots[i].is_pty and s_spawn_slots[i].pty_fd >= 0) close(s_spawn_slots[i].pty_fd);
+    if (s_spawn_slots[i].is_pty && s_spawn_slots[i].pty_fd >= 0) close(s_spawn_slots[i].pty_fd);
 #endif
     memset(&s_spawn_slots[i], 0, sizeof(s_spawn_slots[i]));
 #ifndef _WIN32
@@ -1304,7 +1304,7 @@ static Value native_kill(int argCount, Value* args) {
     spawn_unlock();
     if (pin_fd  >= 0) close(pin_fd);
     if (pout_fd >= 0) close(pout_fd);
-    if (is_pty and pty_fd >= 0) close(pty_fd);
+    if (is_pty && pty_fd >= 0) close(pty_fd);
 
     int ok = 0;
     int r1 = kill(-pgid, SIGKILL);                       // 整个进程组
@@ -1780,6 +1780,8 @@ static Value native_pipe_write(int argCount, Value* args) {
 }
 
 // 这块字节是否构成**合法 UTF-8**（末尾不完整的字符算合法 —— 它会被槽位的 tail 暂存）
+// 仅 Windows 的编码兜底用到（_WIN32 分支）；POSIX 不编译，免得 -Wunused-function。
+#ifdef _WIN32
 static int bytes_look_utf8(const unsigned char* b, int n) {
     int i = 0;
     while (i < n) {
@@ -1798,6 +1800,7 @@ static int bytes_look_utf8(const unsigned char* b, int n) {
     }
     return 1;
 }
+#endif
 
 // _pipe_read(handle[, max_bytes]) —— 非阻塞读子进程 stdout；暂无数据返回 ""
 static Value native_pipe_read(int argCount, Value* args) {
