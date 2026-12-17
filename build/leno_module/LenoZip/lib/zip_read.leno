@@ -39,7 +39,7 @@ func _find_eocd(string raw): int {
     var i = n - 22
     while i >= lo {
         if bytes.read_u32(raw, i) == 0x06054B50 { return i }
-        i = i - 1
+        i--
     }
     return -1
 }

@@ -989,7 +989,7 @@ _drawBorder = opts.get("border", true)
                 if i < 0 { break }
                 out = out + ln.slice(pos, i - 1) + repl
                 pos = i + needle.len()
-                hit = hit + 1
+                hit++
             }
             if hit > 0 {
                 out = out + ln.slice(pos, ln.len() - 1)
@@ -1666,7 +1666,7 @@ _drawBorder = opts.get("border", true)
             hiStSpans[i] = r.spans
             hiStOut[i] = r.state
             hiStText[i] = lines[i]
-            i = i + 1
+            i++
             // ★ 2026-12-06 修：提前收工必须再确认**下一行文本没变**。
             //   只比 state 会漏掉两类情况（实测：LenoIDE 里新打的中文注释整行不变色）：
             //     ① 行内编辑（insert_text / 键盘输入）只改 lines[]、不走 rebuild_lines ⇒ hiStValid 不减；
@@ -2757,8 +2757,8 @@ _drawBorder = opts.get("border", true)
             var ln = lines[j]
             int ws = txt.leading_ws(ln)
             if ws < ln.len() { return ws }
-            j = j - 1
-            guard = guard + 1
+            j--
+            guard++
         }
         return 0
     }
@@ -3120,7 +3120,7 @@ _drawBorder = opts.get("border", true)
                 m.add(false)
                 if c == "\\" and i + 1 < n {
                     m.add(false)
-                    i = i + 1
+                    i++
                 } eif c == q {
                     q = ""
                 }
@@ -3135,7 +3135,7 @@ _drawBorder = opts.get("border", true)
                     m.add(true)
                 }
             }
-            i = i + 1
+            i++
         }
         return m
     }
@@ -3176,16 +3176,16 @@ _drawBorder = opts.get("border", true)
                     if c == open { depth = depth + 1 }
                     eif c == mate {
                         if depth == 0 { return [li, oc, l2, c2] }
-                        depth = depth - 1
+                        depth--
                     }
                 }
                 c2 = c2 + (if fwd then 1 else -1)
             }
             if fwd {
-                l2 = l2 + 1
+                l2++
                 if l2 < lines.len() { c2 = 0 }
             } else {
-                l2 = l2 - 1
+                l2--
                 if l2 >= 0 { c2 = lines[l2].len() - 1 }
             }
         }
@@ -4485,7 +4485,7 @@ _drawBorder = opts.get("border", true)
                                        r.snapY(ly), bracket_color_at(d2))
                             if bOpen { d2 = d2 + 1 }
                         }
-                        bc = bc + 1
+                        bc++
                     }
                 }
             }

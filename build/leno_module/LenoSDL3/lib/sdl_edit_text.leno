@@ -18,7 +18,7 @@ export func last_sig_char(string ln, int upto): string {
     while i >= 0 {
         var c = ln[i]
         if c != " " and c != "\t" { return c }
-        i = i - 1
+        i--
     }
     return ""
 }

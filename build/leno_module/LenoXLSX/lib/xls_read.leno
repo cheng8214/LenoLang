@@ -91,7 +91,7 @@ export struct Ole {
         while cur >= 0 and cur < fat.len() and guard < 1000000 {
             ch.add(cur)
             cur = fat[cur]
-            guard = guard + 1
+            guard++
         }
         Array[string] parts = []
         var i = 0
@@ -118,7 +118,7 @@ export struct Ole {
         while cur >= 0 and cur < miniFat.len() and guard < 1000000 {
             ch.add(cur)
             cur = miniFat[cur]
-            guard = guard + 1
+            guard++
         }
         Array[string] parts = []
         int mn = mini.byte_len()
@@ -176,7 +176,7 @@ export struct Ole {
                 if v != 0xFFFFFFFF and v != 0xFFFFFFFE { fatSecs.add(v) }
             }
             cur = bytes.read_u32(sec, ssz - 4)
-            guard = guard + 1
+            guard++
         }
         if nFat > 0 and fatSecs.len() > nFat { fatSecs = fatSecs[0 : nFat - 1] }
 
@@ -342,7 +342,7 @@ func _parseSst(string wb, Array[int] rOff, Array[int] rId, Array[int] rLen, int 
         acc = acc + rLen[blk]
         bounds.add(acc)
         first = false
-        blk = blk + 1
+        blk++
     }
     Array[int] data = chunks.join("").to_bytes()
     Array[string] out = []
@@ -390,7 +390,7 @@ func _parseSst(string wb, Array[int] rOff, Array[int] rId, Array[int] rLen, int 
             if need > 0 {
                 if pos >= data.len() { break }
                 high = (data[pos] & 1) != 0      // 新块的头 1 字节：重置 fHighByte
-                pos = pos + 1
+                pos++
             }
         }
         out.add(parts.join(""))

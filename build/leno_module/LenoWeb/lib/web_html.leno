@@ -255,7 +255,7 @@ func _parseTagName(_ParseCtx ctx): string {
         int b = ctx.html.byte(p)
         if _isAlphaNum(b) or b == 45 or b == 95 {
             if b >= 65 and b <= 90 { has_upper = 1 }
-            p = p + 1
+            p++
         } else {
             break
         }
@@ -310,7 +310,7 @@ func _parseAttrs(_ParseCtx ctx): Dict[string, string] {
                 break
             }
             if ch >= 65 and ch <= 90 { name_upper = 1 }
-            np = np + 1
+            np++
         }
         if np <= name_start {
             ctx.pos = ctx.pos + 1
@@ -358,7 +358,7 @@ func _parseAttrs(_ParseCtx ctx): Dict[string, string] {
                     if _isSpace(ch) or ch == 62 or ch == 47 {
                         break
                     }
-                    vp = vp + 1
+                    vp++
                 }
                 if vp > vstart {
                     val = strings.byte_slice(ctx.html, vstart, vp - 1)
@@ -524,33 +524,33 @@ func _decodeEntities(string text): string {
         int b = text.byte(i)
         if b == 38 {
             int savePos = i
-            i = i + 1
+            i++
             if i < len and text.byte(i) == 35 {
-                i = i + 1
+                i++
                 int codepoint = 0
                 if i < len and (text.byte(i) == 120 or text.byte(i) == 88) {
-                    i = i + 1
+                    i++
                     while i < len {
                         int ch = text.byte(i)
                         if ch == 59 {
-                            i = i + 1
+                            i++
                             break
                         }
                         int d = _hexDigit(ch)
                         if d < 0 { break }
                         codepoint = codepoint * 16 + d
-                        i = i + 1
+                        i++
                     }
                 } else {
                     while i < len {
                         int ch = text.byte(i)
                         if ch == 59 {
-                            i = i + 1
+                            i++
                             break
                         }
                         if ch >= 48 and ch <= 57 {
                             codepoint = codepoint * 10 + (ch - 48)
-                            i = i + 1
+                            i++
                         } else {
                             break
                         }
@@ -568,14 +568,14 @@ func _decodeEntities(string text): string {
                 while i < len {
                     int ch = text.byte(i)
                     if ch == 59 {
-                        i = i + 1
+                        i++
                         break
                     }
                     if ch == 38 or _isSpace(ch) or ch == 60 or ch == 62 {
                         break
                     }
                     name_bytes.add(ch)
-                    i = i + 1
+                    i++
                 }
                 string name = strings.from_bytes(name_bytes)
                 string decoded = _namedEntity(name)
@@ -588,7 +588,7 @@ func _decodeEntities(string text): string {
             }
         } else {
             result_bytes.add(b)
-            i = i + 1
+            i++
         }
     }
     return strings.from_bytes(result_bytes)
@@ -1145,7 +1145,7 @@ func _removeRec(HtmlNode node, Array[SelectorPart] sels, int matchIdx, bool allo
         if _matchSimple(child, sel) {
             if lastSeg {
                 // 匹配到选择器链末尾：删除该节点
-                removed = removed + 1
+                removed++
             } else {
                 // 匹配到中间段：进入 child 内部匹配下一段。
                 // 下一段是否要求"直接子"决定后续递归能否深入非匹配节点的后代
@@ -1315,7 +1315,7 @@ func _parseSimple(string selector): SelectorPart {
         int b = selector.byte(i)
         if _isAlphaNum(b) or b == 42 or b == 45 or b == 95 {
             r.tag = r.tag + strings.char(b)
-            i = i + 1
+            i++
         } else {
             break
         }
@@ -1324,7 +1324,7 @@ func _parseSimple(string selector): SelectorPart {
     while i < slen {
         int b = selector.byte(i)
         if b == 46 {
-            i = i + 1
+            i++
             // ★ 2026-10-03 收编：类名先收字节，循环后物化 ✓（选择器 token 很短，收益有限但口径统一）
             Array[int] cls_bytes = []
             while i < slen {
@@ -1333,11 +1333,11 @@ func _parseSimple(string selector): SelectorPart {
                     break
                 }
                 cls_bytes.add(ch)
-                i = i + 1
+                i++
             }
             r.classes.add(strings.from_bytes(cls_bytes))
         } else if b == 35 {
-            i = i + 1
+            i++
             // ★ 2026-10-03 收编：id 先收字节，循环后物化 ✓
             Array[int] id_bytes = []
             while i < slen {
@@ -1346,11 +1346,11 @@ func _parseSimple(string selector): SelectorPart {
                     break
                 }
                 id_bytes.add(ch)
-                i = i + 1
+                i++
             }
             r.id = strings.from_bytes(id_bytes)
         } else if b == 91 {
-            i = i + 1
+            i++
             // ★ 2026-10-03 收编：属性名先收字节，循环后物化 ✓
             Array[int] attr_name_bytes = []
             while i < slen {
@@ -1361,7 +1361,7 @@ func _parseSimple(string selector): SelectorPart {
                     break
                 }
                 attr_name_bytes.add(ch)
-                i = i + 1
+                i++
             }
             r.attrName = strings.from_bytes(attr_name_bytes)
             r.hasAttr = true
@@ -1370,7 +1370,7 @@ func _parseSimple(string selector): SelectorPart {
                 int op = selector.byte(i)
                 if op == 61 {
                     // =
-                    i = i + 1
+                    i++
                 } else if op == 94 and i + 1 < slen and selector.byte(i + 1) == 61 {
                     // ^=
                     r.attrOp = "^="
@@ -1399,24 +1399,24 @@ func _parseSimple(string selector): SelectorPart {
                     Array[int] attr_val_bytes = []
                     // 跳过 '=' 后的空白
                     while i < slen and _isSpace(selector.byte(i)) {
-                        i = i + 1
+                        i++
                     }
                     if i < slen {
                         int q = selector.byte(i)
                         if q == 34 or q == 39 {
                             // 引号包裹的值：读引号内容（遇相同引号结束）
-                            i = i + 1
+                            i++
                             while i < slen {
                                 int ch = selector.byte(i)
                                 if ch == q {
-                                    i = i + 1
+                                    i++
                                     break
                                 }
                                 if ch == 93 {
                                     break
                                 }
                                 attr_val_bytes.add(ch)
-                                i = i + 1
+                                i++
                             }
                         } else {
                             // 无引号：读到 ] 或空白为止
@@ -1426,7 +1426,7 @@ func _parseSimple(string selector): SelectorPart {
                                     break
                                 }
                                 attr_val_bytes.add(ch)
-                                i = i + 1
+                                i++
                             }
                         }
                     }
@@ -1434,11 +1434,11 @@ func _parseSimple(string selector): SelectorPart {
                 }
             }
             if i < slen and selector.byte(i) == 93 {
-                i = i + 1
+                i++
             }
         } else if b == 58 {
             // 伪类：可叠加（`:not(.a):first-child`）⇒ 追加到数组，而不是覆盖单个字段
-            i = i + 1
+            i++
             Array[int] pseudo_bytes = []
             while i < slen {
                 int ch = selector.byte(i)
@@ -1446,12 +1446,12 @@ func _parseSimple(string selector): SelectorPart {
                     break
                 }
                 pseudo_bytes.add(ch)
-                i = i + 1
+                i++
             }
             string pname = strings.from_bytes(pseudo_bytes)
             string parg = ""
             if i < slen and selector.byte(i) == 40 {
-                i = i + 1
+                i++
                 // 参数里可能有**嵌套括号**（`:not(:nth-child(2))`、`:has(a:not(.b))`）
                 // ⇒ 必须按括号配平收，只认第一个 ')' 会把参数截断成半截选择器。
                 Array[int] arg_bytes = []
@@ -1459,16 +1459,16 @@ func _parseSimple(string selector): SelectorPart {
                 while i < slen {
                     int ch = selector.byte(i)
                     if ch == 40 {
-                        depth = depth + 1
+                        depth++
                     } else if ch == 41 {
-                        depth = depth - 1
+                        depth--
                         if depth == 0 {
-                            i = i + 1
+                            i++
                             break
                         }
                     }
                     arg_bytes.add(ch)
-                    i = i + 1
+                    i++
                 }
                 parg = strings.from_bytes(arg_bytes)
             }
@@ -1500,21 +1500,21 @@ func _splitSelector(string selector): Array[SelectorPart] {
     while i < slen {
         int b = selector.byte(i)
         if b == 91 {   // '[' 进入属性选择器
-            bracketDepth = bracketDepth + 1
+            bracketDepth++
             current_bytes.add(b)
-            i = i + 1
+            i++
         } else if b == 93 {   // ']' 离开属性选择器
             if bracketDepth > 0 { bracketDepth = bracketDepth - 1 }
             current_bytes.add(b)
-            i = i + 1
+            i++
         } else if b == 40 and bracketDepth == 0 {   // '('
-            parenDepth = parenDepth + 1
+            parenDepth++
             current_bytes.add(b)
-            i = i + 1
+            i++
         } else if b == 41 and bracketDepth == 0 {   // ')'
             if parenDepth > 0 { parenDepth = parenDepth - 1 }
             current_bytes.add(b)
-            i = i + 1
+            i++
         } else if (b == 62 or b == 43 or b == 126) and bracketDepth == 0 and parenDepth == 0 {
             // '>' / '+' / '~'：组合器（其后可能还有空格，不能把 pendingComb 冲掉）
             string seg = strings.from_bytes(current_bytes)
@@ -1523,7 +1523,7 @@ func _splitSelector(string selector): Array[SelectorPart] {
                 parts.add(_partWithComb(seg, pendingComb))
             }
             pendingComb = strings.char(b)
-            i = i + 1
+            i++
         } else if _isSpace(b) and bracketDepth == 0 and parenDepth == 0 {
             string seg = strings.from_bytes(current_bytes)
             current_bytes = []
@@ -1531,10 +1531,10 @@ func _splitSelector(string selector): Array[SelectorPart] {
                 parts.add(_partWithComb(seg, pendingComb))
                 pendingComb = " "     // 空白分隔 = 后代（只在真的收了一段后才复位）
             }
-            i = i + 1
+            i++
         } else {
             current_bytes.add(b)
-            i = i + 1
+            i++
         }
     }
 
@@ -1562,7 +1562,7 @@ func _hasWord(string str, string word): bool {
     int slen = str.byte_len()
     while i < slen {
         while i < slen and _isSpace(str.byte(i)) {
-            i = i + 1
+            i++
         }
         // ★ 2026-10-03 收编：词先收字节，循环后物化 ✓
         Array[int] w_bytes = []
@@ -1572,7 +1572,7 @@ func _hasWord(string str, string word): bool {
                 break
             }
             w_bytes.add(b)
-            i = i + 1
+            i++
         }
         if strings.from_bytes(w_bytes) == word {
             return true
@@ -1680,11 +1680,11 @@ func _childStats(HtmlNode parent, int childIdx, HtmlNode node): Array[int] {
     for parent.children.len() to i {
         HtmlNode c = parent.children[i]
         if not c.isElement() { continue }
-        elemTotal = elemTotal + 1
+        elemTotal++
         bool sameType = (c.tag == node.tag)
         if sameType { typeTotal = typeTotal + 1 }
         if i < childIdx {
-            elemIdx = elemIdx + 1
+            elemIdx++
             if sameType { typeIdx = typeIdx + 1 }
         }
     }

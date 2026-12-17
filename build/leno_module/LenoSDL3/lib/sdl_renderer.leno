@@ -1362,13 +1362,13 @@ const BX_TEX    = 4   // 批处理文字纹理
         bool ok = true
         if bxFill != null and bxFillN > 0 {
             if not _lib.SDL_RenderFillRects(handle, bxFill, bxFillN) { ok = false }
-            _gFillSubmits = _gFillSubmits + 1
+            _gFillSubmits++
             _gFillBatched = _gFillBatched + bxFillN
             bxFillN = 0
         }
         if bxOut != null and bxOutN > 0 {
             if not _lib.SDL_RenderRects(handle, bxOut, bxOutN) { ok = false }
-            _gOutSubmits = _gOutSubmits + 1
+            _gOutSubmits++
             _gOutBatched = _gOutBatched + bxOutN
             bxOutN = 0
         }
@@ -1391,13 +1391,13 @@ const BX_TEX    = 4   // 批处理文字纹理
                 float l2y = bxLine[o1 + 3]
                 if not lineAA(l1x, l1y, l2x, l2y) {
                     if not emitLine(l1x, l1y, l2x, l2y) { ok = false }
-                    i = i + 1
+                    i++
                     continue
                 }
                 if ltex == null { ltex = lineTex() }
                 if ltex == null {   // 剖面纹理建不出来 ⇒ 回退硬线（不影响功能 ✓）
                     if not emitLine(l1x, l1y, l2x, l2y) { ok = false }
-                    i = i + 1
+                    i++
                     continue
                 }
                 // ★ 2026-12-16：连续斜线段的顶点生成整段交给 sdl3_native.aa_lines_run
@@ -1410,11 +1410,11 @@ const BX_TEX    = 4   // 批处理文字纹理
                 } else {
                     // 兜底（谓词口径漂移时防死循环）：按硬线画掉这一条
                     if not emitLine(l1x, l1y, l2x, l2y) { ok = false }
-                    i = i + 1
+                    i++
                 }
             }
             if av != null { ffi.free(av) }
-            _gLineSubmits = _gLineSubmits + 1
+            _gLineSubmits++
             _gLineBatched = _gLineBatched + _bxLineN
             _bxLineN = 0
         }
@@ -1464,7 +1464,7 @@ const BX_TEX    = 4   // 批处理文字纹理
             nat.tex_batch_verts(verts, idxPtr, entries, count)
             // 构建索引指针
             _texIdxLastCount = idxCount          // 供 _dbgTexIdxCount 回归用
-            _gTexSubmits = _gTexSubmits + 1
+            _gTexSubmits++
             _gTexBatched = _gTexBatched + count
             _lib.SDL_RenderGeometry(handle, curTex, verts, vcnt, idxPtr, idxCount)
             i = j

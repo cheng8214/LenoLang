@@ -89,7 +89,7 @@ func _sort_files() {
         int j = i - 1
         while j >= 0 and _str_less(kcur, dirs.basename(g_fpAll[j]).to_lower()) {
             g_fpAll[j + 1] = g_fpAll[j]
-            j = j - 1
+            j--
         }
         g_fpAll[j + 1] = cur
     }

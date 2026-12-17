@@ -72,7 +72,7 @@ export func is_number(string s): bool {
     int i = 0
     while (i < t.len()) {
         if strings.find("0123456789", strings.slice(t, i, i)) < 0 { return false }
-        i = i + 1
+        i++
     }
     return true
 }
@@ -92,7 +92,7 @@ export func first_int_in(string s, int def): int {
         } else if started {
             break
         }
-        i = i + 1
+        i++
     }
     if digits == "" { return def }
     return _int(digits)
@@ -224,7 +224,7 @@ export func unescape_mount(string s): string {
             }
         }
         out.add(by[i])
-        i = i + 1
+        i++
     }
     return strings.from_bytes(out)
 }
@@ -576,7 +576,7 @@ export func percent_decode(string s): string {
             }
         }
         out = out + c
-        i = i + 1
+        i++
     }
     return out
 }
@@ -595,7 +595,7 @@ export func percent_encode(string s): string {
         } else {
             out = out + "%" + _hex_digit(b / 16) + _hex_digit(b % 16)
         }
-        i = i + 1
+        i++
     }
     return out
 }
@@ -722,7 +722,7 @@ export func decode_utf16le(Array[int] by, int from, int maxUnits): string {
         if maxUnits > 0 and units >= maxUnits { break }
         if bytes.read_u16(by, i) == 0 { break }     // NUL 单元 = 字符串结束
         i = i + 2
-        units = units + 1
+        units++
     }
     int nb = i - from
     if nb <= 0 { return "" }

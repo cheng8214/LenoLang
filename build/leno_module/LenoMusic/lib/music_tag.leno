@@ -241,7 +241,7 @@ func read_mp3(string path): TagInfo {
         int pos = 0
         int guard = 0
         while guard < 512 {
-            guard = guard + 1
+            guard++
             if pos + 10 > body.byte_len() { break }
             string id = body.byte_slice(pos, pos + 3)
             if byte_of(body, pos) == 0 { break }             // padding 开始
@@ -256,7 +256,7 @@ func read_mp3(string path): TagInfo {
                 if content.byte_len() > 4 {
                     int i = 4
                     while i < content.byte_len() and byte_of(content, i) != 0 { i = i + 1 }
-                    i = i + 1
+                    i++
                     if i < content.byte_len() { t.lyric = content.byte_slice(i, content.byte_len() - 1) }
                 }
             }
@@ -342,7 +342,7 @@ func flac_map(File r): FlacMap {
     int pos = 4
     int guard = 0
     while guard < 256 {
-        guard = guard + 1
+        guard++
         if r.seek(pos, "set") != 0 { break }
         var hd = flac_read_head(r)
         if hd.len() < 3 { break }
@@ -398,7 +398,7 @@ func embed_flac(string path, string title, string artist, string coverPath, stri
         int ki = 0
         while ki < m.keepLen.len() {
             keepTotal = keepTotal + 4 + m.keepLen[ki]
-            ki = ki + 1
+            ki++
         }
         int baseLen = 4 + keepTotal + newInner      // 不含 padding 的文件头总长（含 "fLaC" 4 字节）
         // ★ 见 MAX_META 的说明：元数据区一旦超 4 MiB，Windows 上整首打不开 ⇒ 宁可不动文件
@@ -423,7 +423,7 @@ func embed_flac(string path, string title, string artist, string coverPath, stri
             while i < m.keepType.len() {
                 r.seek(m.keepOff[i], "set")
                 area = area + flac_block(false, m.keepType[i], r.read(m.keepLen[i]))
-                i = i + 1
+                i++
             }
             area = area + flac_block(false, 4, vc)
             if hasPic { area = area + flac_block(false, 6, pic) }
@@ -457,7 +457,7 @@ func embed_flac(string path, string title, string artist, string coverPath, stri
         while k < m.keepType.len() {
             r.seek(m.keepOff[k], "set")
             w2.write(flac_block(false, m.keepType[k], r.read(m.keepLen[k])))
-            k = k + 1
+            k++
         }
         w2.write(flac_block(false, 4, vc))
         if hasPic { w2.write(flac_block(false, 6, pic)) }
@@ -502,7 +502,7 @@ func fix_flac_last(string path) {
         int pos = 4
         int guard = 0
         while guard < 256 {
-            guard = guard + 1
+            guard++
             if f.seek(pos, "set") != 0 { break }
             string h = f.read(4)
             if h.byte_len() < 4 { break }
@@ -541,7 +541,7 @@ func read_flac(string path): TagInfo {
         int pos = 4
         int guard = 0
         while guard < 256 {
-            guard = guard + 1
+            guard++
             if f.seek(pos, "set") != 0 { break }
             var hd = flac_read_head(f)
             if hd.len() < 3 { break }
@@ -571,7 +571,7 @@ func read_flac(string path): TagInfo {
                         eif key == "LYRICS" or key == "UNSYNCEDLYRICS" { t.lyric = val }
                     }
                     p = p + elen
-                    c = c + 1
+                    c++
                 }
             } eif typ == 6 and ln > 0 and ln < 16777216 {
                 // type(4) + mimeLen(4) + mime + descLen(4) + desc + w/h/depth/colors(16) + dataLen(4) + data

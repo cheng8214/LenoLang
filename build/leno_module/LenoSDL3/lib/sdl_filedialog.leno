@@ -76,7 +76,7 @@ func _dispatch(Ptr[u8] userdata, Ptr[u8] filelist, int filter) {
             Ptr[u8] p = ffi.read_ptr(filelist, i * 8)   // 64 位下每个指针 8 字节
             if p == null { break }
             out.add(ffi.read_string(p, 0))
-            i = i + 1
+            i++
         }
     }
     // 释放本次对话框分配的过滤器内存（必须在回调里，SDL 仍持有 filelist 期间释放安全）
@@ -156,7 +156,7 @@ func _buildFilters(Dict opts): Ptr[u8] {
             ffi.write_ptr(arr, i * 16, nb)
             ffi.write_ptr(arr, i * 16 + 8, pb)
             _filterMem.add(nb); _filterMem.add(pb)
-            i = i + 1
+            i++
         }
         return arr
     }

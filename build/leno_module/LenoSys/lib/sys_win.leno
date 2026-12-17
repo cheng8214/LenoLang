@@ -625,9 +625,9 @@ func _sortByTimeDesc(Array[string] paths, Array[int] mts) {
                 mts[j] = tt2
                 mts[j + 1] = tt
             }
-            j = j + 1
+            j++
         }
-        i = i + 1
+        i++
     }
 }
 
@@ -637,7 +637,7 @@ func _cap(Array[string] src, int max): Array[string] {
     int i = 0
     while (i < src.len() and i < max) {
         out.add(src[i])
-        i = i + 1
+        i++
     }
     return out
 }

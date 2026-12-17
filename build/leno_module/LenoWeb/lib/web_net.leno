@@ -934,7 +934,7 @@ export func getWithRetry(string url, int retries, int delayMs): Response {
     Response r = c.get(url)
     int attempt = 0
     while not r.ok() and attempt < retries {
-        attempt = attempt + 1
+        attempt++
         sleep(delayMs)
         r = c.get(url)
     }
@@ -948,7 +948,7 @@ export func postWithRetry(string url, string body, int retries, int delayMs): Re
     Response r = c.post(url, body)
     int attempt = 0
     while not r.ok() and attempt < retries {
-        attempt = attempt + 1
+        attempt++
         sleep(delayMs)
         r = c.post(url, body)
     }
@@ -1360,15 +1360,15 @@ export func fetchAll(Array[string] urls, int concurrency = 8, string userAgent =
             out.add(bad)
         } else {
             jobs.add(j0)
-            alive = alive + 1
+            alive++
         }
-        nextIdx = nextIdx + 1
+        nextIdx++
     }
     // 主循环：驱动 → 收完成消息 → 立刻补入新请求（保持满并发）。
     // 终止性由每条请求的 TIMEOUT_MS 保证（外面还有 guard 兜底）。
     int guard = 0
     while alive > 0 and guard < 1000000 {
-        guard = guard + 1
+        guard++
         core.multiPerform(multi, runningP)
         for 0:100000 to _ {
             Ptr[u8] msg = core.multiInfoRead(multi, msgsP)
@@ -1382,7 +1382,7 @@ export func fetchAll(Array[string] urls, int concurrency = 8, string userAgent =
             out.add(_finishJob(j, res))
             _freeJob(j)
             jobs.remove(jobIdx)
-            alive = alive - 1
+            alive--
             if nextIdx < n {
                 _MultiJob nj = _startJob(multi, nextIdx, urls[nextIdx], userAgent, proxy, timeoutMs)
                 if nj.handle == null {
@@ -1394,9 +1394,9 @@ export func fetchAll(Array[string] urls, int concurrency = 8, string userAgent =
                     out.add(bad)
                 } else {
                     jobs.add(nj)
-                    alive = alive + 1
+                    alive++
                 }
-                nextIdx = nextIdx + 1
+                nextIdx++
             }
         }
         if alive == 0 { break }

@@ -150,7 +150,7 @@ export func info_json(int cap): string {
         ffi.free(outp)
         ffi.free(buf)
         if rc < 0 { want = 0 - rc } else { break }
-        round = round + 1
+        round++
     }
     return ""
 }

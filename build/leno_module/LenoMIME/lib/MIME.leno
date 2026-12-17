@@ -80,14 +80,14 @@ func _extOfPath(string path): string {
     int i = 0
     while i < name.len() {
         if name[i] == "\\" or name[i] == "/" { slash = i }
-        i = i + 1
+        i++
     }
     if slash >= 0 { name = strings.slice(name, slash + 1, name.len() - 1) }
     int dot = -1
     i = 0
     while i < name.len() {
         if name[i] == "." { dot = i }
-        i = i + 1
+        i++
     }
     if dot < 0 or dot + 1 >= name.len() { return "" }
     return strings.to_lower(strings.slice(name, dot + 1, name.len() - 1))

@@ -642,7 +642,7 @@ export struct Database {
                 exec("ROLLBACK")
                 return res.err[int](r.code, "第 " + _str(n + 1) + " 条插入失败：" + r.msg)
             }
-            n = n + 1
+            n++
         }
 
         var cr = execResult("COMMIT")

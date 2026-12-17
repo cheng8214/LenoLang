@@ -57,7 +57,7 @@ export struct Anim {
                     break
                 }
             }
-            guard = guard + 1
+            guard++
         }
         return idx != old
     }

@@ -37,7 +37,7 @@ export struct Sfx {
             int j = idx + 1 + i
             if j >= cnt { j = j - cnt }
             if not pool[j].isPlaying() { chosen = j; break }
-            i = i + 1
+            i++
         }
         if chosen == -1 {
             idx = idx + 1

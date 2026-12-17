@@ -297,7 +297,7 @@ export struct PriorityQueue[T] impl Iterable {
         int last_seq = seqs[n - 1]
         heap.remove(n - 1)
         seqs.remove(n - 1)
-        n = n - 1
+        n--
         if n > 0 {
             heap[0] = last
             seqs[0] = last_seq

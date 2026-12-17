@@ -323,7 +323,7 @@ func _virtTopOf(int parentWid): int {
     int i = _runWids.len() - 1
     while i >= 0 {
         if _virtOn(i) and _virtParentOf(i) == parentWid { return _runWids[i] }
-        i = i - 1
+        i--
     }
     return 0
 }
@@ -454,7 +454,7 @@ func _virtHitTarget(int wid, Event ev): int {
             float ey = y + _float(_runH[i]) * s
             if mx >= x and mx <= ex and my >= y and my <= ey { return _runWids[i] }
         }
-        i = i - 1
+        i--
     }
     return 0
 }
@@ -526,7 +526,7 @@ func _moTopIdx(int wid): int {
     int i = _moWidS.len() - 1
     while i >= 0 {
         if _moWidS[i] == wid { return i }
-        i = i - 1
+        i--
     }
     return -1
 }
@@ -543,7 +543,7 @@ func _moIdxOf(int wid, Widget w): int {
     int i = _moWidS.len() - 1
     while i >= 0 {
         if _moWidS[i] == wid and _moWs[i] == w { return i }
-        i = i - 1
+        i--
     }
     return -1
 }
@@ -578,7 +578,7 @@ func _escStackIdx(int wid): int {
     int i = _escWids.len() - 1
     while i >= 0 {
         if _escWids[i] == wid { return i }
-        i = i - 1
+        i--
     }
     return -1
 }
@@ -605,7 +605,7 @@ func _escRemove(int wid, OverlayDialog d) {
     int k = arr.len() - 1
     while k >= 0 {
         if arr[k] == d { arr.remove(k); return }
-        k = k - 1
+        k--
     }
 }
 
@@ -1244,7 +1244,7 @@ export struct Window {
         //   真正能否合成由父窗口决定（见 `_registerVirtual`：找不到父窗口才置 false）。
         if virt or opts.get("virtual", false) {
             virt = true
-            _virtIdNext = _virtIdNext + 1
+            _virtIdNext++
             _virtID = _virtIdNext
             virtLW = w; virtLH = h
             _w = w; _h = h
@@ -2704,7 +2704,7 @@ pri func _tickDt(int wid): float {
                 int j = k + 1
                 while j < wn {
                     if wz[order[j]] < wz[order[minIdx]] { minIdx = j }
-                    j = j + 1
+                    j++
                 }
                 if minIdx != k {
                     int tmp = order[k]; order[k] = order[minIdx]; order[minIdx] = tmp
@@ -3064,7 +3064,7 @@ pri func _tickDt(int wid): float {
             ev.waitTimeout(timeoutMs)
             if _benchFrames > 0 {
                 _profWaitUs = _profWaitUs + _profAdd(_profW0)
-                _profIters = _profIters + 1
+                _profIters++
             }
             // 兜底：若 waitTimeout 提前返回（实际等待 < 5ms 且无事件），
             // 强制 Sleep 补足，防止事件循环高频空转→CPU 占用异常
@@ -3644,7 +3644,7 @@ pri func _tickDt(int wid): float {
             //   全量重绘（即使画面无任何变化）。新方案仅在延迟到期时（tipRemainingMs()==0）
             //   触发一次重绘以显示 tooltip，等待期间通过 poll 超时挂起，CPU 降至接近 0。
             // [诊断] 本帧"事件轮询 + 派发"耗时
-            _profLoopFrames = _profLoopFrames + 1
+            _profLoopFrames++
             if _benchFrames > 0 {
                 _profEvUs = _profEvUs + _profAdd(_profEv0)
                 _profCursorUs = _profCursorUs + _profCursorTmp
@@ -3714,7 +3714,7 @@ pri func _tickDt(int wid): float {
                     //   兜底（如某些 Windows 版本 SyncWindow 返回后仍有微小延迟），检测到变化
                     //   立即重建 SSAA 纹理并同步根布局。未变化时仅多一次 SDL_GetWindowSize 调用。
                     if _sizeSyncRemaining > 0 {
-                        _sizeSyncRemaining = _sizeSyncRemaining - 1
+                        _sizeSyncRemaining--
                         for _runWids.len() to fi {
                             if _virtOn(fi) { continue }   // 同上：虚拟子窗口尺寸与父窗口无关 ✓
                             SDL_Point fpt = SDL_Point.malloc()
@@ -3841,7 +3841,7 @@ pri func _tickDt(int wid): float {
                     if _benchFrames > 0 {
                         _profDrawUs = _profDrawUs + _int(_float(core.getPerfCounter() - _profT0) * 1000000.0
                                                          / _float(core.getPerfFrequency()))
-                        _profDrawFrames = _profDrawFrames + 1
+                        _profDrawFrames++
                     }
                     if _trOn {
                         int _du = _int(_float(core.getPerfCounter() - _profT0) * 1000000.0
@@ -3867,7 +3867,7 @@ pri func _tickDt(int wid): float {
                         while _trN.len() <= i { _trN.add(0); _trUs.add(0) }
                         _trN[i] = _trN[i] + 1
                         _trUs[i] = _trUs[i] + _profAdd(_tW0)
-                        _trFrames = _trFrames + 1
+                        _trFrames++
                     }
                     // 对话框窗口：首帧渲染完后显示（避免创建时闪现默认背景）
                     // show 后立即 raise，确保对话框在主窗口前面
@@ -3900,7 +3900,7 @@ pri func _tickDt(int wid): float {
 
             // ---- [诊断] LENO_FRAME_TRACE：每秒一行（见循环前那段判读说明）----
             if _trOn {
-                _trIters = _trIters + 1
+                _trIters++
                 int _trNow = core.getTicks()
                 if _trNow >= _trNext {
                     string _trS = "[FRAME] " + _str(_trNow / 1000) + "s iters=" + _str(_trIters)
@@ -3944,7 +3944,7 @@ pri func _tickDt(int wid): float {
             if _benchFrames > 0 {
                 // [诊断] 整个循环体的耗时（与 us_per_frame 对照，判断"未计入"的部分在体内还是体外）
                 _profBodyUs = _profBodyUs + _profAdd(_profBody0)
-                _benchDone = _benchDone + 1
+                _benchDone++
                 if _benchDone >= _benchFrames {
                     int _bus = _int(_float(core.getPerfCounter() - _benchT0) * 1000000.0
                                     / _float(core.getPerfFrequency()))

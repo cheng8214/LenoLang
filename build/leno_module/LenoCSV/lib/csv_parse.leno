@@ -47,18 +47,18 @@ export func parse(string text, string delim): Array[Array[string]] {
                     continue
                 }
                 inQuotes = false
-                i = i + 1
+                i++
                 continue
             }
             field.add(c)                     // 引号内的逗号/换行都算字段内容
-            i = i + 1
+            i++
             continue
         }
 
         if c == 34 and field.len() == 0 {    // 字段开头的引号 ⇒ 进入引号模式
             inQuotes = true
             lineStarted = true
-            i = i + 1
+            i++
             continue
         }
 
@@ -66,7 +66,7 @@ export func parse(string text, string delim): Array[Array[string]] {
             row.add(strings.from_bytes(field))
             field = []
             lineStarted = true
-            i = i + 1
+            i++
             continue
         }
 
@@ -85,7 +85,7 @@ export func parse(string text, string delim): Array[Array[string]] {
 
         field.add(c)
         lineStarted = true
-        i = i + 1
+        i++
     }
 
     // 收尾：文件不以换行结束时，最后一行也要收

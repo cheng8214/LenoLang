@@ -266,7 +266,7 @@ func _hexstr(int v): string {
     var i = tmp.len() - 1
     while i >= 0 {
         rev.add(tmp[i])
-        i = i - 1
+        i--
     }
     return strings.from_bytes(rev)
 }
@@ -410,7 +410,7 @@ func _read_request(Socket c, string carry): Dict {
         while got < clen {
             var more = _read_more(c, t_start)
             if not (more["ok"] as bool) { return {ok: false, req: null, rest: "", err: more["err"] as string} }
-            _pcalls = _pcalls + 1
+            _pcalls++
             string seg = more["data"] as string
             segs.add(seg)
             got = got + seg.byte_len()
@@ -521,7 +521,7 @@ export func handle_conn(Socket c, Dict app, int idle_ms = 300): Dict {
             if app.has("debug") { print("[http] send 失败（连接被对端关闭？）") }
             break
         }
-        count = count + 1
+        count++
         if not keep { break }
     }
     } catch e {
@@ -604,7 +604,7 @@ export func worker_loop(Dict app, Channel conns): int {
         if app.has("debug") {
             print("[http] worker 处理完 fd " + _str(fd) + "（" + _str(times.ms() - t0) + "ms）")
         }
-        handled = handled + 1
+        handled++
     }
     return handled
 }
@@ -657,10 +657,10 @@ export func serve_workers(Dict app, string host, int port, int workers, any entr
                 _write_response(tmp, appmod.status(503, "503 Service Unavailable（连接队列已满）"), false, false)
                 tmp.close()
             }
-            dropped = dropped + 1
+            dropped++
             continue
         }
-        accepted = accepted + 1
+        accepted++
     }
 
     // 收工：每个 worker 一个 -1（Channel 里可能还压着未处理的 fd，先让它们跑完）

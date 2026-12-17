@@ -129,7 +129,7 @@ func _findCI(string s, int from, int until, string needle): int {
             }
         }
         if hit { return i }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -140,7 +140,7 @@ func _tokenAfter(string s, int pos): string {
     int i = pos + 7
     while i < total and _isSpaceByte(_byteAt(s, i)) { i = i + 1 }
     if i >= total or _byteAt(s, i) != 61 { return "" }      // 61 = '='
-    i = i + 1
+    i++
     while i < total and _isSpaceByte(_byteAt(s, i)) { i = i + 1 }
     if i < total {
         int q = _byteAt(s, i)
@@ -151,7 +151,7 @@ func _tokenAfter(string s, int pos): string {
         int b = _byteAt(s, i)
         if not _isTokenByte(b) { break }
         out.add(b)
-        i = i + 1
+        i++
     }
     if out.len() == 0 { return "" }
     return strings.from_bytes(out)

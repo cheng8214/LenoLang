@@ -159,7 +159,7 @@ export struct LinkedList[T] {
         int i = 0
         while i < index {
             curr = curr.next
-            i = i + 1
+            i++
         }
         return curr.data
     }

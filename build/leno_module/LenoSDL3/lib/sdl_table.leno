@@ -1093,7 +1093,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
             } eif "0123456789".find(c) < 0 {
                 break
             }
-            i = i + 1
+            i++
         }
         if i == 0 { return -1.0e18 }
         float v = to_float(t.slice(0, i - 1))

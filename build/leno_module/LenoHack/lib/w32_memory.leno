@@ -396,7 +396,7 @@ export struct MemoryHandle {
                         }
                         string hexDump = strings.join(parts, " ")
                         results.add({base: baseAddr, size: regionSize, protect: protect, hex: hexDump})
-                        regionCount = regionCount + 1
+                        regionCount++
                     }
                 }
 
@@ -457,7 +457,7 @@ export struct MemoryHandle {
                     }
                 }
 
-                scannedRegions = scannedRegions + 1
+                scannedRegions++
                 if regionSize <= 0 { regionSize = 0x1000 }
                 address = baseAddr + regionSize
             }
@@ -512,13 +512,13 @@ export struct MemoryHandle {
                         byteVals.add(_hex_str_to_int(cur))
                         maskVals.add(true)
                     }
-                    fieldCount = fieldCount + 1
+                    fieldCount++
                     cur = ""
                 }
             } else {
                 cur = cur + ch
             }
-            i = i + 1
+            i++
         }
         // 处理最后一个字段
         if cur.len() > 0 {
@@ -529,7 +529,7 @@ export struct MemoryHandle {
                 byteVals.add(_hex_str_to_int(cur))
                 maskVals.add(true)
             }
-            fieldCount = fieldCount + 1
+            fieldCount++
         }
 
         return {bytes: byteVals, mask: maskVals, len: fieldCount}
@@ -596,7 +596,7 @@ export struct MemoryHandle {
                     }
                 }
 
-                scannedRegions = scannedRegions + 1
+                scannedRegions++
                 if regionSize <= 0 { regionSize = 0x1000 }
                 address = baseAddr + regionSize
             }

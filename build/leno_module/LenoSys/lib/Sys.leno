@@ -205,7 +205,7 @@ export func expandEnv(string s): string {
                     string ch = strings.slice(tail, k, k)
                     if strings.find("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", ch) < 0 { break }
                     nm = nm + ch
-                    k = k + 1
+                    k++
                 }
                 used = k
             }
@@ -220,7 +220,7 @@ export func expandEnv(string s): string {
         }
 
         out = out + c
-        i = i + 1
+        i++
     }
     return out
 }

@@ -320,7 +320,7 @@ func _encode(string text, string eccName, int forceVersion, int eci, int forcedM
                 p = p + 2
             } else {
                 bits_push(bits, src[p] - 48, 4)
-                p = p + 1
+                p++
             }
         }
     } else if mode == MODE_ALNUM {
@@ -332,7 +332,7 @@ func _encode(string text, string eccName, int forceVersion, int eci, int forcedM
                 p = p + 2
             } else {
                 bits_push(bits, alnum_index(src[p]), 6)
-                p = p + 1
+                p++
             }
         }
     } else if mode == MODE_KANJI {
@@ -370,7 +370,7 @@ func _encode(string text, string eccName, int forceVersion, int eci, int forcedM
     var pad = 0
     while cw.len() < data_codewords(version, ecc) {
         cw.add(if pad % 2 == 0 then 236 else 17)
-        pad = pad + 1
+        pad++
     }
 
     // ---- 分块 + 纠错 + 交织 ----
@@ -561,7 +561,7 @@ func _place_data(Array[int] m, Array[int] fn, int size, Array[int] cw, int versi
                         bit = (cw[bitIdx / 8] >> (7 - (bitIdx % 8))) & 1
                     }
                     m[row * size + c] = bit
-                    bitIdx = bitIdx + 1
+                    bitIdx++
                 }
             }
             row = row + inc

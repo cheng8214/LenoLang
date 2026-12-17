@@ -284,7 +284,7 @@ export func enumSubKeys(Ptr hKey):EnumSubKeysResult {
         if result == WinError.SUCCESS {
             var keyName = ffi.utf16_to_utf8(nameBuf)
             subKeys.add(keyName)
-            index = index + 1
+            index++
         }
 
         ffi.free(nameBuf)
@@ -344,7 +344,7 @@ export func enumValues(Ptr hKey):EnumValuesResult {
                 typeName = typeName
             )
             values.add(valueInfo)
-            index = index + 1
+            index++
         }
 
         ffi.free(nameBuf)

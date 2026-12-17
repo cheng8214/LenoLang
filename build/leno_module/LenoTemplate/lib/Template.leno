@@ -178,13 +178,13 @@ func _findClose(Array[Token] toks, int openIdx): int {
         string k = toks[i].kind
         if k == "open" or k == "inverted" { depth = depth + 1 }
         else if k == "close" {
-            depth = depth - 1
+            depth--
             if depth == 0 {
                 if toks[i].name == want { return i }
                 return -1
             }
         }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -226,7 +226,7 @@ func _renderTokens(Array[Token] toks, int start, int end, Dict ctx, Array[string
             continue
         }
         // comment / close 等：跳过
-        i = i + 1
+        i++
     }
 }
 

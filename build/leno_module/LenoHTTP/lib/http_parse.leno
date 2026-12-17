@@ -40,7 +40,7 @@ export func find(string hay, string needle, int from): int {
             if h[i + k] != n[k] { hit = false; break }
         }
         if hit { return i }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -88,7 +88,7 @@ export func url_decode(string s, bool plusAsSpace): string {
         }
         if b == 43 and plusAsSpace { out.add(32) }
         else { out.add(b) }
-        i = i + 1
+        i++
     }
     return strings.from_bytes(out)
 }
@@ -156,7 +156,7 @@ export func split_request_line(string line): Array[string] {
             if i > start { out.add(strings.byte_slice(line, start, i - 1)) }
             start = i + 1
         }
-        i = i + 1
+        i++
     }
     if start <= line.byte_len() - 1 { out.add(strings.byte_slice(line, start, line.byte_len() - 1)) }
     return out
@@ -207,7 +207,7 @@ func _find_arr(Array[int] h, Array[int] n, int from): int {
             }
             if hit { return i }
         }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -316,7 +316,7 @@ export func multipart_boundary(string ct): string {
         var out = ""
         while e < v.byte_len() and v.byte(e) != 34 {
             out = out + v.byte_slice(e, e)
-            e = e + 1
+            e++
         }
         return out
     }
@@ -374,7 +374,7 @@ func _find_crlf(string s, int from): int {
     var i = from
     while i + 1 <= last {
         if bytes.read_u8(s, i) == 13 and bytes.read_u8(s, i + 1) == 10 { return i }
-        i = i + 1
+        i++
     }
     return -1
 }

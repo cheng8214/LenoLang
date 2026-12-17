@@ -118,7 +118,7 @@ export func decode(string raw): Dict {
     Array[Dict] out = []
     var idx = 0
     for x.blocks(wb, "sheet") to sh {
-        idx = idx + 1
+        idx++
         string nm = x.attr(sh, "name")
         string rid = x.attr(sh, "r:id")
         string target = rels.get(rid, "") as string

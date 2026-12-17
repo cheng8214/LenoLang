@@ -36,7 +36,7 @@ func _sorted(Array[float] xs): Array[float] {
         var j = i - 1
         while j >= 0 and a[j] > key {
             a[j + 1] = a[j]
-            j = j - 1
+            j--
         }
         a[j + 1] = key
     }
@@ -151,12 +151,12 @@ export func money(string s): Result[int] {
         if c < 48 or c > 57 { return res.err[int](res.ErrCode.PARSE, "非法字符：" + s) }
         intPart = intPart * 10 + (c - 48)
         gotDigit = true
-        i = i + 1
+        i++
     }
     var frac = 0
     var fracDigits = 0
     if i < bs.len() and bs[i] == 46 {          // '.'
-        i = i + 1
+        i++
         while i < bs.len() {
             int c = bs[i]
             if c < 48 or c > 57 { return res.err[int](res.ErrCode.PARSE, "非法字符：" + s) }
@@ -164,9 +164,9 @@ export func money(string s): Result[int] {
                 return res.err[int](res.ErrCode.PARSE, "最多两位小数（多出的会被静默舍掉）：" + s)
             }
             frac = frac * 10 + (c - 48)
-            fracDigits = fracDigits + 1
+            fracDigits++
             gotDigit = true
-            i = i + 1
+            i++
         }
     }
     if not gotDigit { return res.err[int](res.ErrCode.PARSE, "没有数字：" + s) }

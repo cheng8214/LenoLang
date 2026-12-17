@@ -413,7 +413,7 @@ export struct VirtualGrid impl Widget, HitTest, Tickable, Visible {
                 var cw = cells[kk]
                 if cw is Widget => ww { ww.process(ev) }
             }
-            kk = kk + 1
+            kk++
             if kk > 10000 { break }          // 兜底：防止回调里疯狂加项导致死循环
         }
     }
@@ -440,7 +440,7 @@ export struct VirtualGrid impl Widget, HitTest, Tickable, Visible {
                     ww.render(r)
                 }
             }
-            kk = kk + 1
+            kk++
         }
         r.popClipRect()
         draw_scrollbar(r)

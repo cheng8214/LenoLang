@@ -29,14 +29,14 @@ export func build(Array[string] lines, Array[bool] oldCollapsed): FoldModel {
         while nb < n {
             var l2 = lines[nb]
             if txt.leading_ws(l2) < l2.len() { break }
-            nb = nb + 1
+            nb++
         }
         if nb >= n { continue }
         if txt.leading_ws(lines[nb]) <= ind { continue }     // 下一行不更深 ⇒ 不可折叠
         int end = nb
         int k = nb
         while k + 1 < n {
-            k = k + 1
+            k++
             var lk = lines[k]
             if txt.leading_ws(lk) >= lk.len() { continue }   // 空行算块内
             if txt.leading_ws(lk) > ind { end = k } else { break }

@@ -181,14 +181,14 @@ func _draw_sv(Renderer r, float x, float y, float w, float h,
     while i < wi {
         r.setColor(_hsvc(hue, _float(i) / _float(wi), 1.0))
         r.fillRect(x + _float(i), y, 1.0, _float(hi))
-        i = i + 1
+        i++
     }
     int j = 0
     while j < hi {
         float a = _float(j) / _float(hi)
         r.setColor(theme.packColor(0, 0, 0, _int(a * 255.0)))
         r.fillRect(x, y + _float(j), w, 1.0)
-        j = j + 1
+        j++
     }
     // 外框 + 选中点（白框套黑框，压在任何底色上都看得见）
     r.setColor(#00000066)
@@ -208,7 +208,7 @@ func _draw_hue(Renderer r, float x, float y, float w, float h, float hue) {
     while j < hi {
         r.setColor(_hsvc(_float(j) / _float(hi) * 360.0, 1.0, 1.0))
         r.fillRect(x, y + _float(j), w, 1.0)
-        j = j + 1
+        j++
     }
     float my = y + _clamp01(hue / 360.0) * h
     r.setColor(#000000FF)
@@ -243,7 +243,7 @@ func _draw_alpha(Renderer r, float x, float y, float w, float h,
     while k < n {
         r.setColor(theme.packColor(cr, cg, cb, 255 * k / (n - 1)))
         r.fillRect(x, y + _float(k) * bh, w, bh + 1.0)
-        k = k + 1
+        k++
     }
     float my = y + (_float(a) / 255.0) * h
     r.setColor(#000000FF)
@@ -373,7 +373,7 @@ func _build_body(Array[int] c, func():void onCancel, func():void onOk): VBox {
     while pi < 8 {
         pal.add(_preset_btn(pi, c, sync, sliders, vlabels, readout, hexl, hsv),
                 {grow: 0, shrink: 0, basis: 26, align: 1})
-        pi = pi + 1
+        pi++
     }
     body.add(pal, {grow: 0, shrink: 0, align: 3})
 

@@ -366,7 +366,7 @@ func _uniqueName(string dirPath, string base): string {
     while (i < 10000) {
         string cand = base + "." + _str(i)
         if not dirs.exists(dirs.join(dirPath, cand)) { return cand }
-        i = i + 1
+        i++
     }
     return base + "." + _str(ti.ms())
 }
@@ -415,7 +415,7 @@ export func deleteToTrash(Array[string] paths): Dict {
         // 还原信息（Path 要**百分号编码**；否则含空格/中文的路径还原不回来 ✗）
         files.write(infoDir + "/" + target + ".trashinfo",
             "[Trash Info]\nPath=" + sp.percent_encode(abs) + "\nDeletionDate=" + _nowIso() + "\n")
-        okCount = okCount + 1
+        okCount++
     }
 
     // ⚠ `count` 的口径与 Windows 侧**必须一致**：都是"**提交的路径数**"（不是成功数 ✓）

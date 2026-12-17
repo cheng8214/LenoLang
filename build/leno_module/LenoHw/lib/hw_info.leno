@@ -97,7 +97,7 @@ export func memLine(): string {
             if speed != "" { one = one + " / " + speed + "MT/s" }
             if out == "" { out = one } else { out = out + " ｜ " + one }
         }
-        i = i + 1
+        i++
     }
     return out
 }

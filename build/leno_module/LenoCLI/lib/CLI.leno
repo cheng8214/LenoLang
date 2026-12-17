@@ -78,7 +78,7 @@ func _find(string hay, string needle): int {
             if h[i + k] != n[k] { hit = false; break }
         }
         if hit { return i }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -165,7 +165,7 @@ export func parse(Dict p, Array[string] args): Dict {
                 if not hasVal {
                     if i + 1 >= args.len() { return _err(name + " 缺少值") }
                     val = args[i + 1]
-                    i = i + 1
+                    i++
                 }
                 string e = _apply(values, o, val, name)
                 if e != "" { return _err(e) }
@@ -173,7 +173,7 @@ export func parse(Dict p, Array[string] args): Dict {
                 if hasVal { return _err(name + " 不接受值") }
                 values.set(o["dest"] as string, true)
             }
-            i = i + 1
+            i++
             continue
         }
         if not terminated and strings.starts_with(a, "-") and a.byte_len() > 1 {
@@ -198,21 +198,21 @@ export func parse(Dict p, Array[string] args): Dict {
                     j = a.byte_len()
                 } else {
                     values.set(o["dest"] as string, true)
-                    j = j + 1
+                    j++
                 }
             }
-            i = i + 1
+            i++
             if consumedNext { i = i + 1 }
             continue
         }
         // 位置参数
         if posIdx < ps.len() {
             pos.set(ps[posIdx]["name"] as string, a)
-            posIdx = posIdx + 1
+            posIdx++
         } else {
             rest.add(a)
         }
-        i = i + 1
+        i++
     }
 
     // 必填位置参数检查

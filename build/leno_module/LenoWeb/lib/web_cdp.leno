@@ -171,7 +171,7 @@ func _pickFreePort(int lo, int hi): int {
         Socket s = sockets.connect("127.0.0.1", p)
         if s == null { return p }
         s.close()
-        p = p + 1
+        p++
     }
     return 0
 }
@@ -243,7 +243,7 @@ func _contentLength(string head, int headEnd): int {
         int c = h.byte(p)
         if c < 48 or c > 57 { break }
         digits = digits + strings.char(c)
-        p = p + 1
+        p++
     }
     if digits == "" { return -1 }
     return _int(digits)
@@ -619,7 +619,7 @@ func availableCommitMb(): int {
         int c = info.byte(p)
         if c < 48 or c > 57 { break }
         digits = digits + strings.char(c)
-        p = p + 1
+        p++
     }
     if digits == "" { return -1 }
     return _int(digits) / 1024
@@ -906,7 +906,7 @@ func _drain(CdpClient c, int budgetMs): int {
         webws.setTimeout(c.ws, remain)
         string raw = webws.recvText(c.ws)
         if raw == "" { break }
-        count = count + 1
+        count++
         // 主文档响应事件：只取状态码，**不进 events**（大页面几百条请求，全攒着没意义）
         int docStatus = _docStatusOf(raw)
         if docStatus > 0 {
@@ -961,12 +961,12 @@ export func waitNetworkIdle(CdpClient c, int idleMs, int timeoutMs): bool {
             if obj is Dict[string, any] {
                 string m = jsons.get_str(obj, "method", "")
                 if m == "Network.requestWillBeSent" {
-                    inflight = inflight + 1
+                    inflight++
                     seenRequest = true
                     lastActivity = _int(times.ms())
                     consumed = true
                 } else if m == "Network.loadingFinished" or m == "Network.loadingFailed" {
-                    inflight = inflight - 1
+                    inflight--
                     inflight = maths.maxi(inflight, 0)
                     lastActivity = _int(times.ms())
                     consumed = true

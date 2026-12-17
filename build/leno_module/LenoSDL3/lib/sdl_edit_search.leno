@@ -56,14 +56,14 @@ export func prev_hit(Array[string] lines, string needle, int sl, int sc): Array[
     while li >= 0 {
         int c2 = last_hit_before(lines[li], needle, lines[li].len() + 1)
         if c2 >= 0 { return [li, c2] }
-        li = li - 1
+        li--
     }
     // ③ 回绕：从文末往上找回本行（本行取 sc 之后的命中）
     li = lines.len() - 1
     while li >= sl {
         int c3 = last_hit_before(lines[li], needle, lines[li].len() + 1)
         if c3 >= 0 and (li != sl or c3 >= sc) { return [li, c3] }
-        li = li - 1
+        li--
     }
     return [-1, -1]
 }

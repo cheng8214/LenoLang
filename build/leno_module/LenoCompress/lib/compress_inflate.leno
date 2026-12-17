@@ -226,8 +226,8 @@ func _buildHuff(Array[int] lens): _Huff {
                     k = k + step
                 }
             }
-            code = code + 1
-            idx = idx + 1
+            code++
+            idx++
         }
         code = code << 1
     }
@@ -495,7 +495,7 @@ func _inflateAll(_State st) {
     bool last = false
     int guard = 0
     while not last and not st.bad {
-        guard = guard + 1
+        guard++
         if guard > 1000000 {
             _fail(st, "块数异常（超过 1000000）")
             return
@@ -586,12 +586,12 @@ export func gunzip(string raw): Result[Inflated] {
     if (flg & 8) != 0 {          // FNAME：0 结尾
         while p < n and raw.byte(p) != 0 { p = p + 1 }
         if p >= n { return _errInflated("gzip 头被截断（FNAME）") }
-        p = p + 1
+        p++
     }
     if (flg & 16) != 0 {         // FCOMMENT：0 结尾
         while p < n and raw.byte(p) != 0 { p = p + 1 }
         if p >= n { return _errInflated("gzip 头被截断（FCOMMENT）") }
-        p = p + 1
+        p++
     }
     if (flg & 2) != 0 {          // FHCRC
         p = p + 2

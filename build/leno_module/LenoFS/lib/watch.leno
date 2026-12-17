@@ -223,7 +223,7 @@ func _winPoll(Watcher w): Array[Dict] {
         // 旧名后没跟到新名（跨批 / 被 buffer 边界切开）：仍然报出来，别丢事件
         if oldName != "" { out.add({action: "rename", path: "", old_path: oldName}) }
         _winArm(w)
-        rounds = rounds + 1
+        rounds++
     }
     return out
 }

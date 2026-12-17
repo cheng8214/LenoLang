@@ -60,7 +60,7 @@ export func draw_layers(Renderer r, Ptr[u8] hwnd, int ww, int wh) {
         int j = i - 1
         while j >= 0 and _layers[idx[j]].layer_prio() > _layers[cur].layer_prio() {
             idx[j + 1] = idx[j]
-            j = j - 1
+            j--
         }
         idx[j + 1] = cur
     }

@@ -140,7 +140,7 @@ export func deflate_level(string data, int level): string {
                     if l >= MAX_MATCH { break }
                 }
                 cand = prev[cand & (WINDOW - 1)]
-                tries = tries + 1
+                tries++
             }
             // 把当前位置挂进哈希链
             prev[i & (WINDOW - 1)] = head[h]
@@ -164,7 +164,7 @@ export func deflate_level(string data, int level): string {
             i = i + bestLen
         } else {
             _lit_code(bw, bs[i])
-            i = i + 1
+            i++
         }
     }
     _lit_code(bw, 256)      // EOB

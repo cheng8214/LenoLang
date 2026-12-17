@@ -52,7 +52,7 @@ func findScaled(string p, Ptr[u8] r, int w, int h): int {
     var i = _path.len() - 1
     while i >= 0 {
         if _sw[i] == w and _sh[i] == h and _path[i] == p and _rnd[i] == r { return i }
-        i = i - 1
+        i--
     }
     return -1
 }
@@ -98,7 +98,7 @@ export func acquire(Ptr[u8] r, string p): Ptr[u8] {
     int i = find(p, r)
     if i >= 0 {
         _ref[i] = _ref[i] + 1
-        _clock = _clock + 1
+        _clock++
         _used[i] = _clock
         return _tex[i]
     }
@@ -109,7 +109,7 @@ export func acquire(Ptr[u8] r, string p): Ptr[u8] {
     _path.add(p)
     _tex.add(t)
     _ref.add(1)
-    _clock = _clock + 1
+    _clock++
     _used.add(_clock)
     _sw.add(0)
     _sh.add(0)
@@ -124,7 +124,7 @@ export func acquireScaled(Ptr[u8] r, string p, int w, int h): Ptr[u8] {
     if p == "" or w <= 0 or h <= 0 { return null }
     int i = findScaled(p, r, w, h)
     if i >= 0 {
-        _clock = _clock + 1
+        _clock++
         _used[i] = _clock
         return _tex[i]
     }
@@ -135,7 +135,7 @@ export func acquireScaled(Ptr[u8] r, string p, int w, int h): Ptr[u8] {
     _path.add(p)
     _tex.add(t)
     _ref.add(0)
-    _clock = _clock + 1
+    _clock++
     _used.add(_clock)
     _sw.add(w)
     _sh.add(h)

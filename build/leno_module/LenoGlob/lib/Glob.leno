@@ -62,7 +62,7 @@ func _m_inner(Array[int] p, Array[int] s, int pi, int si, Dict[int, bool] bad): 
             while true {
                 if _m(p, s, next, k, bad) { return true }
                 if k >= s.len() { break }
-                k = k + 1
+                k++
                 if segment {
                     while k < s.len() and s[k - 1] != 47 { k = k + 1 }
                 }
@@ -74,7 +74,7 @@ func _m_inner(Array[int] p, Array[int] s, int pi, int si, Dict[int, bool] bad): 
             if _m(p, s, pi + 1, k, bad) { return true }
             if k >= s.len() { break }
             if s[k] == 47 { break }                // 单 '*' 不跨目录
-            k = k + 1
+            k++
         }
         return false
     }
@@ -99,7 +99,7 @@ func _m_inner(Array[int] p, Array[int] s, int pi, int si, Dict[int, bool] bad): 
                 j = j + 3
             } else {
                 if s[si] == p[j] { matched = true }
-                j = j + 1
+                j++
             }
         }
         if not closed { return false }
@@ -146,7 +146,7 @@ func _sort(Array[string] a): Array[string] {
         var j = i - 1
         while j >= 0 and a[j] > key {
             a[j + 1] = a[j]
-            j = j - 1
+            j--
         }
         a[j + 1] = key
     }

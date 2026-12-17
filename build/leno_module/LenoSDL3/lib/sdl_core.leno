@@ -1006,7 +1006,7 @@ Array[int] _redrawWids = []
 
 export func requestRedrawWindow(int wid) {
     if wid <= 0 { _redrawRequested = true; _dbgGlobalReqs = _dbgGlobalReqs + 1; return }   // 拿不到窗口 id ⇒ 退化成全脏
-    _dbgWinReqs = _dbgWinReqs + 1
+    _dbgWinReqs++
     if not _redrawWids.has(wid) { _redrawWids.add(wid) }
 }
 

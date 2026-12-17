@@ -76,7 +76,7 @@ export func routes(Dict app, Array table): int {
         }
 
         route(app, method, path, handler, meta)
-        n = n + 1
+        n++
     }
     return n
 }
@@ -427,7 +427,7 @@ export func render(string tpl, Dict vars): string {
         var closer = "}}"
         if kstart < n and tpl.byte(kstart) == 123 {      // 第三个 '{'
             raw = true
-            kstart = kstart + 1
+            kstart++
             closer = "}}}"
         }
         int cend = p.find(tpl, closer, kstart)

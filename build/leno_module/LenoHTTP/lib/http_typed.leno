@@ -199,7 +199,7 @@ export func mount(Dict app, Array[Route] routes): int {
         var meta = null
         if rt.auth { meta = {auth: true} }      // 与老写法第 4 参同义
         a.route(app, rt.method, rt.path, _wrap(rt.handler), meta)
-        n = n + 1
+        n++
     }
     return n
 }

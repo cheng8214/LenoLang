@@ -214,7 +214,7 @@ export func parseInt(string s): Result[int] {
         if not _isDigitByte(strings.byte(s, i)) {
             return err[int](ErrCode.PARSE, "不是整数（含非数字字符）：" + s)
         }
-        i = i + 1
+        i++
     }
     return ok(_int(s))
 }
@@ -230,21 +230,21 @@ export func parseFloat(string s): Result[float] {
     while i < n {
         int b = strings.byte(s, i)
         if _isDigitByte(b) {
-            digits = digits + 1
+            digits++
         } else if b == 46 {                     // '.'
-            dots = dots + 1
+            dots++
             if dots > 1 { return err[float](ErrCode.PARSE, "小数点重复：" + s) }
         } else {
             break
         }
-        i = i + 1
+        i++
     }
     if digits == 0 { return err[float](ErrCode.PARSE, "没有数字部分：" + s) }
     // 指数部分：e/E [+-]? 数字+
     if i < n {
         int b = strings.byte(s, i)
         if b != 101 and b != 69 { return err[float](ErrCode.PARSE, "不是数字（含非法字符）：" + s) }
-        i = i + 1
+        i++
         if i < n {
             int sb = strings.byte(s, i)
             if sb == 43 or sb == 45 { i = i + 1 }
@@ -254,8 +254,8 @@ export func parseFloat(string s): Result[float] {
             if not _isDigitByte(strings.byte(s, i)) {
                 return err[float](ErrCode.PARSE, "指数部分不是整数：" + s)
             }
-            expDigits = expDigits + 1
-            i = i + 1
+            expDigits++
+            i++
         }
         if expDigits == 0 { return err[float](ErrCode.PARSE, "指数后面没有数字：" + s) }
     }

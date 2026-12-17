@@ -47,7 +47,7 @@ export func unescape(string s): string {
     while i < n {
         if bs[i] != 38 {                      // '&'
             out.add(bs[i])
-            i = i + 1
+            i++
             continue
         }
         // 找分号（最多 10 字节）
@@ -55,11 +55,11 @@ export func unescape(string s): string {
         var semi = -1
         while j < n and j <= i + 10 {
             if bs[j] == 59 { semi = j; break }
-            j = j + 1
+            j++
         }
         if semi < 0 {
             out.add(38)
-            i = i + 1
+            i++
             continue
         }
         string ent = strings.byte_slice(s, i + 1, semi - 1)
@@ -75,7 +75,7 @@ export func unescape(string s): string {
                 var k = 2
                 while k < ent.byte_len() {
                     code = code * 16 + _hexval(ent.byte(k))
-                    k = k + 1
+                    k++
                 }
             } else {
                 code = _int(strings.byte_slice(ent, 1, ent.byte_len() - 1))
@@ -114,7 +114,7 @@ export func colName(int idx): string {
     var i = out.len() - 1
     while i >= 0 {
         rev.add(out[i])
-        i = i - 1
+        i--
     }
     return strings.from_bytes(rev)
 }
@@ -173,7 +173,7 @@ func _find_bytes(Array[int] h, Array[int] nd, int from): int {
             if h[i + k] != nd[k] { hit = false; break }
         }
         if hit { return i }
-        i = i + 1
+        i++
     }
     return -1
 }
@@ -200,7 +200,7 @@ export func blocks(string xml, string tag): Array[string] {
         var i = after
         while i < n {
             if bs[i] == 62 { gt = i; break }
-            i = i + 1
+            i++
         }
         if gt < 0 { break }
         // 自闭合？

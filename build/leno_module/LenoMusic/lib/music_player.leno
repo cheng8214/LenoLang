@@ -29,7 +29,7 @@ export struct Sound {
             if _engineRefs == 0 { l.ma_dll_engine_uninit() }
             return false
         }
-        _engineRefs = _engineRefs + 1
+        _engineRefs++
         ok = true
         return true
     }
@@ -122,7 +122,7 @@ export struct Sound {
     func uninit() {
         if ok {
             core.lib().ma_dll_sound_destroy(h)
-            _engineRefs = _engineRefs - 1
+            _engineRefs--
             if _engineRefs <= 0 {                      // 最后一个实例才关闭引擎
                 core.lib().ma_dll_engine_uninit()
                 _engineRefs = 0

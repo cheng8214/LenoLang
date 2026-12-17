@@ -236,7 +236,7 @@ export struct PopMenu {
                 if colY[level + 1] < top { colY[level + 1] = top }   // 下一级从父行顶部对齐飞出 ✓
                 collect(i + 1, se, level + 1)
             }
-            i = i + 1
+            i++
         }
     }
 

@@ -118,7 +118,7 @@ export struct Url {
             } else {
                 cur_bytes.add(b)
             }
-            i = i + 1
+            i++
         }
         cur = strings.from_bytes(cur_bytes)
         cur_bytes = []
@@ -199,7 +199,7 @@ export struct Url {
             int bi = 0
             while bi < base.byte_len() {
                 if base.byte(bi) == 47 { lastSlash = bi }
-                bi = bi + 1
+                bi++
             }
             string dir = "/"
             if lastSlash >= 0 { dir = base.slice(0, lastSlash) }
@@ -259,7 +259,7 @@ func _collapsePath(string path): string {
         } else {
             cur_bytes.add(b)
         }
-        i = i + 1
+        i++
     }
     cur = strings.from_bytes(cur_bytes)
     cur_bytes = []
@@ -311,7 +311,7 @@ export func parseUrl(string url): Url {
     Array[int] scheme_bytes = []
     while pos < noQuery.byte_len() and noQuery.byte(pos) != 58 {
         scheme_bytes.add(noQuery.byte(pos))
-        pos = pos + 1
+        pos++
     }
     // ⚠ 保留局部 `scheme`：后面 `else if scheme != "" and pos >= noQuery.byte_len()` 还要用它 ✓
     string scheme = strings.from_bytes(scheme_bytes)
@@ -325,17 +325,17 @@ export func parseUrl(string url): Url {
             int b = noQuery.byte(pos)
             if b == 58 or b == 47 { break }
             host_bytes.add(b)
-            pos = pos + 1
+            pos++
         }
         u.host = strings.from_bytes(host_bytes)
         if pos < noQuery.byte_len() and noQuery.byte(pos) == 58 {
-            pos = pos + 1
+            pos++
             int port = 0
             while pos < noQuery.byte_len() {
                 int b = noQuery.byte(pos)
                 if b >= 48 and b <= 57 {
                     port = port * 10 + (b - 48)
-                    pos = pos + 1
+                    pos++
                 } else { break }
             }
             u.port = port
@@ -722,7 +722,7 @@ export struct Crawler {
                             if pr is int { it.priority = pr }
                         }
                         it.seq = newSeq
-                        newSeq = newSeq + 1
+                        newSeq++
                         restored.add(it)
                         newQueued[u] = true
                     }
@@ -908,7 +908,7 @@ export func baseUrl(string url): string {
     int i = 0
     while i < path.byte_len() {
         if path.byte(i) == 47 { lastSlash = i }
-        i = i + 1
+        i++
     }
     string base = "/"
     if lastSlash > 0 { base = path[:lastSlash + 1] }
@@ -1504,7 +1504,7 @@ export func fetchSitemapReport(string baseUrl, string userAgent, int maxDepth, i
             }
         }
         pending = next
-        level = level + 1
+        level++
     }
     c.close()
     return rep

@@ -37,10 +37,10 @@ export func unregisterByWindow(int wid): int {
             var t = _timers[i]
             if t is Timer and t.ownerWid == wid {
                 _timers.remove(i)
-                n = n + 1
+                n++
             }
         }
-        i = i - 1
+        i--
     }
     return n
 }
