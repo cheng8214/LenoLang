@@ -544,7 +544,7 @@ export struct Crawler {
         }
         opt.settleMs = 500
         RenderResult r = browser.renderAdvanced(b, item.url, opt)
-        rendered_count = rendered_count + 1
+        rendered_count++
         if not r.ok {
             render_error = r.error
             return p
@@ -642,7 +642,7 @@ export struct Crawler {
     // 标记已访问（键为归一化 URL，与 nextUrl/enqueue 保持同一口径）
     func markVisited(string url) {
         visited[_normKey(url)] = true
-        page_count = page_count + 1
+        page_count++
         // 断点续爬：按间隔自动落盘（长跑任务中途挂掉也能接着爬）
         if state_path != "" and save_every > 0 {
             if page_count % save_every == 0 { saveState(state_path) }
@@ -764,7 +764,7 @@ export struct Crawler {
         CrawlItem it = newCrawlItem(u, depth)
         it.priority = priority
         it.seq = _seq
-        _seq = _seq + 1
+        _seq++
         _push(it)
     }
 

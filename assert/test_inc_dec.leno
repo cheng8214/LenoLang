@@ -1,5 +1,12 @@
 // 自增自减运算符测试
 
+struct IncPoint {
+    int x = 0
+    float y = 1.5
+    func bump() { x++ }
+    func viaSelf(): int { self.x++; return self.x }
+}
+
 main()
 {
     // 测试1: 后置 ++
@@ -88,6 +95,34 @@ main()
     ++n
     assert_eq(n, 6)
     assert_eq(q, 3)
+
+    // 测试12: float ++/-- 保留小数部分（曾经先转 int 截断：1.5++ 变 2.0）
+    float fv = 1.5
+    fv++
+    assert_eq(fv, 2.5)
+    fv--
+    assert_eq(fv, 1.5)
+
+    // 测试13: struct 字段 ++/--（值字段、前缀/后缀、方法内裸字段、self.x）
+    var p = new IncPoint()
+    p.x++
+    assert_eq(p.x, 1)
+    int oldp = p.x++
+    assert_eq(oldp, 1)
+    assert_eq(p.x, 2)
+    int newp = ++p.x
+    assert_eq(newp, 3)
+    p.x--
+    --p.x
+    assert_eq(p.x, 1)
+    p.bump()
+    assert_eq(p.x, 2)
+    int viaSelf = p.viaSelf()
+    assert_eq(viaSelf, 3)
+    assert_eq(p.x, 3)
+    float fy = p.y++
+    assert_eq(fy, 1.5)
+    assert_eq(p.y, 2.5)
 
     print("test_inc_dec passed")
 }

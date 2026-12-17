@@ -1853,9 +1853,64 @@ void gen_unary(CodeGen* gen, Ast* ast, int dst) {
             reg_free(gen, i_obj);
             return;
         }
+        // 字段目标 `obj.x++` / `this.x++` / 方法体内裸字段 `x++`（语义已改写成 self.x）：
+        // 读 → ±1 → 写回；对象只求值一次（带副作用的 obj 不会被重复求值）
+        if (operand_ast && operand_ast->kind == AST_FIELD_ACCESS) {
+            Ast* obj_ast = operand_ast->u.field_access.obj;
+            int obj_reg;
+            int obj_is_temp = 0;
+            if (obj_ast && obj_ast->kind == AST_VAR) {
+                SymRef* oref = &obj_ast->u.var.ref;
+                if ((oref->kind == SYM_LOCAL || oref->kind == SYM_PARAM) && oref->index >= 0) {
+                    obj_reg = oref->index;
+                } else {
+                    obj_reg = gen_expr(gen, obj_ast);
+                    obj_is_temp = 1;
+                }
+            } else {
+                obj_reg = gen_expr(gen, obj_ast);
+                obj_is_temp = 1;
+            }
+            TypeInfo* ot = infer_expr_type(gen->sem, obj_ast);
+            int field_idx = operand_ast->u.field_access.field_index;
+            int use_field_op = (ot && (ot->kind == TYPE_STRUCT || ot->kind == TYPE_CSTRUCT)
+                                && field_idx >= 0);
+            int i_old = reg_alloc(gen);
+            int i_key = -1;
+            if (use_field_op) {
+                if (ot->kind == TYPE_STRUCT) {
+                    emit_field_op(gen, OP_GET_FIELD_FAST, i_old, obj_reg, field_idx, ast->line);
+                } else {
+                    emit_field_op(gen, OP_GET_FIELD, i_old, obj_reg, field_idx, ast->line);
+                }
+            } else {
+                const char* fname = operand_ast->u.field_access.field_name;
+                int c = make_constant(gen, val_obj((Object*)str_copy(
+                                          fname ? fname : "", fname ? (int)strlen(fname) : 0)));
+                i_key = reg_alloc(gen);
+                emit_loadk_to(gen, i_key, c, ast->line);
+                reg_encode_iABC(gen->chunk, OP_INDEX, i_old, obj_reg, i_key, ast->line);
+            }
+            int i_new = reg_alloc(gen);
+            if (op == TOK_INC) emit_inc(gen, i_new, i_old, ast->line);
+            else               emit_dec(gen, i_new, i_old, ast->line);
+            if (use_field_op) {
+                emit_field_op(gen, OP_SET_FIELD, i_new, obj_reg, field_idx, ast->line);
+            } else {
+                reg_encode_iABC(gen->chunk, OP_INDEX_SET, i_new, obj_reg, i_key, ast->line);
+            }
+            int i_res = ast->u.unary.is_postfix ? i_old : i_new;
+            if (dst != i_res) emit_mov(gen, dst, i_res, ast->line);
+            reg_free(gen, i_new);
+            if (i_key >= 0) reg_free(gen, i_key);
+            reg_free(gen, i_old);
+            if (ot) type_free(ot);
+            if (obj_is_temp) reg_free(gen, obj_reg);
+            return;
+        }
         if (!operand_ast || operand_ast->kind != AST_VAR) {
             error_add_at_fmt(ERR_SEMANTIC, ast->line, ast->column,
-                             "++ 和 -- 只能用于变量或索引（如 i++ / arr[i]++）");
+                             "++ 和 -- 只能用于变量、字段或索引（如 i++ / obj.x++ / arr[i]++）");
             emit_loadnil_to(gen, dst, ast->line);
             return;
         }

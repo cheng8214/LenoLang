@@ -1117,7 +1117,7 @@ export struct ProxyPool {
             int i = (cursor + step) % n
             if items[i].cool_until_ms <= now {
                 cursor = (i + 1) % n
-                rotations = rotations + 1
+                rotations++
                 return items[i].proxy
             }
         }

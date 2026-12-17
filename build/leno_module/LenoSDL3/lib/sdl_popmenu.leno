@@ -123,7 +123,7 @@ export struct PopMenu {
     // 子菜单：begin/end 之间的条目成为它的下一级（可嵌套 ✓）；父项自己不带动作 ✓
     func beginSubmenu(string t, string image = "") {
         push(t, _K_SUB, image, false, func() { })
-        curLevel = curLevel + 1
+        curLevel++
     }
     func endSubmenu() { if curLevel > 0 { curLevel = curLevel - 1 } }
 

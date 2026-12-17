@@ -95,7 +95,7 @@ main() {
         + "}\n")
     ce.expect_ok(face_field, "face 类型字段跨模块 + null 判定", "PET=NONE")
 
-    // ⑥ "设计如此"的诊断格：字段自增不支持（**两种 kind 都一致报**，故不是不对称）
+    // ⑥ 字段自增：struct / cstruct 两种 kind 都支持（此前限制为只能用于变量/索引）
     var st_inc = dirs.join(work, "st_inc.leno")
     files.write(st_inc,
         "import \"lib/api.leno\" as a\n\n"
@@ -105,8 +105,7 @@ main() {
         + "    pa.x++\n"
         + "    print(\"X=\" + pa.x)\n"
         + "}\n")
-    ce.expect_error(st_inc, "struct 字段自增：报「只能用于变量」（设计如此）",
-        "只能用于变量", 6)
+    ce.expect_ok(st_inc, "struct 字段自增：pa.x++", "X=2")
 
     var cs_inc = dirs.join(work, "cs_inc.leno")
     files.write(cs_inc,
@@ -118,8 +117,7 @@ main() {
         + "    print(\"X=\" + v.x)\n"
         + "    v.free()\n"
         + "}\n")
-    ce.expect_error(cs_inc, "cstruct 字段自增：同样报（两 kind 一致）",
-        "只能用于变量", 6)
+    ce.expect_ok(cs_inc, "cstruct 字段自增：v.x++", "X=2")
 
     dirs.delete(work)
 

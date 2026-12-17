@@ -71,7 +71,7 @@ export struct Iter[T] {
     func next(): T? {
         if pos >= stop { return null }
         T v = items[pos]
-        pos = pos + 1
+        pos++
         return v
     }
 }
@@ -91,7 +91,7 @@ export struct DequeIter[T] {
         if pos >= n { return null }
         int fn = f.len()
         T v = if pos < fn then f[fn - 1 - pos] else b[bh + pos - fn]
-        pos = pos + 1
+        pos++
         return v
     }
 }
@@ -169,7 +169,7 @@ export struct Queue[T] impl Iterable {
         int n = items.len()
         if head >= n { throw "Containers.Queue.pop: 空队列" }
         T v = items[head]
-        head = head + 1
+        head++
         // 惰性压缩：死元素超过一半且总量超过 64 时才搬
         if head > 64 and head * 2 > n {
             Array[T] keep = []
@@ -271,7 +271,7 @@ export struct PriorityQueue[T] impl Iterable {
     mut func push(T v) {
         heap.add(v)
         seqs.add(next_seq)
-        next_seq = next_seq + 1
+        next_seq++
         int i = heap.len() - 1
         while i > 0 {
             int p = (i - 1) / 2
@@ -418,8 +418,8 @@ export struct Deque[T] impl Iterable {
         int bn = b.len()
         if bh >= bn { throw "Containers.Deque.pop_front: 空队列" }
         T v = b[bh]
-        bh = bh + 1
-        n = n - 1
+        bh++
+        n--
         // 惰性压缩（同 Queue）：死元素超过一半且总量超过 64 时才搬一次
         if bh > 64 and bh * 2 > bn {
             Array[T] keep = []
@@ -435,7 +435,7 @@ export struct Deque[T] impl Iterable {
         if bn > bh {
             T v = b.pop()
             if bh >= bn - 1 { b.clear(); bh = 0 }
-            n = n - 1
+            n--
             return v
         }
         if n == 0 { throw "Containers.Deque.pop_back: 空队列" }
@@ -446,7 +446,7 @@ export struct Deque[T] impl Iterable {
         while f.len() > 0 { b.add(f.pop()) }
         T v = b.pop()
         if b.len() == 0 { b.clear(); bh = 0 }
-        n = n - 1
+        n--
         return v
     }
 

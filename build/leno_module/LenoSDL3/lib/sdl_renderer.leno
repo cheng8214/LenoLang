@@ -623,7 +623,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         bxFill[o + 1]  = y
         bxFill[o + 2]  = w
         bxFill[o + 3]  = h
-        bxFillN = bxFillN + 1
+        bxFillN++
         bxCur = BX_FILL
         return true
     }
@@ -650,7 +650,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         bxOut[o + 1]  = y
         bxOut[o + 2]  = w
         bxOut[o + 3]  = h
-        bxOutN = bxOutN + 1
+        bxOutN++
         bxCur = BX_STROKE
         return true
     }
@@ -666,7 +666,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         bxLine[o + 1]  = y1
         bxLine[o + 2]  = x2
         bxLine[o + 3]  = y2
-        _bxLineN = _bxLineN + 1
+        _bxLineN++
         bxCur = BX_LINE
         return true
     }
@@ -1282,7 +1282,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         bxTexCoords[o + 7]  = u1
         bxTexCoords[o + 8]  = v1
         bxTexPtrs.add(texture)
-        bxTexN = bxTexN + 1
+        bxTexN++
         bxCur = BX_TEX
     }
 

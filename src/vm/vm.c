@@ -86,6 +86,11 @@ static inline Value do_inc_dec(Value val, int delta, int* error) {
         return result;
     }
 
+    // float 保持小数部分（此前先转 int64 再 +1 再转回 float ⇒ 1.5++ 变 2.0 ✗）
+    if (val_is_float(val)) {
+        return val_float(val_as_num(val) + (double)delta);
+    }
+
     // 获取旧值
     int64_t old_int = (int64_t)val_as_num(val);
 
@@ -107,9 +112,7 @@ static inline Value do_inc_dec(Value val, int delta, int* error) {
     }
 
     // 保持操作数的类型
-    if (val_is_float(val)) {
-        return val_float((double)new_int);
-    } else if (val_is_bigint(val)) {
+    if (val_is_bigint(val)) {
         // 原来是 BigInt，保持为 BigInt（但值已经在 int32 范围内）
         return val_bigint_from_int64(new_int);
     } else {

@@ -663,7 +663,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         //   避免窗口尺寸变化导致鼠标相对坐标落在关闭按钮上而误触红色悬停
         if ev.isMouseMotion() {
             if motionSkipCount > 0 {
-                motionSkipCount = motionSkipCount - 1
+                motionSkipCount--
             } else {
                 int oldHover = btnHover
                 string oldAHover = actionHover

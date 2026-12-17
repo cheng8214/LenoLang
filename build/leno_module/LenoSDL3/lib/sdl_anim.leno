@@ -47,7 +47,7 @@ export struct Anim {
         var guard = 0
         while acc >= delays[idx] and guard < 1000 {
             acc = acc - delays[idx]
-            idx = idx + 1
+            idx++
             if idx >= frames.len() {
                 if loop {
                     idx = 0

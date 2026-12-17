@@ -1297,13 +1297,13 @@ _drawBorder = opts.get("border", true)
         if compItems.len() == 0 { return false }
         int n = compItems.len()
         if sc == Scancode.DOWN {
-            compSel = compSel + 1
+            compSel++
             if compSel >= n { compSel = 0 }
             core.markFrameRedraw()
             return true
         }
         if sc == Scancode.UP {
-            compSel = compSel - 1
+            compSel--
             if compSel < 0 { compSel = n - 1 }
             core.markFrameRedraw()
             return true
@@ -2921,14 +2921,14 @@ _drawBorder = opts.get("border", true)
             var prev = lines[a - 1]
             for a : b to i { lines[i - 1] = lines[i] }
             lines[b] = prev
-            cursorLine = cursorLine - 1
+            cursorLine--
             a = a - 1; b = b - 1
         } else {
             var nxt = lines[b + 1]
             int i = b
             while i >= a { lines[i + 1] = lines[i]; i = i - 1 }
             lines[a] = nxt
-            cursorLine = cursorLine + 1
+            cursorLine++
             a = a + 1; b = b + 1
         }
         if selActive {

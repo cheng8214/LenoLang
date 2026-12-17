@@ -462,7 +462,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
         //   ⚠ 必须在这里判、不能延到 `_sync`：`_sync` 自己去重时会提前 return，且它拿不到
         //     "布局前"的旧尺寸 ⇒ 版本号会漏拍（虚拟列表就还是看不到"视口变高了"✗）
         if sw != w or sh != h {
-            layoutEpoch = layoutEpoch + 1
+            layoutEpoch++
             // 视口尺寸变了 ⇒ 可滚范围也变了，残留的弹性越界量没有意义（还会把内容顶出视口 ✗）
             //   ⚠ 只在**真的变了**时清：布局每帧都调 set_size（值相同），无条件清会把回弹打断 ✗
             phys.overX = 0.0; phys.overY = 0.0; phys.overVelX = 0.0; phys.overVelY = 0.0
