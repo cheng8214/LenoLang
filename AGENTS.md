@@ -773,3 +773,39 @@ http.mount(app, [ new Route(method="GET", path="/api/search", auth=true, handler
    有输出就是撞了，先改名。当前 68 个 `export struct`，无重名。
 3. 只在**本文件内部**用的结构体不要 `export`（不导出就不进全局限定，随便叫 `Item` 都行）。
 4. 同理适用于 `face` / `enum` 的名字。
+
+---
+
+## 14. 改了 Leno 源码/模块 ⇒ 同步 LenoIDE 内置工具链（2026-12-18）
+
+`D:\CLeno\LenoIDE` 是**自包含** IDE：发布包 `dist/` 除 `ide.exe` 外还带 `leno/`
+（leno.exe + leno_vm*.exe + 精简 leno_module）和 `lsp/win64/leno_lsp.exe`；
+运行、打包、LSP 全部绑定 IDE 自己那份，不读 PATH、不看 LENO_EXE。
+⇒ 本仓库只要改了编译器（`src/`）、`build/leno_module/*` 或 LSP（`leno_lsp/`），**必须同步 IDE**，
+否则 IDE 跑的还是旧解释器/旧模块，症状会是「CLI 正常、IDE 里不对」这种极难定位的偏差。
+
+同步清单（Windows；Linux 版后续补上后再加）：
+
+1. 重编解释器与 VM：`cd /d D:\CLeno\Leno && build.bat`，把 `build\leno.exe`、
+   `build\leno_vm.exe`、`build\leno_vm_gui.exe` 复制到 `D:\CLeno\LenoIDE\leno\`
+   （**是 leno/ 根，不是 leno/win/**——编译器按自身目录找 `leno_module/`）。
+2. 重编 LSP：`cd /d D:\CLeno\Leno\leno_lsp && build_lsp.bat`，把
+   `build\leno_lsp.exe` 复制到 `D:\CLeno\LenoIDE\lsp\win64\`。
+3. 同步模块源码：从 `build\leno_module\*` 只拷运行需要的部分到
+   `D:\CLeno\LenoIDE\leno\leno_module\`：
+   - 保留：每个包的 `lib/**/*.leno`、根 `leno.toml`、原生库 `*.dll`/`*.so`、LICENSE 文件
+   - 删除：`test/ examples/ docs/ bench/ src/`、`*.lenosymc *.lenomc *.lenb *.deps` 及各种缓存
+   整包 74 MB ⇒ 精简后约 49 MB；别把测试/缓存拷进 IDE。
+4. 重打包 IDE：`cd /d D:\CLeno\LenoIDE && D:\CLeno\Leno\build\leno.exe -p ide.leno`，
+   并让 `dist\leno\`、`dist\lsp\` 与源码树里那两份一致（发布包 = `ide.exe` + `leno/` + `lsp/`）。
+5. 验收：`leno --check ide.leno`；用 IDE 的 LSP 打开一个 `import "SDL3"` 的文件，诊断应为 0；
+   从任意 CWD 启动 `dist\ide.exe` 能打开工程。
+
+踩过的坑（实测）：
+
+- `leno.exe` 放 `leno/win/` 而 `leno_module` 放 `leno/` ⇒ 编译器/LSP 都找不到模块，
+  报 255 条「未知的原生模块 'Sys'/'Win32'/'SDL3'」；必须让 exe 与 `leno_module` 同级。
+- 传给 LSP 的 `lenoExecutablePath` 要是**含 `leno_module` 的目录**（`IDE/leno`），
+  不是 `IDE/leno/win/leno.exe`；后者会让 LSP 去 `leno/win/leno_module` 找，仍然 255 条。
+- 旧 LSP 二进制（2026-12-09）不是误报主因，路径传对后旧版也是 0 条；
+  但发版仍应带上最新 LSP。
