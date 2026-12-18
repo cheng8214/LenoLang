@@ -256,10 +256,35 @@ static int lsp_dir_kw_cand(const char* dir, const char* kw, char* dst, size_t ca
     return 1;
 }
 
+// UTF-8 → UTF-16（Windows 宽字符 API 用）。失败返回 NULL，调用方 free。
+#ifdef _WIN32
+static wchar_t* lsp_u8_to_wide(const char* s) {
+    if (!s) return NULL;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    wchar_t* w = (wchar_t*)malloc((size_t)n * sizeof(wchar_t));
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) <= 0) { free(w); return NULL; }
+    return w;
+}
+#endif
+
 // 目录存在性判断
+// ★ 2026-12-18：Windows 的 stat() 走 ANSI 代码页，UTF-8 中文路径（如桌面「新建文件夹」）
+//   永远判不存在 ⇒ LSP 候选全被丢、模块注册不到（独立电脑实测 237 条误报）✗
+//   Windows 改用 UTF-8→UTF-16 + GetFileAttributesW。
 static int lsp_is_dir(const char* path) {
+#ifdef _WIN32
+    if (!path || !path[0]) return 0;
+    wchar_t* wp = lsp_u8_to_wide(path);
+    if (!wp) return 0;
+    DWORD attr = GetFileAttributesW(wp);
+    free(wp);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+#else
     struct stat st;
     return (path && path[0] && stat(path, &st) == 0 && (st.st_mode & S_IFDIR)) ? 1 : 0;
+#endif
 }
 
 // 把"文件路径或目录路径"统一成**以分隔符结尾的目录**：
@@ -308,10 +333,14 @@ static int lsp_parent_dir(const char* dir, char* out, int out_len) {
 // LSP 自身 exe 所在目录（带尾随分隔符）
 static int lsp_get_self_dir(char* out, int out_len) {
 #ifdef _WIN32
+    // ★ 用 W 版再转 UTF-8：A 版按 ANSI 取路径，中文目录下会乱码（独立电脑实测）
+    wchar_t wbuf[MAX_PATH_LEN];
+    DWORD n = GetModuleFileNameW(NULL, wbuf, MAX_PATH_LEN);
+    if (n == 0 || n >= MAX_PATH_LEN) return -1;
+    wbuf[n] = L'\0';
     char buf[MAX_PATH_LEN];
-    DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)sizeof(buf));
-    if (n == 0 || n >= (DWORD)sizeof(buf)) return -1;
-    buf[n] = '\0';
+    int len = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, MAX_PATH_LEN, NULL, NULL);
+    if (len <= 0) return -1;
     return lsp_to_dir_with_sep(buf, out, out_len);
 #else
     // Linux/macOS 统一走 platform_self_exe_path（Linux=/proc/self/exe、macOS=_NSGetExecutablePath+realpath）。
@@ -342,11 +371,23 @@ static char* lsp_find_exe_in_path(void) {
     while (dir) {
         char candidate[MAX_PATH_LEN];
         snprintf(candidate, sizeof(candidate), "%s%cleno%s", dir, LSP_SEP, exe_suffix);
+#ifdef _WIN32
+        // PATH 里也可能有中文目录：fopen 走 ANSI 会判不存在 ⇒ 用宽字符属性检查
+        wchar_t* wc = lsp_u8_to_wide(candidate);
+        int found = 0;
+        if (wc) {
+            DWORD attr = GetFileAttributesW(wc);
+            free(wc);
+            found = (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+        }
+        if (found) return strdup(candidate);
+#else
         FILE* fp = fopen(candidate, "r");
         if (fp) {
             fclose(fp);
             return strdup(candidate);
         }
+#endif
         dir = strtok(NULL, seps);
     }
     return NULL;

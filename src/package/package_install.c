@@ -33,6 +33,12 @@
 #define PATH_SEP '/'
 #endif
 
+// ★ 2026-12-18（独立电脑实测：发布包放中文目录后所有内置模块报"未知原生模块"）：
+//   stat()/fopen() 在 Windows 走 ANSI 代码页，UTF-8 的中文路径一律判不存在 ⇒
+//   搜索路径登记失败 / LSP 找不到 leno_module。所有存在性检查统一走宽字符 API。
+static int file_exists(const char* path);
+static int dir_exists(const char* path);
+
 #ifndef MAX_PATH_LEN
 #define MAX_PATH_LEN 1024
 #endif
@@ -142,8 +148,7 @@ static void add_pkg_lib_search_paths(const char* base_dir) {
         }
 
         /* 检查 lib/ 目录存在 */
-        struct stat st;
-        if (stat(lib_path, &st) == 0 && (st.st_mode & S_IFDIR)) {
+        if (dir_exists(lib_path)) {
             package_search_path_add(lib_path);
         }
     } while (FindNextFileW(hFind, &fd));
@@ -168,8 +173,7 @@ static void add_pkg_lib_search_paths(const char* base_dir) {
                      (int)clen, base_dir, (int)nlen, ent->d_name, PATH_SEP, PATH_SEP);
         }
 
-        struct stat st;
-        if (stat(lib_path, &st) == 0 && (st.st_mode & S_IFDIR)) {
+        if (dir_exists(lib_path)) {
             package_search_path_add(lib_path);
         }
     }
@@ -213,8 +217,7 @@ void package_builtin_add_to_search_paths(void) {
     snprintf(builtin_dir, sizeof(builtin_dir), "%sleno_module%c", exe_dir, PATH_SEP);
 
     /* 检查内置模块目录存在 */
-    struct stat st;
-    if (stat(builtin_dir, &st) == 0 && (st.st_mode & S_IFDIR)) {
+    if (dir_exists(builtin_dir)) {
         add_pkg_lib_search_paths(builtin_dir);
     }
 }
@@ -252,8 +255,7 @@ void package_builtin_add_to_search_paths_from(const char* leno_exe_path) {
     snprintf(builtin_dir, sizeof(builtin_dir), "%sleno_module%c", exe_dir, PATH_SEP);
 
     /* 检查内置模块目录存在 */
-    struct stat st;
-    if (stat(builtin_dir, &st) == 0 && (st.st_mode & S_IFDIR)) {
+    if (dir_exists(builtin_dir)) {
         add_pkg_lib_search_paths(builtin_dir);
     }
 }
@@ -263,13 +265,31 @@ void package_builtin_add_to_search_paths_from(const char* leno_exe_path) {
  * ============================================================================ */
 
 static int file_exists(const char* path) {
+#ifdef _WIN32
+    if (!path) return 0;
+    wchar_t* wp = utf8_to_utf16(path);
+    if (!wp) return 0;
+    DWORD attr = GetFileAttributesW(wp);
+    free(wp);
+    return (attr != INVALID_FILE_ATTRIBUTES) && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
     struct stat st;
     return stat(path, &st) == 0;
+#endif
 }
 
 static int dir_exists(const char* path) {
+#ifdef _WIN32
+    if (!path) return 0;
+    wchar_t* wp = utf8_to_utf16(path);
+    if (!wp) return 0;
+    DWORD attr = GetFileAttributesW(wp);
+    free(wp);
+    return (attr != INVALID_FILE_ATTRIBUTES) && (attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
     struct stat st;
     return stat(path, &st) == 0 && (st.st_mode & S_IFDIR);
+#endif
 }
 
 /* 递归复制目录 */

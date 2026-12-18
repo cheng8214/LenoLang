@@ -2030,9 +2030,21 @@ int lenolang_run_file(const char* path) {
         char vm_exe[MAX_PATH_LEN];
 #ifdef _WIN32
         // 获取当前 exe 所在目录
+        // ★ 2026-12-18：GetModuleFileNameA 按 ANSI 取路径，中文目录下再当 UTF-8 转宽字符
+        //   会找不到同目录的 leno_vm_gui.exe（独立电脑实测「找不到 leno_vm」）。
+        //   改用 W 版再转 UTF-8：vm_exe 从此就是 UTF-8，后面 _wfopen 转换才正确 ✓
         char exe_dir[MAX_PATH_LEN];
-        GetModuleFileNameA(NULL, exe_dir, MAX_PATH_LEN);
-        exe_dir[MAX_PATH_LEN - 1] = '\0';
+        {
+            wchar_t wexe_dir[MAX_PATH_LEN];
+            DWORD wn = GetModuleFileNameW(NULL, wexe_dir, MAX_PATH_LEN);
+            if (wn == 0 || wn >= MAX_PATH_LEN) {
+                exe_dir[0] = '\0';
+            } else {
+                wexe_dir[wn] = L'\0';
+                int an = WideCharToMultiByte(CP_UTF8, 0, wexe_dir, -1, exe_dir, MAX_PATH_LEN, NULL, NULL);
+                if (an <= 0) exe_dir[0] = '\0';
+            }
+        }
         char* last_sep = strrchr(exe_dir, '\\');
         const char* vm_name = use_gui_vm ? "leno_vm_gui.exe" : "leno_vm.exe";
         if (last_sep) {
