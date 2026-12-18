@@ -1,6 +1,11 @@
 // w32_clipboard.leno — Windows 剪贴板操作
-// 将图像以 CF_DIB 格式写入剪贴板，可直接粘贴到微信/QQ/PS
+// 将图像写入剪贴板：CF_DIB（微信/QQ/PS）+ CF_HDROP（WorkBuddy/网页）+ image/png（Electron）
+// ★ 2026-12-18 修：初版 CF_HDROP 的 DROPFILES 写错（pFiles=24、漏 fWide=1），
+//   WorkBuddy 把 UTF-16 路径按 ANSI 读成乱码；回退成只有 CF_DIB 后它把位图存成
+//   image.png 附件但预览坏图，而网页自己转 PNG 所以一直正常。
+//   ⇒ 按标准写对 DROPFILES，再同时给三种格式，三条粘贴路径都通。
 import ffi
+import strings
 
 // ==================== USER32 ====================
 clib user32 {
@@ -8,6 +13,7 @@ clib user32 {
     bool CloseClipboard()
     bool EmptyClipboard()
     Ptr[u8] SetClipboardData(u32 format, Ptr[u8] mem)
+    u32 RegisterClipboardFormatW(Ptr name)
 }
 
 // ==================== KERNEL32 ====================
@@ -19,7 +25,9 @@ clib kernel32 {
 
 // ==================== 常量 ====================
 const CF_DIB        = 8        // DIB 格式
+const CF_HDROP      = 15       // 文件列表格式（WorkBuddy/Chromium 粘贴图片靠它）
 const GMEM_MOVEABLE  = 0x0002   // 可移动全局内存
+const GMEM_ZEROINIT  = 0x0040   // 清零分配（DROPFILES 头部 pt/fNC 必须是 0；0x0001 是无效标志 ⇒ GlobalAlloc 返回 null）
 const BI_RGB         = 0        // 无压缩
 const DIB_HEADER_SIZE = 40     // BITMAPINFOHEADER 大小
 
@@ -106,4 +114,128 @@ export func setBitmap(Ptr[u8] pixels, int w, int h): bool {
     _us().CloseClipboard()
 
     return result != null
+}
+
+// ==================== CF_HDROP 文件列表 ====================
+// DROPFILES 结构（x86/x64 都是 20 字节，不是 24）：
+//   pFiles @0  (DWORD) 路径数组起始偏移 = 20
+//   pt     @4  (POINT = 2×LONG) 写 0；fNC @12 写 0
+//   fWide  @16 (BOOL) 必须写 1 ← UTF-16LE 路径的标志，漏了就被当 ANSI 读成乱码
+//   路径   @20 (UTF-16LE，每条以 \0 结尾，整表再补一个 \0)
+// ★ 2026-12-18 实测踩坑：初版 pFiles=24、在 @4 写了个不存在的 "fWC"、漏了 @16 的 fWide，
+//   WorkBuddy 粘贴后得到乱码路径 ✗；只写 CF_DIB 则得到 image.png 附件但预览坏图 ✗。
+//   按标准写对后，再与 CF_DIB / image/png 一起写，WorkBuddy 与网页都可正常贴图 ✓。
+
+// UTF-8 → UTF-16 code unit 序列（BMP 内 1:1；代理对按 2 个 u16 原样透传）
+func _utf16_units(string s): Array[int] {
+    Array[int] cps = strings.to_codepoints(s)
+    Array[int] out = []
+    for cps to cp {
+        int c = _int(cp)
+        if c >= 0xD800 and c <= 0xDFFF {
+            // 代理对：两个 code unit 原样写出（调用方保证成对）
+            out.add(c)
+        } else if c > 0xFFFF {
+            // BMP 外：拆成高低代理（UTF-16 标准做法）
+            int v = c - 0x10000
+            out.add(0xD800 + (v >> 10))
+            out.add(0xDC00 + (v & 0x3FF))
+        } else {
+            out.add(c)
+        }
+    }
+    return out
+}
+
+// 构造 DROPFILES 全局内存块（UTF-16LE），失败返回 null
+func _make_dropfiles(Array[string] paths): Ptr[u8] {
+    if paths.len() == 0 { return null }
+    Array[int] units = []
+    for paths to p {
+        Array[int] u = _utf16_units(p)
+        for u to x { units.add(x) }
+        units.add(0)                 // 每条路径的结尾 \0
+    }
+    units.add(0)                     // 整张路径表的结尾 \0
+    int total = 20 + units.len() * 2
+    if total % 4 != 0 { total = total + 2 }   // DWORD 对齐
+
+    Ptr[u8] h = _kr().GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total)
+    if h == null { return null }
+    Ptr[u8] base = _kr().GlobalLock(h)
+    if base == null { return null }
+    ffi.write_int(base, 0, 20)       // pFiles：路径从 @20 开始
+    // @4..@15（pt + fNC）由 GMEM_ZEROINIT 清零
+    ffi.write_int(base, 16, 1)       // fWide = TRUE：后面是 UTF-16LE
+    int off = 20
+    for units to u {
+        ffi.write_int16(base, off, u)
+        off += 2
+    }
+    _kr().GlobalUnlock(h)
+    return h
+}
+
+// 将文件路径列表以 CF_HDROP 格式写入剪贴板
+// paths: 文件路径数组（UTF-8）；单元素即可满足"粘贴为文件"
+export func setFileList(Array[string] paths): bool {
+    Ptr[u8] hDrop = _make_dropfiles(paths)
+    if hDrop == null { return false }
+    if not _us().OpenClipboard(null) { return false }
+    _us().EmptyClipboard()
+    Ptr[u8] result = _us().SetClipboardData(CF_HDROP, hDrop)
+    _us().CloseClipboard()
+    return result != null
+}
+
+// 同时写三种格式，让各类粘贴目标各取所需：
+//   CF_HDROP ⇒ WorkBuddy / Chromium 拿到真实 PNG 文件路径（附件可预览 ✓）
+//   CF_DIB   ⇒ 微信 / QQ / PS 等老应用直接贴位图 ✓
+//   "PNG"    ⇒ Electron clipboard.readBuffer('image/png') 与网页内联图片 ✓
+// pixels: BGRA 像素缓冲区, w/h: 图像尺寸, paths: PNG 文件路径, pngData: PNG 原始字节
+// pngData 传 "" 时跳过注册格式（退化为 CF_HDROP + CF_DIB）
+export func setBitmapAndFile(Ptr[u8] pixels, int w, int h, Array[string] paths, string pngData = ""): bool {
+    if paths.len() == 0 { return false }
+    int pixelSize = w * h * 4
+    int totalSize = DIB_HEADER_SIZE + pixelSize
+
+    Ptr[u8] hMem = _kr().GlobalAlloc(GMEM_MOVEABLE, totalSize)
+    if hMem == null { return false }
+    Ptr[u8] ptr = _kr().GlobalLock(hMem)
+    if ptr == null { return false }
+    Ptr[u8] pixDest = _write_bmi(ptr, w, h)
+    _copy_pixels(pixDest, pixels, pixelSize)
+    _kr().GlobalUnlock(hMem)
+
+    Ptr[u8] hDrop = _make_dropfiles(paths)
+    if hDrop == null { return false }
+
+    // 注册格式 "PNG" 是 Windows 上 image/png 的标准剪贴板格式名（Chromium/Electron 约定）
+    Ptr[u8] hPng = null
+    int pngFmt = 0
+    int pngLen = pngData.byte_len()
+    if pngLen > 0 {
+        Ptr wName = ffi.utf8_to_utf16("PNG")
+        pngFmt = _int(_us().RegisterClipboardFormatW(wName))
+        ffi.free(wName)
+        if pngFmt != 0 {
+            hPng = _kr().GlobalAlloc(GMEM_MOVEABLE, pngLen)
+            if hPng != null {
+                Ptr[u8] pbase = _kr().GlobalLock(hPng)
+                if pbase != null {
+                    ffi.write_bytes(pbase, 0, pngData)
+                    _kr().GlobalUnlock(hPng)
+                }
+            }
+        }
+    }
+
+    if not _us().OpenClipboard(null) { return false }
+    _us().EmptyClipboard()
+    Ptr[u8] r1 = _us().SetClipboardData(CF_HDROP, hDrop)
+    Ptr[u8] r2 = _us().SetClipboardData(CF_DIB, hMem)
+    Ptr[u8] r3 = null
+    if hPng != null { r3 = _us().SetClipboardData(pngFmt, hPng) }
+    _us().CloseClipboard()
+    return r1 != null and r2 != null and (hPng == null or r3 != null)
 }

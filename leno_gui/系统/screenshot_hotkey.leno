@@ -9,6 +9,7 @@
 import ffi
 import times
 import dirs
+import files
 import maths
 import Sys
 import "Win32" as Win32
@@ -44,7 +45,7 @@ Ptr[u8] _magTex = null  // 放大镜纹理（跨帧复用）
 float _mx = 0.0; float _my = 0.0
 float _sx = 0.0; float _sy = 0.0; float _ex = 0.0; float _ey = 0.0
 var _selDone = false    // 选区是否完成
-var _saveReq = false
+var _saveReq = false    // 退出时是否自动保存选区（"退出"/Esc/窗口关闭置 true；"保存"按钮自己存）
 var _hint = "拖拽选择区域"
 var _leftDown = false
 var _ready = false         // 窗口就绪标志：首帧渲染完成前忽略所有鼠标按下事件
@@ -189,7 +190,13 @@ func doScreenshot() {
     } else { return }
     if _sw <= 0 or _sh <= 0 or _pixels == null { return }
 
-    SDL3.init(0x20)
+    // 用 initVideo() 代替裸字面量 0x20（= InitFlag.VIDEO，sdl_core.leno:396/639 已核对）
+    // 并检查返回值：初始化失败时如实报错退出，不再静默继续创建窗口
+    if not SDL3.initVideo() {
+        print("[截图] SDL3 初始化失败: " + SDL3.getError())
+        ffi.free(_pixels); _pixels = null
+        return
+    }
     var win = SDL3.createWindow({
         title: "LenoScreenshot", w: _sw, h: _sh,
         flags: WindowFlag.BORDERLESS | WindowFlag.ALWAYS_ON_TOP
@@ -201,18 +208,22 @@ func doScreenshot() {
     resetSel(); _saveReq = false; _ready = false; _frameCount = 0
     _curColor = _colorRed; _curSizeIdx = 1
     _hint = "拖拽选择区域"
-    var fontSmall = SDL3.createFontAuto(14.0)
-    var font = SDL3.createFontAuto(18.0)
-    var fontLarge = SDL3.createFontAuto(24.0)
-    var fontXLarge = SDL3.createFontAuto(32.0)
+    // 走引用计数池（acquireFontAuto/releaseFont，sdl_font.leno:982/987）而非 createFontAuto：
+    // 池内同字号 Font 可能被其它持有者共享，直接 close() 会让它们悬空；releaseFont 归零才真正关闭
+    var fontSmall = SDL3.acquireFontAuto(14.0)
+    var font = SDL3.acquireFontAuto(18.0)
+    var fontLarge = SDL3.acquireFontAuto(24.0)
+    var fontXLarge = SDL3.acquireFontAuto(32.0)
     Array[Font] fontList = [fontSmall, font, fontLarge, fontXLarge]
     Ptr[u8] tex = null
 
     win.run(
         func(Event ev): bool {
-            if ev.isQuit() or ev.isWindowClose() { return false }
+            // 退出时自动保存选区（_saveReq 原来全文件无人置 true ⇒ :567 的保存分支永远不触发 ✗）
+            if ev.isQuit() or ev.isWindowClose() { _saveReq = true; return false }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
                 if _texting { _texting = false; _textStr = ""; _editAnnoIdx = -1; SDL3.stopTextInput(win.getHandle()); SDL3.markFrameRedraw(); return true }
+                _saveReq = true
                 return false
             }
 
@@ -312,11 +323,11 @@ func doScreenshot() {
                     else if btn == 1 { _mode = MODE_PEN; _hint = "拖拽绘制画笔" }
                     else if btn == 2 { _mode = MODE_TEXT; _hint = "文字模式(字号" + _sizeNames[_curSizeIdx] + ")，点击放置文字" }
                     else if btn == 3 {
-                        // 保存后直接退出
+                        // 保存后直接退出（这里直接存，不走 _saveReq —— 避免 run() 结束后重复保存）
                         _doSave(fontList); return false
                     }
                     else if btn == 4 { _doCopy(fontList); _hint = "已复制到剪贴板" }
-                    else if btn == 5 { return false }  // 退出
+                    else if btn == 5 { _saveReq = true; return false }  // 退出：有选区则退出时自动保存
                     // 颜色选择
                     else if btn >= 6 and btn < 12 {
                         _curColor = _colorList[btn - 6]
@@ -344,7 +355,9 @@ func doScreenshot() {
                                 _textX = _annos[hitIdx].tx; _textY = _annos[hitIdx].ty
                                 _curColor = _annos[hitIdx].color
                                 // 恢复字号索引
-                                for 0:_sizeList.len() to si {
+                                // ★ for 的上界是**闭区间**（实测 `for 0:5` 产出 0..5 共 6 个值）
+                                //   ⇒ 单界写法才对；`0:len()` 会多跑一轮到 len ⇒ 索引越界抛错
+                                for _sizeList.len() to si {
                                     if _sizeList[si] == _annos[hitIdx].fontSize { _curSizeIdx = si; break }
                                 }
                                 // 标记编辑索引（渲染时跳过，确认时删除）
@@ -553,7 +566,7 @@ func doScreenshot() {
     )
 
     if _texting { SDL3.stopTextInput(win.getHandle()) }
-    for fontList to f { if f.ok { f.close() } }
+    for fontList to f { if f.ok { SDL3.releaseFont(f) } }
     if _saveReq and hasSel() { _doSave(fontList) }
     // 销毁纹理资源
     if tex != null { SDL3.destroyTexture(tex); tex = null }
@@ -576,8 +589,9 @@ func doScreenshot() {
 }
 
 // 获取指定字号的 Font
+// ★ 单界 for（上界闭区间）：`0:len()` 会多跑一轮到 index len ⇒ 数组越界抛错中断渲染
 func _getFont(Array[Font] fontList, int fontSize): Font {
-    for 0:_sizeList.len() to i {
+    for _sizeList.len() to i {
         if _sizeList[i] == fontSize { return fontList[i] }
     }
     return fontList[1]
@@ -1125,7 +1139,12 @@ func _doSave(Array[Font] fontList) {
 }
 
 // ==== 复制到剪贴板（★ 2026-10-01 跨平台）====
-//   · Windows：走 DIB（`Win32.copyToClipboard` 原生、无外部依赖 ✓）
+//   · Windows：先落一张真 PNG，再同时写 CF_HDROP + CF_DIB + image/png ✓
+//       ★ 2026-12-18 修：之前 CF_HDROP 的 DROPFILES 头写错（pFiles=24、漏 fWide=1），
+//         WorkBuddy 把 UTF-16 路径按 ANSI 读 ⇒ 贴出乱码；回退成只有 CF_DIB 后，
+//         WorkBuddy 把位图存成 image.png 附件但**预览坏图** ✗（网页自己转 PNG 所以正常 ✓）。
+//         框架按标准修好 DROPFILES 后，同时给三种格式：真实文件给 WorkBuddy、
+//         PNG 字节给网页/Electron、DIB 给微信/QQ/PS，三条粘贴路径都通 ✓
 //   · 其它   ：先存一张 PNG，再交给系统工具贴进剪贴板
 //       Wayland ⇒ `wl-copy --type image/png`（重定向进 stdin ✓）
 //       X11     ⇒ `xclip -selection clipboard -t image/png -i <文件>`
@@ -1137,7 +1156,30 @@ func _doCopy(Array[Font] fontList) {
     int w = _int(c["w"]); int h = _int(c["h"])
 
     if Sys.isWindows() {
-        if Win32.copyToClipboard(cp, w, h) { print("[剪贴板] 已复制 " + _str(w) + "x" + _str(h)) }
+        // CF_HDROP 要真实文件路径，"PNG" 注册格式要原始字节 ⇒ 先把 PNG 落到临时目录
+        string tmp = dirs.join(_tmpdir(), "lenoshot_clip_" + _str(times.ms()) + ".png")
+        Ptr[u8] surf = SDL3.createSurfaceFromRaw(w, h, SDL3.PIXELFORMAT_ARGB8888, cp, w * 4)
+        bool wrote = false
+        if surf != null {
+            wrote = SDL3.saveImagePNG(surf, tmp)
+            SDL3.destroySurface(surf)
+        }
+        string pngData = ""
+        if wrote {
+            File f = files.open(tmp, "rb")
+            if f != null {
+                pngData = f.read(f.len())
+                f.close()
+            }
+        }
+        bool ok = false
+        if pngData.byte_len() > 0 {
+            ok = Win32.copyToClipboardAndFile(cp, w, h, [tmp], pngData)
+        } else {
+            // PNG 生成失败也别让用户白等：降级为 DIB，微信/QQ/PS 仍能贴 ✓
+            ok = Win32.copyToClipboard(cp, w, h)
+        }
+        if ok { print("[剪贴板] 已复制 " + _str(w) + "x" + _str(h) + "（文件/位图/PNG ✓）") }
         else { print("[剪贴板] 失败") }
         ffi.free(cp)
         return
@@ -1145,7 +1187,7 @@ func _doCopy(Array[Font] fontList) {
 
     // 非 Windows：pixels → PNG → 系统剪贴板工具
     string tmp = dirs.join(_tmpdir(), "lenoshot_clip_" + _str(times.ms()) + ".png")
-    Ptr[u8] surf = SDL3.createSurfaceFromRaw(w, h, 372645892, cp, w * 4)
+    Ptr[u8] surf = SDL3.createSurfaceFromRaw(w, h, SDL3.PIXELFORMAT_ARGB8888, cp, w * 4)
     bool wrote = false
     if surf != null {
         wrote = SDL3.saveImagePNG(surf, tmp)

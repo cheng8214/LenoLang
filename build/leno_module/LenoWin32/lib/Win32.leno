@@ -102,6 +102,21 @@ export func copyToClipboard(Ptr[u8] pixels, int w, int h): bool {
     return cb.setBitmap(pixels, w, h)
 }
 
+// ★ 2026-12-18 修：同时写 CF_HDROP（DROPFILES 已按标准修正）+ CF_DIB + image/png。
+//   WorkBuddy 读文件列表拿到真实 PNG 文件、网页/Electron 读 PNG 字节直接内联贴图、
+//   微信/QQ/PS 读 DIB —— 三条路径都能贴 ✓
+// pngData 为 PNG 文件原始字节串；传 "" 则只写 CF_HDROP + CF_DIB
+export func copyToClipboardAndFile(Ptr[u8] pixels, int w, int h, Array[string] paths, string pngData = ""): bool {
+    if not _is_supported() { return false }
+    return cb.setBitmapAndFile(pixels, w, h, paths, pngData)
+}
+
+// 只写文件列表（CF_HDROP）
+export func copyFileList(Array[string] paths): bool {
+    if not _is_supported() { return false }
+    return cb.setFileList(paths)
+}
+
 // ==================== 进程管理 ====================
 // 便捷函数，完整 API 请直接 import "w32_process.leno" as proc
 
