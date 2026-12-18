@@ -45,6 +45,23 @@ static int search_path_cap = 0;
  * "包内 import 先拿自己的 sibling"才是对的 —— 与 C 的 #include "..." 同款语义。 */
 static char importer_dir[MAX_PATH_LEN] = "";
 
+// ★ 2026-12-18：路径归一化必须连**盘符大小写**一起统一。
+//   实测：内置模块搜索路径来自 GetModuleFileNameW（大写 D:\），而入口脚本路径来自
+//   IDE 传下来的小写 d:\ ⇒ 同一个 sdl_font.leno 被当成两个模块各加载一次，
+//   运行期报「跨模块同名 struct 'Font'」（84 个错误）。Windows 路径大小写不敏感，
+//   但模块缓存键是字符串比较 ⇒ 必须在这里先规范化，别让调用方各写各的。
+static void normalize_path_seps_and_drive(char* p) {
+    if (!p) return;
+    for (char* q = p; *q; ++q) {
+#ifdef _WIN32
+        if (*q == '/') *q = '\\';
+#endif
+    }
+#ifdef _WIN32
+    if (p[0] >= 'a' && p[0] <= 'z' && p[1] == ':') p[0] = (char)(p[0] - 'a' + 'A');
+#endif
+}
+
 void package_set_importer_dir(const char* file_path) {
     importer_dir[0] = '\0';
     if (!file_path || !file_path[0]) return;
@@ -53,11 +70,9 @@ void package_set_importer_dir(const char* file_path) {
     if (len >= (size_t)MAX_PATH_LEN) return;
     memcpy(importer_dir, file_path, len + 1);
 
-    /* 统一分隔符（与 package_search_path_add 同款），再截到最后一个分隔符（保留它） */
+    /* 统一分隔符 + 盘符大小写，再截到最后一个分隔符（保留它） */
+    normalize_path_seps_and_drive(importer_dir);
 #ifdef _WIN32
-    for (size_t i = 0; importer_dir[i]; i++) {
-        if (importer_dir[i] == '/') importer_dir[i] = '\\';
-    }
     char* last = strrchr(importer_dir, '\\');
 #else
     char* last = strrchr(importer_dir, '/');
@@ -75,11 +90,7 @@ int package_search_path_add(const char* path) {
     char normalized[MAX_PATH_LEN];
     memcpy(normalized, path, len);
     normalized[len] = '\0';
-#ifdef _WIN32
-    for (size_t i = 0; normalized[i]; i++) {
-        if (normalized[i] == '/') normalized[i] = '\\';
-    }
-#endif
+    normalize_path_seps_and_drive(normalized);
 
     /* 去重：内置目录与缓存目录经常重叠，重复登记只会拖慢查找 */
     for (int i = 0; i < search_path_count; i++) {

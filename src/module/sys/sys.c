@@ -1580,11 +1580,21 @@ typedef void    (WINAPI *PFN_DeleteProcThreadAttributeList)(LPPROC_THREAD_ATTRIB
 
 #define LENO_PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE 0x00020016
 
+// ★ 2026-12-18：GetProcAddress 返回 FARPROC（无参函数指针），直接强转到具体签名会触发
+//   gcc -Wcast-function-type 警告（每次 build.bat 刷 6 条）。改成 memcpy 搬到目标函数指针
+//   变量：二进制值完全一致、不经过不兼容函数指针类型转换，警告清零。
+#define PTY_LOAD_PROC(dst, module, name) do { \
+    FARPROC _raw = GetProcAddress((module), (name)); \
+    (dst) = NULL; \
+    if (_raw) memcpy(&(dst), &_raw, sizeof(dst)); \
+} while (0)
+
 // 关闭 ConPTY 句柄（动态加载 ClosePseudoConsole；拿不到就退化成 CloseHandle）
 static void pty_close_win(HANDLE h) {
     if (!h) return;
     HMODULE k = GetModuleHandleW(L"kernel32.dll");
-    PFN_ClosePseudoConsole fn = k ? (PFN_ClosePseudoConsole)GetProcAddress(k, "ClosePseudoConsole") : NULL;
+    PFN_ClosePseudoConsole fn = NULL;
+    if (k) PTY_LOAD_PROC(fn, k, "ClosePseudoConsole");
     if (fn) fn(h); else CloseHandle(h);
 }
 
@@ -1604,14 +1614,16 @@ static Value native_pty_open(int argCount, Value* args) {
     // 动态加载 ConPTY API（任一缺失 ⇒ 平台不支持，返回 -1 让应用降级）
     HMODULE k = GetModuleHandleW(L"kernel32.dll");
     if (!k) return val_int(-1);
-    PFN_CreatePseudoConsole fnCreate = (PFN_CreatePseudoConsole)GetProcAddress(k, "CreatePseudoConsole");
-    PFN_ClosePseudoConsole fnClose = (PFN_ClosePseudoConsole)GetProcAddress(k, "ClosePseudoConsole");
-    PFN_InitializeProcThreadAttributeList fnInit =
-        (PFN_InitializeProcThreadAttributeList)GetProcAddress(k, "InitializeProcThreadAttributeList");
-    PFN_UpdateProcThreadAttribute fnUpdate =
-        (PFN_UpdateProcThreadAttribute)GetProcAddress(k, "UpdateProcThreadAttribute");
-    PFN_DeleteProcThreadAttributeList fnDelete =
-        (PFN_DeleteProcThreadAttributeList)GetProcAddress(k, "DeleteProcThreadAttributeList");
+    PFN_CreatePseudoConsole fnCreate = NULL;
+    PFN_ClosePseudoConsole fnClose = NULL;
+    PFN_InitializeProcThreadAttributeList fnInit = NULL;
+    PFN_UpdateProcThreadAttribute fnUpdate = NULL;
+    PFN_DeleteProcThreadAttributeList fnDelete = NULL;
+    PTY_LOAD_PROC(fnCreate, k, "CreatePseudoConsole");
+    PTY_LOAD_PROC(fnClose, k, "ClosePseudoConsole");
+    PTY_LOAD_PROC(fnInit, k, "InitializeProcThreadAttributeList");
+    PTY_LOAD_PROC(fnUpdate, k, "UpdateProcThreadAttribute");
+    PTY_LOAD_PROC(fnDelete, k, "DeleteProcThreadAttributeList");
     if (!fnCreate || !fnClose || !fnInit || !fnUpdate || !fnDelete) return val_int(-1);
 
     size_t need = strlen(exe) + strlen(extra) + 8;
@@ -1678,12 +1690,20 @@ static Value native_pty_open(int argCount, Value* args) {
     if (job) SetHandleInformation(job, HANDLE_FLAG_INHERIT, 0);
 
     // ConPTY 的 stdio 由 PSEUDOCONSOLE 属性建立，不需要继承句柄 ⇒ bInheritHandles=FALSE。
+    // ★ 2026-12-18（打包版 IDE 实测）：GUI 子系统（无控制台）的父进程下，ConPTY 里的
+    //   cmd.exe 启动失败会弹「应用程序无法正常启动(0xc0000142)」系统错误框并**挂住不退**，
+    //   导致下面的 120ms 失败检测判成"还在跑" ⇒ 不会降级到 _spawn_pipe，点运行只看到错误框。
+    //   子进程继承父的 error mode ⇒ 创建瞬间临时屏蔽 critical-error 弹窗，子进程直接退出，
+    //   检测就能判负并返回 -1 ⇒ spawn_interactive 回退普通管道 ✓
+    UINT oldErrMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+                                   SEM_NOOPENFILEERRORBOX);
     BOOL started = FALSE;
     if (okAttr) {
         started = CreateProcessW(NULL, wcmd, NULL, NULL, FALSE,
                                  EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
                                  NULL, NULL, &si.StartupInfo, &pi);
     }
+    SetErrorMode(oldErrMode);
     free(wcmd);
     fnDelete(attrs); free(attrs);
 
