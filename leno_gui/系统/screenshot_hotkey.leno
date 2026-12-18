@@ -1,5 +1,5 @@
 // screenshot_hotkey.leno — Leno QQ 风格截图快捷工具（★ 2026-10-01 跨平台）
-// Ctrl+Shift+S 截图，选区后弹出工具栏（箭头/画笔/文字/保存/复制/退出）
+// Ctrl+Shift+S 截图，选区后弹出图标工具栏（箭头/画笔/文字/矩形/椭圆/直线/马赛克/荧光笔/撤销/重做/保存/复制/退出）
 //
 // ★ 跨平台分工（本仓既有惯例：应用侧按平台分支 ✓）：
 //   抓屏    ：Windows=GDI / 其它=SDL3 的外部工具路径（同形返回 ✓ 像素处理代码一行不改 ✓）
@@ -14,15 +14,26 @@ import maths
 import Sys
 import "Win32" as Win32
 import "SDL3" as SDL3
+import "screenshot_draw.leno" as draw
 use SDL3.(Event, Renderer, Scancode, WindowFlag, MouseButton, Font, SDL_SurfaceInfo, SDL_Rect, sdl3_ttf)
+// 纯绘制逻辑已拆到 screenshot_draw.leno；这里只保留状态/事件/交互 ✓
+use draw.(_iconLine, _drawToolIcon, _thickLineRender, _mosaicColorAt,
+          _setPixelBuf, _drawLineOnBuf, _fillRectBuf, _blendPixelBuf, _blendLineBuf,
+          _drawRectOnBuf, _drawEllipseOnBuf, _drawMosaicOnBuf,
+          _drawArrowOnBuf, _drawPenOnBuf, _drawTextOnBuf)
 
 const MOD_CTRL = 0x00C0
 
 // ==== 工具栏模式 ====
-const MODE_NONE  = 0
-const MODE_ARROW = 1
-const MODE_PEN   = 2
-const MODE_TEXT  = 3
+const MODE_NONE      = 0
+const MODE_ARROW     = 1
+const MODE_PEN       = 2
+const MODE_TEXT      = 3
+const MODE_RECT      = 4
+const MODE_ELLIPSE   = 5
+const MODE_LINE      = 6
+const MODE_MOSAIC    = 7
+const MODE_HIGHLIGHT = 8
 
 // ==== 颜色选项 ====
 const _colorRed    = 0xFFFF0000
@@ -42,11 +53,13 @@ Array[string] _sizeNames = ["14", "18", "24", "32"]
 // ==== 全局状态 ====
 Ptr[u8] _pixels = null; var _sw = 0; var _sh = 0
 Ptr[u8] _magTex = null  // 放大镜纹理（跨帧复用）
+Ptr[u8] _magBuf = null  // 放大镜像素缓冲（原来每帧 malloc/free，改成跨帧复用 ✓）
 float _mx = 0.0; float _my = 0.0
 float _sx = 0.0; float _sy = 0.0; float _ex = 0.0; float _ey = 0.0
 var _selDone = false    // 选区是否完成
 var _saveReq = false    // 退出时是否自动保存选区（"退出"/Esc/窗口关闭置 true；"保存"按钮自己存）
 var _hint = "拖拽选择区域"
+var _hintTip = false          // 当前提示是否来自工具栏图标悬停（移开时自动清掉）
 var _leftDown = false
 var _ready = false         // 窗口就绪标志：首帧渲染完成前忽略所有鼠标按下事件
 var _frameCount = 0        // 帧计数器：延迟几帧后才接受鼠标操作
@@ -54,8 +67,16 @@ var _frameCount = 0        // 帧计数器：延迟几帧后才接受鼠标操�
 // 工具栏
 var _tbShow = false           // 是否显示工具栏
 float _tbX = 0.0; float _tbY = 0.0
-float _tbW = 524.0; float _tbH = 38.0
+float _tbW = 680.0; float _tbH = 38.0
 var _tbHoverBtn = -1          // 鼠标悬停的按钮索引
+
+// 选区四角缩放（原来只画手柄、没有命中逻辑 ⇒ 现在补上）
+var _resizing = false
+int _rsCorner = -1            // 0=左上 1=右上 2=左下 3=右下
+
+// 撤销/重做：快照栈（每次改动前存一份，最多 40 步）
+Array[Array[AnnoItem]] _undoStack = []
+Array[Array[AnnoItem]] _redoStack = []
 
 // 绘制模式
 var _mode = MODE_NONE          // 当前工具模式
@@ -115,6 +136,8 @@ func resetSel() {
     _texting = false; _textStr = ""
     _leftDown = false; _drawing = false
     _hoverAnno = -1; _dragAnno = -1; _editAnnoIdx = -1
+    _resizing = false; _rsCorner = -1
+    _undoStack.clear(); _redoStack.clear()
 }
 func getRect(): [float, float, float, float] {
     return if _sx < _ex then _sx else _ex, if _sy < _ey then _sy else _ey,
@@ -122,38 +145,96 @@ func getRect(): [float, float, float, float] {
            if _sy > _ey then _sy - _ey else _ey - _sy
 }
 
-// ==== 工具栏辅助 ====
-// 主按钮标签（全局常量，避免每帧分配数组）
-const Array[string] _TB_LABELS = ["箭头", "画笔", "文字", "保存", "复制", "退出"]
+// ==== 撤销/重做（快照式：把整个标注列表存一份，最稳也最好懂）====
+func _cloneAnno(AnnoItem a): AnnoItem {
+    Array[float] st = []
+    for a.strokes to v { st.add(v) }
+    return new AnnoItem(type=a.type, x1=a.x1, y1=a.y1, x2=a.x2, y2=a.y2,
+        strokes=st, text=a.text, tx=a.tx, ty=a.ty, color=a.color, fontSize=a.fontSize)
+}
+func _snapshotAnnos(): Array[AnnoItem] {
+    Array[AnnoItem] out = []
+    for _annos to a { out.add(_cloneAnno(a)) }
+    return out
+}
+func _restoreAnnos(Array[AnnoItem] snap) {
+    _annos.clear()
+    for snap to a { _annos.add(a) }
+}
+func _pushUndo() {
+    _undoStack.add(_snapshotAnnos())
+    if _undoStack.len() > 40 { _undoStack.remove(0) }
+    _redoStack.clear()
+}
+func _undo() {
+    if _undoStack.len() == 0 { _hint = "没有可撤销的操作"; return }
+    _redoStack.add(_snapshotAnnos())
+    Array[AnnoItem] s = _undoStack[_undoStack.len() - 1]
+    _undoStack.remove(_undoStack.len() - 1)
+    _restoreAnnos(s)
+    _hint = "已撤销"
+}
+func _redo() {
+    if _redoStack.len() == 0 { _hint = "没有可重做的操作"; return }
+    _undoStack.add(_snapshotAnnos())
+    Array[AnnoItem] s = _redoStack[_redoStack.len() - 1]
+    _redoStack.remove(_redoStack.len() - 1)
+    _restoreAnnos(s)
+    _hint = "已重做"
+}
 
-// 工具栏分区：主按钮 0-5，颜色 6-11，字号 12-15
-// 主按钮宽度 42，颜色块宽度 18，字号块宽度 26
+// 选区四角手柄命中：0=左上 1=右上 2=左下 3=右下
+func _handleAt(float x, float y): int {
+    if not _selDone { return -1 }
+    var[float, float, float, float](rx, ry, rw, rh) = getRect()
+    float t = 8.0
+    if x >= rx-t and x <= rx+t and y >= ry-t and y <= ry+t { return 0 }
+    if x >= rx+rw-t and x <= rx+rw+t and y >= ry-t and y <= ry+t { return 1 }
+    if x >= rx-t and x <= rx+t and y >= ry+rh-t and y <= ry+rh+t { return 2 }
+    if x >= rx+rw-t and x <= rx+rw+t and y >= ry+rh-t and y <= ry+rh+t { return 3 }
+    return -1
+}
+
+// ==== 工具栏辅助（全部图标化，文字只做悬停提示）====
+// 分区：0-12 图标按钮（10 工具 + 撤销/重做/保存/复制/退出），13-18 颜色，19-22 字号
+const Array[string] _TB_TIPS = ["箭头标注", "画笔", "文字", "矩形框", "椭圆/圆", "直线",
+                                "马赛克", "荧光笔", "撤销", "重做", "保存到桌面", "复制到剪贴板", "退出"]
+
+func _tbMainX(int i): float { return _tbX + 6.0 + _float(i) * 33.0 }
+func _tbColorStart(): float { return _tbX + 439.0 }
+func _tbSizeStart(): float  { return _tbX + 553.0 }
+func _tbColorX(int i): float { return _tbColorStart() + _float(i) * 18.0 }
+func _tbSizeX(int i): float  { return _tbSizeStart() + _float(i) * 28.0 }
+
+func _tbTip(int btn): string {
+    if btn >= 0 and btn < _TB_TIPS.len() { return _TB_TIPS[btn] }
+    if btn >= 13 and btn < 19 { return "颜色: " + _colorNames[btn - 13] }
+    if btn >= 19 and btn < 23 { return "字号: " + _sizeNames[btn - 19] }
+    return ""
+}
+
+// 鼠标是否在整个工具栏矩形内（含按钮间隙/空白处）。
+// ★ 2026-12-18 修：原放大镜只判断 `_tbHoverBtn < 0`，按钮之间 3px 间隙、
+//   颜色/字号区之间的空白都会让放大镜继续显示，压在工具栏上 ✗
+func _overToolbar(float x, float y): bool {
+    return _tbShow and x >= _tbX and x <= _tbX + _tbW and y >= _tbY and y <= _tbY + _tbH
+}
 
 // 返回被点击的区域索引（-1 = 无）
-// 0-5: 主按钮, 6-11: 颜色, 12-15: 字号
 func _tbHit(float x, float y): int {
     if not _tbShow { return -1 }
     if x < _tbX or x > _tbX + _tbW or y < _tbY or y > _tbY + _tbH { return -1 }
-    float cx = _tbX
-    // 主按钮区域：6 个按钮，每个 42+3
-    float bx = cx + 6.0; float bw = 42.0; float bgap = 3.0
-    for 0:5 to i {
-        float left = bx + i * (bw + bgap)
-        if x >= left and x < left + bw { return i }
+    for 12 to i {
+        float left = _tbMainX(i)
+        if x >= left and x < left + 30.0 { return i }
     }
-    // 分隔线后是颜色区域
-    float colorStart = bx + 6 * (bw + bgap) + 4.0
-    float cw = 18.0; float cgap = 2.0
-    for 0:5 to i {
-        float left = colorStart + i * (cw + cgap)
-        if x >= left and x < left + cw { return 6 + i }
+    for 5 to i {
+        float left = _tbColorX(i)
+        if x >= left and x < left + 16.0 { return 13 + i }
     }
-    // 字号区域
-    float sizeStart = colorStart + 6 * (cw + cgap) + 6.0
-    float sw = 26.0; float sgap = 2.0
-    for 0:3 to i {
-        float left = sizeStart + i * (sw + sgap)
-        if x >= left and x < left + sw { return 12 + i }
+    for 3 to i {
+        float left = _tbSizeX(i)
+        if x >= left and x < left + 26.0 { return 19 + i }
     }
     return -1
 }
@@ -254,6 +335,7 @@ func doScreenshot() {
                 }
                 // 鼠标点击任意位置：确认文字并退出编辑
                 if ev.isMouseButtonDown() {
+                    if _editAnnoIdx >= 0 or _textStr.len() > 0 { _pushUndo() }
                     // 如果是编辑已有文字，先删除原标注
                     if _editAnnoIdx >= 0 and _editAnnoIdx < _annos.len() {
                         _annos.remove(_editAnnoIdx)
@@ -272,12 +354,16 @@ func doScreenshot() {
                 return true
             }
 
-            // 快捷键
-            if ev.isKeyDown() and ev.scancode() == Scancode.Z and (ev.keyMod() & MOD_CTRL) != 0 {
-                if _annos.len() > 0 { _annos.remove(_annos.len() - 1); _hint = "已撤销"; SDL3.markFrameRedraw() }
-            }
-            if ev.isKeyDown() and ev.scancode() == Scancode.C and (ev.keyMod() & MOD_CTRL) != 0 {
-                if hasSel() { _doCopy(fontList); _hint = "已复制"; SDL3.markFrameRedraw() }
+            // 快捷键（Ctrl+Z 撤销 / Ctrl+Y 重做 / Ctrl+C 复制 / Ctrl+S 保存）
+            if ev.isKeyDown() and (ev.keyMod() & MOD_CTRL) != 0 {
+                if ev.scancode() == Scancode.Z { _undo(); SDL3.markFrameRedraw() }
+                else if ev.scancode() == Scancode.Y { _redo(); SDL3.markFrameRedraw() }
+                else if ev.scancode() == Scancode.C {
+                    if hasSel() { _doCopy(fontList); _hint = "已复制到剪贴板"; SDL3.markFrameRedraw() }
+                }
+                else if ev.scancode() == Scancode.S {
+                    if hasSel() { _doSave(fontList); _hint = "已保存到桌面"; SDL3.markFrameRedraw() }
+                }
             }
             // 右键：重置选区或退出
             if ev.isMouseButtonDown() and ev.mouseButton() == MouseButton.RIGHT {
@@ -292,13 +378,28 @@ func doScreenshot() {
             if ev.isMouseMotion() {
                 var[float, float](_ev_mx, _ev_my) = ev.mousePos(); _mx = _ev_mx; _my = _ev_my
                 _tbHoverBtn = _tbHit(_mx, _my)
+                if _tbHoverBtn >= 0 { _hint = _tbTip(_tbHoverBtn); _hintTip = true }  // 图标悬停提示（代替原文字标签）
+                else if _hintTip { _hint = ""; _hintTip = false }
+                if _tbHoverBtn < 0 and _handleAt(_mx, _my) >= 0 { _hint = "拖拽四角调整选区大小" }
+                // 四角手柄缩放选区（原来手柄只是画出来，点了没反应）
+                if _resizing {
+                    float nx = maths.clamp(_mx, 0.0, _float(_sw) - 1.0)
+                    float ny = maths.clamp(_my, 0.0, _float(_sh) - 1.0)
+                    if _rsCorner == 0 { _sx = nx; _sy = ny }
+                    else if _rsCorner == 1 { _ex = nx; _sy = ny }
+                    else if _rsCorner == 2 { _sx = nx; _ey = ny }
+                    else if _rsCorner == 3 { _ex = nx; _ey = ny }
+                    SDL3.markFrameRedraw()
+                }
                 // _ready 前不允许选区拖拽
                 if _ready and not _selDone and _leftDown {
                     _ex = _mx; _ey = _my
                 }
                 if _ready and _drawing and _mode != MODE_TEXT {
                     _drawX2 = _mx; _drawY2 = _my
-                    if _mode == MODE_PEN { _penPts.add(_mx); _penPts.add(_my) }
+                    if _mode == MODE_PEN or _mode == MODE_HIGHLIGHT {
+                        _penPts.add(_mx); _penPts.add(_my)
+                    }
                 }
                 // 文字拖拽中：移动文字位置
                 if _dragAnno >= 0 {
@@ -319,25 +420,38 @@ func doScreenshot() {
                 // 先检查工具栏点击
                 int btn = _tbHit(_mx, _my)
                 if btn >= 0 {
-                    if btn == 0 { _mode = MODE_ARROW; _hint = "拖拽绘制箭头" }
-                    else if btn == 1 { _mode = MODE_PEN; _hint = "拖拽绘制画笔" }
-                    else if btn == 2 { _mode = MODE_TEXT; _hint = "文字模式(字号" + _sizeNames[_curSizeIdx] + ")，点击放置文字" }
-                    else if btn == 3 {
-                        // 保存后直接退出（这里直接存，不走 _saveReq —— 避免 run() 结束后重复保存）
-                        _doSave(fontList); return false
+                    switch btn {
+                        case 0 { _mode = MODE_ARROW; _hint = "拖拽绘制箭头" }
+                        case 1 { _mode = MODE_PEN; _hint = "拖拽绘制画笔" }
+                        case 2 { _mode = MODE_TEXT; _hint = "点击画面输入文字" }
+                        case 3 { _mode = MODE_RECT; _hint = "拖拽绘制矩形" }
+                        case 4 { _mode = MODE_ELLIPSE; _hint = "拖拽绘制椭圆" }
+                        case 5 { _mode = MODE_LINE; _hint = "拖拽绘制直线" }
+                        case 6 { _mode = MODE_MOSAIC; _hint = "拖拽打码（马赛克）" }
+                        case 7 { _mode = MODE_HIGHLIGHT; _hint = "拖拽荧光笔" }
+                        case 8 { _undo() }
+                        case 9 { _redo() }
+                        case 10 { _doSave(fontList); return false }  // 保存后直接退出，避免 run() 后再存一次
+                        case 11 { _doCopy(fontList); _hint = "已复制到剪贴板" }
+                        case 12 { _saveReq = true; return false }   // 退出：有选区则自动保存
+                        case 13:18 {
+                            _curColor = _colorList[btn - 13]
+                            _hint = "颜色: " + _colorNames[btn - 13]
+                        }
+                        case 19:22 {
+                            _curSizeIdx = btn - 19
+                            _hint = "字号: " + _sizeNames[btn - 19]
+                        }
+                        default { }
                     }
-                    else if btn == 4 { _doCopy(fontList); _hint = "已复制到剪贴板" }
-                    else if btn == 5 { _saveReq = true; return false }  // 退出：有选区则退出时自动保存
-                    // 颜色选择
-                    else if btn >= 6 and btn < 12 {
-                        _curColor = _colorList[btn - 6]
-                        _hint = "颜色: " + _colorNames[btn - 6]
-                    }
-                    // 字号选择
-                    else if btn >= 12 and btn < 16 {
-                        _curSizeIdx = btn - 12
-                        _hint = "字号: " + _sizeNames[btn - 12] + (if _mode == MODE_TEXT then " (点击画面输入文字)" else " (请先点文字按钮)")
-                    }
+                    SDL3.markFrameRedraw(); return true
+                }
+
+                // 选区四角手柄：拖动改选区大小
+                int hdl = _handleAt(_mx, _my)
+                if hdl >= 0 {
+                    _resizing = true; _rsCorner = hdl; _leftDown = true; _drawing = false
+                    _hint = "拖动调整选区大小"
                     SDL3.markFrameRedraw(); return true
                 }
 
@@ -369,7 +483,8 @@ func doScreenshot() {
                                 _lastClickTime = -9999; _lastClickIdx = -1
                                 SDL3.markFrameRedraw(); return true
                             }
-                            // 单击：开始拖拽
+                            // 单击：开始拖拽（移动前压栈，Ctrl+Z 能回到原位）
+                            _pushUndo()
                             _lastClickTime = now; _lastClickIdx = hitIdx
                             _dragAnno = hitIdx
                             _dragOffX = _mx - _annos[hitIdx].tx
@@ -388,7 +503,9 @@ func doScreenshot() {
                     }
                     _drawing = true; _leftDown = true
                     _drawX1 = _mx; _drawY1 = _my; _drawX2 = _mx; _drawY2 = _my
-                    if _mode == MODE_PEN { _penPts.clear(); _penPts.add(_mx); _penPts.add(_my) }
+                    if _mode == MODE_PEN or _mode == MODE_HIGHLIGHT {
+                        _penPts.clear(); _penPts.add(_mx); _penPts.add(_my)
+                    }
                     SDL3.markFrameRedraw(); return true
                 }
 
@@ -406,6 +523,12 @@ func doScreenshot() {
             if ev.isMouseButtonUp() and ev.mouseButton() == MouseButton.LEFT {
                 bool wasDown = _leftDown   // 记录是否真的有过按下
                 _leftDown = false
+                // 选区缩放结束：重新把工具栏贴到新选区下方
+                if _resizing {
+                    _resizing = false; _rsCorner = -1
+                    _updateToolbarPos(); _hint = ""; SDL3.markFrameRedraw()
+                    return true
+                }
                 // 结束文字拖拽
                 if _dragAnno >= 0 {
                     _dragAnno = -1; _hint = ""; SDL3.markFrameRedraw()
@@ -427,13 +550,15 @@ func doScreenshot() {
                     else if _drawing and _mode != MODE_TEXT {
                         _drawing = false
                         _drawX2 = _mx; _drawY2 = _my
-                        // 完成标注
+                        // 完成标注（改动前先压栈，Ctrl+Z 可逐步回退）
+                        _pushUndo()
                         AnnoItem a = new AnnoItem()
                         a.type = _mode; a.color = _curColor
-                        if _mode == MODE_ARROW {
+                        if _mode == MODE_ARROW or _mode == MODE_RECT or _mode == MODE_ELLIPSE
+                           or _mode == MODE_LINE or _mode == MODE_MOSAIC {
                             a.x1 = _drawX1; a.y1 = _drawY1; a.x2 = _drawX2; a.y2 = _drawY2
                         }
-                        else if _mode == MODE_PEN {
+                        else if _mode == MODE_PEN or _mode == MODE_HIGHLIGHT {
                             Array[float] copy = []
                             for _penPts to p { copy.add(p) }
                             a.strokes = copy
@@ -533,16 +658,18 @@ func doScreenshot() {
             // 文字输入状态：绘制输入光标和文字
             if _texting { _renderTextInput(ren, fontList) }
 
-            // 十字准星（空闲时）
-            if not _selDone and not _drawing and not _texting and _tbHoverBtn < 0 {
+            // 十字准星（空闲时；鼠标在工具栏/手柄上不画）
+            if not _selDone and not _drawing and not _texting and not _overToolbar(_mx, _my)
+               and _handleAt(_mx, _my) < 0 {
                 ren.setBlendMode(1); ren.setColor(#FFFFFF3C)
                 ren.fillRect(_mx, 0.0, 1.0, _float(_sh))
                 ren.fillRect(0.0, _my, _float(_sw), 1.0)
                 ren.setBlendMode(0)
             }
 
-            // 放大镜
-            if not _drawing and not _texting and _tbHoverBtn < 0 {
+            // 放大镜：选区/绘制/文字编辑中，或鼠标在工具栏、四角手柄、文字标注上时一律不画
+            if not _drawing and not _texting and not _overToolbar(_mx, _my)
+               and _handleAt(_mx, _my) < 0 and _hoverAnno < 0 {
                 _drawMagnifier(ren)
             }
 
@@ -571,6 +698,7 @@ func doScreenshot() {
     // 销毁纹理资源
     if tex != null { SDL3.destroyTexture(tex); tex = null }
     if _magTex != null { SDL3.destroyTexture(_magTex); _magTex = null }
+    if _magBuf != null { ffi.free(_magBuf); _magBuf = null }
     ffi.free(_pixels); _pixels = null
     // 强制清零所有状态，防止跨 session 残留（每次截图结束后彻底清理）
     resetSel()
@@ -715,6 +843,15 @@ func _updateIMEPos(Ptr[u8] winHandle, Array[Font] fontList) {
     rect.free()
 }
 
+// ==== 新工具辅助（取样/粗线已拆到 screenshot_draw.leno）====
+func _annoRect(AnnoItem a): [float, float, float, float] {
+    float x = if a.x1 < a.x2 then a.x1 else a.x2
+    float y = if a.y1 < a.y2 then a.y1 else a.y2
+    float w = if a.x1 < a.x2 then a.x2 - a.x1 else a.x1 - a.x2
+    float h = if a.y1 < a.y2 then a.y2 - a.y1 else a.y1 - a.y2
+    return x, y, w, h
+}
+
 // ==== 渲染标注 ====
 func _renderAnnos(Renderer ren, Array[Font] fontList) {
     for _annos.len() to ai {
@@ -732,6 +869,56 @@ func _renderAnnos(Renderer ren, Array[Font] fontList) {
                 ren.drawLine(x1, y1, x2, y2)
             }
             ren.setBlendMode(0)
+        }
+        else if a.type == MODE_RECT {
+            var[float, float, float, float](rx, ry, rw, rh) = _annoRect(a)
+            ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(a.color, 255))
+            ren.drawRect(rx, ry, rw, rh)
+            ren.setBlendMode(0)
+        }
+        else if a.type == MODE_ELLIPSE {
+            var[float, float, float, float](rx, ry, rw, rh) = _annoRect(a)
+            float cx = rx + rw * 0.5; float cy = ry + rh * 0.5
+            float ex = rw * 0.5; float ey = rh * 0.5
+            ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(a.color, 255))
+            for 0:35 to i {
+                float t1 = _float(i) * 6.2831853 / 36.0
+                float t2 = _float(i + 1) * 6.2831853 / 36.0
+                ren.drawLine(cx + ex*maths.cos(t1), cy + ey*maths.sin(t1),
+                             cx + ex*maths.cos(t2), cy + ey*maths.sin(t2))
+            }
+            ren.setBlendMode(0)
+        }
+        else if a.type == MODE_LINE {
+            ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(a.color, 255))
+            ren.drawLine(a.x1, a.y1, a.x2, a.y2)
+            ren.setBlendMode(0)
+        }
+        else if a.type == MODE_MOSAIC {
+            ren.setBlendMode(0)
+            int bl = 10
+            int x0 = if a.x1 < a.x2 then _int(a.x1) else _int(a.x2)
+            int x1 = if a.x1 < a.x2 then _int(a.x2) else _int(a.x1)
+            int y0 = if a.y1 < a.y2 then _int(a.y1) else _int(a.y2)
+            int y1 = if a.y1 < a.y2 then _int(a.y2) else _int(a.y1)
+            int yy = y0
+            while yy < y1 {
+                int xx = x0
+                while xx < x1 {
+                    int bw = if xx + bl <= x1 then bl else x1 - xx
+                    int bh = if yy + bl <= y1 then bl else y1 - yy
+                    ren.setColor(SDL3.withAlpha(_mosaicColorAt(_pixels, _sw, _sh, xx, yy, bl), 255))
+                    ren.fillRect(_float(xx), _float(yy), _float(bw), _float(bh))
+                    xx = xx + bl
+                }
+                yy = yy + bl
+            }
+        }
+        else if a.type == MODE_HIGHLIGHT and a.strokes.len() >= 4 {
+            for 0 : (a.strokes.len()/2 - 2) to i {
+                _thickLineRender(ren, a.strokes[i*2], a.strokes[i*2+1],
+                                 a.strokes[i*2+2], a.strokes[i*2+3], 7.0, a.color, 110)
+            }
         }
         else if a.type == MODE_TEXT and a.text.len() > 0 {
             Font tf = _getFont(fontList, a.fontSize)
@@ -767,6 +954,52 @@ func _renderDrawingPreview(Renderer ren) {
             ren.drawLine(x1, y1, x2, y2)
         }
         ren.setBlendMode(0)
+    }
+    else if _mode == MODE_RECT {
+        var[float, float, float, float](rx, ry, rw, rh) = getRect()
+        ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(_curColor, 200))
+        ren.drawRect(rx, ry, rw, rh); ren.setBlendMode(0)
+    }
+    else if _mode == MODE_ELLIPSE {
+        var[float, float, float, float](rx, ry, rw, rh) = getRect()
+        float cx = rx + rw*0.5; float cy = ry + rh*0.5
+        ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(_curColor, 200))
+        for 0:35 to i {
+            float t1 = _float(i)*6.2831853/36.0; float t2 = _float(i+1)*6.2831853/36.0
+            ren.drawLine(cx + rw*0.5*maths.cos(t1), cy + rh*0.5*maths.sin(t1),
+                         cx + rw*0.5*maths.cos(t2), cy + rh*0.5*maths.sin(t2))
+        }
+        ren.setBlendMode(0)
+    }
+    else if _mode == MODE_LINE {
+        ren.setBlendMode(1); ren.setColor(SDL3.withAlpha(_curColor, 200))
+        ren.drawLine(_drawX1, _drawY1, _drawX2, _drawY2); ren.setBlendMode(0)
+    }
+    else if _mode == MODE_MOSAIC {
+        // 预览直接按当前拖拽框取样，所见即所得
+        int bl = 10
+        int x0 = if _drawX1 < _drawX2 then _int(_drawX1) else _int(_drawX2)
+        int x1 = if _drawX1 < _drawX2 then _int(_drawX2) else _int(_drawX1)
+        int y0 = if _drawY1 < _drawY2 then _int(_drawY1) else _int(_drawY2)
+        int y1 = if _drawY1 < _drawY2 then _int(_drawY2) else _int(_drawY1)
+        int yy = y0
+        while yy < y1 {
+            int xx = x0
+            while xx < x1 {
+                int bw = if xx + bl <= x1 then bl else x1 - xx
+                int bh = if yy + bl <= y1 then bl else y1 - yy
+                ren.setColor(SDL3.withAlpha(_mosaicColorAt(_pixels, _sw, _sh, xx, yy, bl), 255))
+                ren.fillRect(_float(xx), _float(yy), _float(bw), _float(bh))
+                xx = xx + bl
+            }
+            yy = yy + bl
+        }
+    }
+    else if _mode == MODE_HIGHLIGHT and _penPts.len() >= 4 {
+        for 0 : (_penPts.len()/2 - 2) to i {
+            _thickLineRender(ren, _penPts[i*2], _penPts[i*2+1],
+                             _penPts[i*2+2], _penPts[i*2+3], 7.0, _curColor, 110)
+        }
     }
 }
 
@@ -828,71 +1061,77 @@ func _drawArrow(Renderer ren, AnnoItem a, int color) {
     ren.setBlendMode(0)
 }
 
-// ==== 工具栏绘制 ====
+// ==== 工具栏绘制（图标函数来自 screenshot_draw.leno）====
 func _drawToolbar(Renderer ren, Font font) {
     ren.setBlendMode(1)
-    // 背景
     ren.setColor(#282828E6)
     ren.fillRect(_tbX, _tbY, _tbW, _tbH)
     ren.setColor(#3C3C3CFF)
     ren.drawRect(_tbX, _tbY, _tbW, _tbH)
 
-    // 主按钮
-    var labels = _TB_LABELS
-    float bx = _tbX + 6.0; float bw = 42.0; float bh = 26.0; float gap = 3.0
-    float btnTop = _tbY + (_tbH - bh) * 0.5   // 按钮垂直居中
-    for 0:5 to i {
-        float tx = bx + i * (bw + gap)
-        // 高亮/选中
-        bool active = false
-        if i < 3 and _mode == i+1 { active = true }
+    float bh = 26.0
+    float btnTop = _tbY + (_tbH - bh) * 0.5
+    // 图标按钮（0-7 工具，8-9 撤销重做，10-12 保存/复制/退出）
+    for 12 to i {
+        float tx = _tbMainX(i)
+        bool active = if i < 8 then _mode == i + 1 else false
         if i == _tbHoverBtn { active = true }
         ren.setColor(SDL3.packColor(if active then 80 else 55, if active then 80 else 55, if active then 80 else 55, 255))
-        ren.fillRect(tx, btnTop, bw, bh)
+        ren.fillRect(tx, btnTop, 30.0, bh)
         ren.setColor(#646464FF)
-        ren.drawRect(tx, btnTop, bw, bh)
-        if font.ok {
-            ren.drawTextCentered(font, labels[i], tx, bw, btnTop + (bh - _float(font.height)) * 0.5,
-                         SDL3.packColor(if active then 255 else 200, if active then 255 else 200, if active then 255 else 200))
-        }
+        ren.drawRect(tx, btnTop, 30.0, bh)
+        _drawToolIcon(ren, i, tx, btnTop, if active then 0xFFFFFF else 0xD8D8D8)
     }
 
-    // 颜色选择区域
-    float colorStart = bx + 6 * (bw + gap) + 4.0
-    float cw = 18.0; float cgap = 2.0
-    float colorTop = _tbY + (_tbH - cw) * 0.5   // 颜色块垂直居中
-    // 分隔线
+    // 颜色块 13-18
+    float colorTop = _tbY + (_tbH - 16.0) * 0.5
     ren.setColor(#505050FF)
-    ren.drawLine(colorStart - 3.0, _tbY + 6, colorStart - 3.0, _tbY + _tbH - 6)
-    for 0:5 to i {
-        float left = colorStart + i * (cw + cgap)
+    ren.drawLine(_tbColorStart() - 3.0, _tbY + 6, _tbColorStart() - 3.0, _tbY + _tbH - 6)
+    for 5 to i {
+        float left = _tbColorX(i)
         int c = _colorList[i]
         ren.setColor(SDL3.withAlpha(c, 255))
-        ren.fillRect(left, colorTop, cw, cw)
-        // 选中边框
+        ren.fillRect(left, colorTop, 16.0, 16.0)
         if _curColor == c {
             ren.setColor(#FFFFFFFF)
-            ren.drawRect(left - 1, colorTop - 1, cw + 2, cw + 2)
+            ren.drawRect(left - 1, colorTop - 1, 18.0, 18.0)
         }
     }
 
-    // 字号选择区域
-    float sizeStart = colorStart + 6 * (cw + cgap) + 6.0
-    float sw = 26.0; float sgap = 2.0
-    float sizeTop = _tbY + (_tbH - bh) * 0.5   // 字号块垂直居中
-    // 分隔线
+    // 字号（数字本身即图标，保留文字）
+    float sizeTop = _tbY + (_tbH - bh) * 0.5
     ren.setColor(#505050FF)
-    ren.drawLine(sizeStart - 4.0, _tbY + 6, sizeStart - 4.0, _tbY + _tbH - 6)
-    for 0:3 to i {
-        float left = sizeStart + i * (sw + sgap)
-        bool active = _curSizeIdx == i
-        ren.setColor(SDL3.packColor(if active then 80 else 55, if active then 80 else 55, if active then 80 else 55, 255))
-        ren.fillRect(left, sizeTop, sw, bh)
+    ren.drawLine(_tbSizeStart() - 4.0, _tbY + 6, _tbSizeStart() - 4.0, _tbY + _tbH - 6)
+    for 3 to i {
+        float left = _tbSizeX(i)
+        bool szActive = _curSizeIdx == i
+        ren.setColor(SDL3.packColor(if szActive then 80 else 55, if szActive then 80 else 55, if szActive then 80 else 55, 255))
+        ren.fillRect(left, sizeTop, 26.0, bh)
         ren.setColor(#646464FF)
-        ren.drawRect(left, sizeTop, sw, bh)
+        ren.drawRect(left, sizeTop, 26.0, bh)
         if font.ok {
-            ren.drawTextCentered(font, _sizeNames[i], left, sw, sizeTop + (bh - _float(font.height)) * 0.5,
-                         SDL3.packColor(if active then 255 else 200, if active then 255 else 200, if active then 255 else 200))
+            ren.drawTextCentered(font, _sizeNames[i], left, 26.0, sizeTop + (bh - _float(font.height)) * 0.5,
+                         SDL3.packColor(if szActive then 255 else 200, if szActive then 255 else 200, if szActive then 255 else 200))
+        }
+    }
+
+    // 悬停提示气泡：贴在被悬停的图标上方，比底部状态栏更直观 ✓
+    if _tbHoverBtn >= 0 and font.ok {
+        string tip = _tbTip(_tbHoverBtn)
+        if tip.len() > 0 {
+            var[float, float](tW, tH) = font.measureString(tip)
+            float bw2 = tW + 16.0; float bh2 = 24.0
+            float anchor = if _tbHoverBtn < 13 then _tbMainX(_tbHoverBtn) + 15.0
+                           else if _tbHoverBtn < 19 then _tbColorX(_tbHoverBtn - 13) + 8.0
+                           else _tbSizeX(_tbHoverBtn - 19) + 13.0
+            float tx2 = maths.clamp(anchor - bw2*0.5, 4.0, _float(_sw) - bw2 - 4.0)
+            float ty2 = _tbY - bh2 - 8.0
+            if ty2 < 4.0 { ty2 = _tbY + _tbH + 8.0 }
+            ren.setColor(#000000E6)
+            ren.fillRoundedRect(tx2, ty2, bw2, bh2, 4.0)
+            ren.setColor(#646464FF)
+            ren.drawRoundedRect(tx2, ty2, bw2, bh2, 4.0)
+            ren.drawText(font, tip, tx2 + 8.0, ty2 + 2.0, #FFFFFFFF)
         }
     }
     ren.setBlendMode(0)
@@ -909,9 +1148,10 @@ func _drawMagnifier(Renderer ren) {
     int cx=_int(_mx); int cy=_int(_my); int half=magSize/2
 
     if _magTex == null { _magTex = ren.createTexture(SDL3.PIXELFORMAT_ARGB8888, 1, magSize, magSize) }
-    if _magTex != null and _pixels != null {
-        Ptr[u8] magBuf = ffi.malloc(magSize*magSize*4)
-        if magBuf != null {
+    if _magBuf == null { _magBuf = ffi.malloc(magSize*magSize*4) }  // 跨帧复用，别每帧 malloc/free
+    if _magTex != null and _magBuf != null and _pixels != null {
+        Ptr[u8] magBuf = _magBuf
+        {
             int srcX0 = cx - half; int srcY0 = cy - half
             int copyBytes = magSize * 4  // 一行字节数
             for 0:(magSize-1) to dy {
@@ -949,7 +1189,6 @@ func _drawMagnifier(Renderer ren) {
                 }
             }
             ren.updateTexture(_magTex, null, magBuf, magSize*4)
-            ffi.free(magBuf)
         }
         ren.drawTextureAt(_magTex, mx, my, ms, ms)
     }
@@ -977,150 +1216,33 @@ func _cropPixels(Array[Font] fontList): Dict? {
     // 将标注绘制到裁剪后的像素缓冲区上
     for _annos to a {
         if a.type == MODE_ARROW {
-            _drawArrowOnBuf(cp, w, h, a, a.color, x, y)
+            _drawArrowOnBuf(cp, w, h, a.x1, a.y1, a.x2, a.y2, a.color, x, y)
         } else if a.type == MODE_PEN and a.strokes.len() >= 4 {
-            _drawPenOnBuf(cp, w, h, a, a.color, x, y)
+            _drawPenOnBuf(cp, w, h, a.strokes, a.color, x, y)
+        } else if a.type == MODE_RECT {
+            _drawRectOnBuf(cp, w, h, a.x1, a.y1, a.x2, a.y2, a.color, x, y)
+        } else if a.type == MODE_ELLIPSE {
+            _drawEllipseOnBuf(cp, w, h, a.x1, a.y1, a.x2, a.y2, a.color, x, y)
+        } else if a.type == MODE_LINE {
+            _drawLineOnBuf(cp, w, h, _int(a.x1)-x, _int(a.y1)-y,
+                           _int(a.x2)-x, _int(a.y2)-y, _r(a.color), _g(a.color), _b(a.color))
+        } else if a.type == MODE_MOSAIC {
+            _drawMosaicOnBuf(cp, w, h, a.x1, a.y1, a.x2, a.y2, x, y, _pixels, _sw, _sh)
+        } else if a.type == MODE_HIGHLIGHT and a.strokes.len() >= 4 {
+            for 0 : (a.strokes.len()/2 - 2) to i {
+                _blendLineBuf(cp, w, h, _int(a.strokes[i*2])-x, _int(a.strokes[i*2+1])-y,
+                              _int(a.strokes[i*2+2])-x, _int(a.strokes[i*2+3])-y,
+                              _r(a.color), _g(a.color), _b(a.color), 110, 7)
+            }
         } else if a.type == MODE_TEXT and a.text.len() > 0 {
-            _drawTextOnBuf(cp, w, h, a, x, y, fontList)
+            _drawTextOnBuf(cp, w, h, a.text, a.tx, a.ty, a.fontSize, a.color, x, y,
+                           _getFont(fontList, a.fontSize))
         }
     }
     return { pixels: cp, w: w, h: h, dp: dp }
 }
 
-// ==== 像素缓冲区绘制辅助 ====
-// ARGB8888 小端内存布局：byte0=B, byte1=G, byte2=R, byte3=A
-
-func _setPixelBuf(Ptr[u8] buf, int bw, int bh, int px, int py, int r, int g, int b) {
-    if px < 0 or px >= bw or py < 0 or py >= bh { return }
-    int off = (py * bw + px) * 4
-    ffi.write_byte(buf, off + 0, b)       // B
-    ffi.write_byte(buf, off + 1, g)       // G
-    ffi.write_byte(buf, off + 2, r)       // R
-    ffi.write_byte(buf, off + 3, 255)     // A
-}
-
-// Bresenham 画线（2px 粗细）
-func _drawLineOnBuf(Ptr[u8] buf, int bw, int bh, int x0, int y0, int x1, int y1, int r, int g, int b) {
-    int dx = if x1 > x0 then x1 - x0 else x0 - x1
-    int dy = if y1 > y0 then y1 - y0 else y0 - y1
-    int sx = if x0 < x1 then 1 else -1
-    int sy = if y0 < y1 then 1 else -1
-    int err = dx - dy
-    int cx = x0; int cy = y0
-    while true {
-        _setPixelBuf(buf, bw, bh, cx, cy, r, g, b)
-        _setPixelBuf(buf, bw, bh, cx + 1, cy, r, g, b)
-        _setPixelBuf(buf, bw, bh, cx, cy + 1, r, g, b)
-        if cx == x1 and cy == y1 { break }
-        int e2 = err * 2
-        if e2 > -dy { err = err - dy; cx = cx + sx }
-        if e2 < dx { err = err + dx; cy = cy + sy }
-    }
-}
-
-// 箭头绘制到像素缓冲区（ox,oy 为选区左上角在屏幕上的偏移）
-func _drawArrowOnBuf(Ptr[u8] buf, int bw, int bh, AnnoItem a, int color, int ox, int oy) {
-    int cr = _r(color); int cg = _g(color); int cb = _b(color)
-    int ax1 = _int(a.x1) - ox; int ay1 = _int(a.y1) - oy
-    int ax2 = _int(a.x2) - ox; int ay2 = _int(a.y2) - oy
-    // 主线
-    _drawLineOnBuf(buf, bw, bh, ax1, ay1, ax2, ay2, cr, cg, cb)
-    // 箭头头部
-    float dx = a.x2 - a.x1; float dy = a.y2 - a.y1
-    float len = maths.sqrt(dx * dx + dy * dy)
-    if len < 2.0 { return }
-    float ux = dx / len; float uy = dy / len
-    float al = maths.min(len * 0.25, 16.0)
-    float cos30 = 0.866; float sin30 = 0.5
-    // 左翼
-    float lx = a.x2 - al * (ux * cos30 + uy * sin30)
-    float ly = a.y2 - al * (uy * cos30 - ux * sin30)
-    _drawLineOnBuf(buf, bw, bh, ax2, ay2, _int(lx) - ox, _int(ly) - oy, cr, cg, cb)
-    // 右翼
-    float rx = a.x2 - al * (ux * cos30 - uy * sin30)
-    float ry = a.y2 - al * (uy * cos30 + ux * sin30)
-    _drawLineOnBuf(buf, bw, bh, ax2, ay2, _int(rx) - ox, _int(ry) - oy, cr, cg, cb)
-}
-
-// 画笔绘制到像素缓冲区
-func _drawPenOnBuf(Ptr[u8] buf, int bw, int bh, AnnoItem a, int color, int ox, int oy) {
-    int cr = _r(color); int cg = _g(color); int cb = _b(color)
-    for 0 : (a.strokes.len()/2 - 2) to i {
-        int px1 = _int(a.strokes[i*2]) - ox
-        int py1 = _int(a.strokes[i*2+1]) - oy
-        int px2 = _int(a.strokes[i*2+2]) - ox
-        int py2 = _int(a.strokes[i*2+3]) - oy
-        _drawLineOnBuf(buf, bw, bh, px1, py1, px2, py2, cr, cg, cb)
-    }
-}
-
-// 文字绘制到像素缓冲区：复用已有 fontList，避免每次 OpenFont/CloseFont
-func _drawTextOnBuf(Ptr[u8] buf, int bw, int bh, AnnoItem a, int ox, int oy, Array[Font] fontList) {
-    Font tf = _getFont(fontList, a.fontSize)
-    if not tf.ok { return }
-    sdl3_ttf ttf = SDL3.ttfLib()
-    if ttf == null { return }
-    Ptr[u8] tmpFont = tf.handle  // 复用 fontList 中已加载的字体
-
-    int cr = _r(a.color); int cg = _g(a.color); int cb = _b(a.color)
-    int color = (255 << 24) | (cb << 16) | (cg << 8) | cr
-    // 计算换行宽度（像素）
-    int wrapW = bw - (_int(a.tx) - ox) - 4
-    if wrapW < 20 { wrapW = 20 }
-    int fontH = tf.height
-    // 文字在裁剪缓冲区中的起始位置
-    int baseX = _int(a.tx) - ox
-    int baseY = _int(a.ty) - oy
-    // 按 \n 分行，每行用 Wrapped 渲染（自动换行）
-    Array[string] paragraphs = a.text.lines()
-    int curY = baseY
-    for paragraphs to para {
-        string renderStr = if para.len() > 0 then para else " "
-        Ptr[u8] surf = ttf.TTF_RenderText_Blended_Wrapped(tmpFont, renderStr, 0, color, wrapW) as Ptr[u8]
-        if surf != null {
-            SDL_SurfaceInfo info = SDL_SurfaceInfo.from_ptr(surf)
-            int sw = info.w; int sh = info.h
-            int spitch = ffi.read_int(surf, 16)
-            Ptr[u8] spixels = ffi.read_ptr(surf, 24)
-            if spixels != null {
-                for 0:(sh-1) to row { for 0:(sw-1) to col {
-                    int bx = baseX + col; int by = curY + row
-                    if bx < 0 or bx >= bw or by < 0 or by >= bh { continue }
-                    int sOff = row * spitch + col * 4
-                    int sa = ffi.read_byte(spixels, sOff + 3)
-                    if sa == 0 { continue }
-                    int sr = ffi.read_byte(spixels, sOff + 2)
-                    int sg = ffi.read_byte(spixels, sOff + 1)
-                    int sb = ffi.read_byte(spixels, sOff + 0)
-                    int dOff = (by * bw + bx) * 4
-                    if sa == 255 {
-                        ffi.write_byte(buf, dOff + 0, sb)
-                        ffi.write_byte(buf, dOff + 1, sg)
-                        ffi.write_byte(buf, dOff + 2, sr)
-                        ffi.write_byte(buf, dOff + 3, 255)
-                    } else {
-                        int dr = ffi.read_byte(buf, dOff + 2)
-                        int dg = ffi.read_byte(buf, dOff + 1)
-                        int db = ffi.read_byte(buf, dOff + 0)
-                        int inv = 255 - sa
-                        int outR = (sr * sa + dr * inv) / 255
-                        int outG = (sg * sa + dg * inv) / 255
-                        int outB = (sb * sa + db * inv) / 255
-                        ffi.write_byte(buf, dOff + 0, outB)
-                        ffi.write_byte(buf, dOff + 1, outG)
-                        ffi.write_byte(buf, dOff + 2, outR)
-                        ffi.write_byte(buf, dOff + 3, 255)
-                    }
-                }}
-            }
-            curY = curY + sh
-            SDL3.destroySurface(surf)
-        } else {
-            curY = curY + fontH
-        }
-    }
-    // 不需要 TTF_CloseFont，字体由 fontList 管理
-}
+// ==== 像素缓冲区绘制辅助已拆到 screenshot_draw.leno（本文件不再重复）====
 
 // ==== 保存 ====
 func _doSave(Array[Font] fontList) {
@@ -1229,7 +1351,7 @@ func _selfCmd(): string {
 main() {
     SDL3.ttfInit()
     print("Leno QQ 截图工具 - Ctrl+Shift+S 截图")
-    print("选区后弹出工具栏（箭头/画笔/文字/保存/复制/退出）")
+    print("选区后弹出图标工具栏（工具悬停看提示；Ctrl+Z/Y 撤销重做，Ctrl+S/C 保存复制）")
 
     // ★ 2026-10-01 跨平台：全局热键那条链是 **Windows 专属**
     //   （`Win32.isKeyDown` 轮询 + 消息泵都只存在于 Windows ✗）

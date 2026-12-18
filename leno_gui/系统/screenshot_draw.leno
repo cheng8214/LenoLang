@@ -1,0 +1,337 @@
+// screenshot_draw.leno — 截图工具「纯绘制」模块（2026-12-18 从 screenshot_hotkey.leno 拆出）
+// 只做 Renderer 图标 + 像素缓冲标注，不碰截图工具的全局状态；
+// 所有输入都通过参数传入 ⇒ 可单独编译、复用、测试 ✓
+import ffi
+import maths
+import "SDL3" as SDL3
+use SDL3.(Renderer, Font, SDL_SurfaceInfo, sdl3_ttf)
+
+// ==================== 图标（Renderer 原语，无外部图片） ====================
+// drawLine 固定 1px，仿 gen_icons.leno 的中线 + 两侧偏移
+export func _iconLine(Renderer ren, float x1, float y1, float x2, float y2, float w) {
+    float dx = x2 - x1; float dy = y2 - y1
+    float len = maths.sqrt(dx * dx + dy * dy)
+    if len < 0.001 { return }
+    float nx = (0.0 - dy) / len; float ny = dx / len
+    float o = w * 0.5
+    ren.drawLine(x1 + nx*o, y1 + ny*o, x2 + nx*o, y2 + ny*o)
+    ren.drawLine(x1, y1, x2, y2)
+    ren.drawLine(x1 - nx*o, y1 - ny*o, x2 - nx*o, y2 - ny*o)
+}
+
+export func _drawToolIcon(Renderer ren, int idx, float x, float y, int col) {
+    float cx = x + 15.0; float cy = y + 13.0
+    ren.setColor(SDL3.withAlpha(col, 235))
+    switch idx {
+        case 0 {
+            _iconLine(ren, cx-7, cy+6, cx+5, cy-6, 2.0)
+            ren.drawLine(cx+5, cy-6, cx-2, cy-5)
+            ren.drawLine(cx+5, cy-6, cx+4, cy+1)
+        }
+        case 1 {
+            _iconLine(ren, cx-7, cy+5, cx-2, cy-5, 2.0)
+            _iconLine(ren, cx-2, cy-5, cx+3, cy+4, 2.0)
+            _iconLine(ren, cx+3, cy+4, cx+7, cy-2, 2.0)
+            ren.fillRect(cx+6, cy-4, 3.0, 3.0)
+        }
+        case 2 {
+            _iconLine(ren, cx-6, cy+6, cx, cy-6, 2.0)
+            _iconLine(ren, cx, cy-6, cx+6, cy+6, 2.0)
+            ren.drawLine(cx-4, cy+1, cx+4, cy+1)
+        }
+        case 3 { ren.drawRect(cx-7, cy-6, 14.0, 12.0) }
+        case 4 { ren.drawCircle(cx, cy, 6.5) }
+        case 5 { _iconLine(ren, cx-8, cy+6, cx+8, cy-6, 2.0) }
+        case 6 {
+            ren.fillRect(cx-7, cy-7, 6.0, 6.0); ren.fillRect(cx+1, cy-7, 6.0, 6.0)
+            ren.fillRect(cx-7, cy+1, 6.0, 6.0); ren.fillRect(cx+1, cy+1, 6.0, 6.0)
+        }
+        case 7 {
+            ren.setColor(SDL3.withAlpha(col, 150))
+            _iconLine(ren, cx-8, cy+3, cx+8, cy-3, 6.0)
+        }
+        case 8 {
+            _iconLine(ren, cx+6, cy+5, cx-3, cy+5, 2.0)
+            _iconLine(ren, cx-3, cy+5, cx-7, cy-1, 2.0)
+            ren.drawLine(cx-7, cy-1, cx-2, cy-2)
+            ren.drawLine(cx-7, cy-1, cx-6, cy+3)
+        }
+        case 9 {
+            _iconLine(ren, cx-6, cy+5, cx+3, cy+5, 2.0)
+            _iconLine(ren, cx+3, cy+5, cx+7, cy-1, 2.0)
+            ren.drawLine(cx+7, cy-1, cx+2, cy-2)
+            ren.drawLine(cx+7, cy-1, cx+6, cy+3)
+        }
+        case 10 {
+            ren.drawRect(cx-7, cy-7, 14.0, 14.0)
+            ren.fillRect(cx-3, cy-7, 6.0, 5.0)
+            ren.drawRect(cx-5, cy+1, 10.0, 6.0)
+        }
+        case 11 {
+            ren.drawRect(cx-8, cy-8, 12.0, 12.0)
+            ren.drawRect(cx-1, cy-1, 12.0, 12.0)
+        }
+        case 12 {
+            _iconLine(ren, cx-6, cy-6, cx+6, cy+6, 2.0)
+            _iconLine(ren, cx+6, cy-6, cx-6, cy+6, 2.0)
+        }
+        default { ren.fillRect(cx-4, cy-4, 8.0, 8.0) }
+    }
+}
+
+// 屏幕上的粗线（drawLine 固定 1px ⇒ 法线方向多画几条）
+export func _thickLineRender(Renderer ren, float x1, float y1, float x2, float y2,
+                             float w, int color, int alpha) {
+    float dx = x2 - x1; float dy = y2 - y1
+    float len = maths.sqrt(dx*dx + dy*dy)
+    if len < 0.001 { return }
+    float nx = (0.0 - dy) / len; float ny = dx / len
+    ren.setColor(SDL3.withAlpha(color, alpha))
+    for 0:5 to i {
+        float off = -w*0.5 + _float(i)*(w/5.0)
+        ren.drawLine(x1+nx*off, y1+ny*off, x2+nx*off, y2+ny*off)
+    }
+}
+
+// ==================== 像素缓冲标注（落盘 PNG 用） ====================
+// ARGB8888 小端内存布局：byte0=B, byte1=G, byte2=R, byte3=A
+
+export func _setPixelBuf(Ptr[u8] buf, int bw, int bh, int px, int py, int r, int g, int b) {
+    if px < 0 or px >= bw or py < 0 or py >= bh { return }
+    int off = (py * bw + px) * 4
+    ffi.write_byte(buf, off + 0, b)
+    ffi.write_byte(buf, off + 1, g)
+    ffi.write_byte(buf, off + 2, r)
+    ffi.write_byte(buf, off + 3, 255)
+}
+
+// Bresenham 画线（2px 粗细）
+export func _drawLineOnBuf(Ptr[u8] buf, int bw, int bh, int x0, int y0, int x1, int y1,
+                           int r, int g, int b) {
+    int dx = if x1 > x0 then x1 - x0 else x0 - x1
+    int dy = if y1 > y0 then y1 - y0 else y0 - y1
+    int sx = if x0 < x1 then 1 else -1
+    int sy = if y0 < y1 then 1 else -1
+    int err = dx - dy
+    int cx = x0; int cy = y0
+    while true {
+        _setPixelBuf(buf, bw, bh, cx, cy, r, g, b)
+        _setPixelBuf(buf, bw, bh, cx + 1, cy, r, g, b)
+        _setPixelBuf(buf, bw, bh, cx, cy + 1, r, g, b)
+        if cx == x1 and cy == y1 { break }
+        int e2 = err * 2
+        if e2 > -dy { err = err - dy; cx = cx + sx }
+        if e2 < dx { err = err + dx; cy = cy + sy }
+    }
+}
+
+export func _fillRectBuf(Ptr[u8] buf, int bw, int bh, int x, int y, int w, int h, int color) {
+    int r = (color >> 16) & 0xFF; int g = (color >> 8) & 0xFF; int b = color & 0xFF
+    for 0:(h-1) to yy {
+        for 0:(w-1) to xx { _setPixelBuf(buf, bw, bh, x+xx, y+yy, r, g, b) }
+    }
+}
+
+export func _blendPixelBuf(Ptr[u8] buf, int bw, int bh, int px, int py,
+                           int r, int g, int b, int alpha) {
+    if px < 0 or px >= bw or py < 0 or py >= bh { return }
+    int off = (py * bw + px) * 4
+    int dr = ffi.read_byte(buf, off + 2)
+    int dg = ffi.read_byte(buf, off + 1)
+    int db = ffi.read_byte(buf, off + 0)
+    int inv = 255 - alpha
+    ffi.write_byte(buf, off + 0, (b*alpha + db*inv) / 255)
+    ffi.write_byte(buf, off + 1, (g*alpha + dg*inv) / 255)
+    ffi.write_byte(buf, off + 2, (r*alpha + dr*inv) / 255)
+    ffi.write_byte(buf, off + 3, 255)
+}
+
+// 半透明粗线（荧光笔落到最终 PNG 上）
+export func _blendLineBuf(Ptr[u8] buf, int bw, int bh, int x0, int y0, int x1, int y1,
+                          int r, int g, int b, int alpha, int thick) {
+    float dx = _float(x1 - x0); float dy = _float(y1 - y0)
+    float len = maths.sqrt(dx*dx + dy*dy)
+    if len < 0.001 { return }
+    float nx = (0.0 - dy) / len; float ny = dx / len
+    for 0:(thick-1) to k {
+        float off = _float(k) - _float(thick-1)*0.5
+        int ox = _int(_float(x0) + nx*off); int oy = _int(_float(y0) + ny*off)
+        int ex = _int(_float(x1) + nx*off); int ey = _int(_float(y1) + ny*off)
+        int ddx = if ex > ox then ex-ox else ox-ex
+        int ddy = if ey > oy then ey-oy else oy-ey
+        int sx = if x0 < x1 then 1 else -1
+        int sy = if y0 < y1 then 1 else -1
+        int err = ddx - ddy
+        int cx = ox; int cy = oy
+        while true {
+            _blendPixelBuf(buf, bw, bh, cx, cy, r, g, b, alpha)
+            _blendPixelBuf(buf, bw, bh, cx+1, cy, r, g, b, alpha)
+            if cx == ex and cy == ey { break }
+            int e2 = err * 2
+            if e2 > -ddy { err = err - ddy; cx = cx + sx }
+            if e2 < ddx { err = err + ddx; cy = cy + sy }
+        }
+    }
+}
+
+// 从屏幕原始像素取样一块的均色（返回 0xRRGGBB）
+export func _mosaicColorAt(Ptr[u8] pixels, int sw, int sh, int sx, int sy, int block): int {
+    int sr = 0; int sg = 0; int sb = 0; int n = 0
+    for 0:(block-1) to dy {
+        int yy = sy + dy
+        if yy < 0 or yy >= sh { continue }
+        for 0:(block-1) to dx {
+            int xx = sx + dx
+            if xx < 0 or xx >= sw { continue }
+            int off = (yy * sw + xx) * 4
+            sb = sb + ffi.read_byte(pixels, off)
+            sg = sg + ffi.read_byte(pixels, off + 1)
+            sr = sr + ffi.read_byte(pixels, off + 2)
+            n = n + 1
+        }
+    }
+    if n == 0 { return 0x000000 }
+    return ((sr / n) << 16) | ((sg / n) << 8) | (sb / n)
+}
+
+export func _drawRectOnBuf(Ptr[u8] buf, int bw, int bh, float x1, float y1, float x2, float y2,
+                           int color, int ox, int oy) {
+    int r = (color >> 16) & 0xFF; int g = (color >> 8) & 0xFF; int b = color & 0xFF
+    int ax = _int(x1) - ox; int ay = _int(y1) - oy
+    int bx = _int(x2) - ox; int by = _int(y2) - oy
+    _drawLineOnBuf(buf, bw, bh, ax, ay, bx, ay, r, g, b)
+    _drawLineOnBuf(buf, bw, bh, bx, ay, bx, by, r, g, b)
+    _drawLineOnBuf(buf, bw, bh, bx, by, ax, by, r, g, b)
+    _drawLineOnBuf(buf, bw, bh, ax, by, ax, ay, r, g, b)
+}
+
+export func _drawEllipseOnBuf(Ptr[u8] buf, int bw, int bh, float x1, float y1, float x2, float y2,
+                              int color, int ox, int oy) {
+    int r = (color >> 16) & 0xFF; int g = (color >> 8) & 0xFF; int b = color & 0xFF
+    float rx = if x1 < x2 then x1 else x2
+    float ry = if y1 < y2 then y1 else y2
+    float rw = if x1 < x2 then x2 - x1 else x1 - x2
+    float rh = if y1 < y2 then y2 - y1 else y1 - y2
+    float cx = rx + rw*0.5; float cy = ry + rh*0.5
+    for 0:35 to i {
+        float t1 = _float(i)*6.2831853/36.0; float t2 = _float(i+1)*6.2831853/36.0
+        int ax = _int(cx + rw*0.5*maths.cos(t1)) - ox
+        int ay = _int(cy + rh*0.5*maths.sin(t1)) - oy
+        int bx = _int(cx + rw*0.5*maths.cos(t2)) - ox
+        int by = _int(cy + rh*0.5*maths.sin(t2)) - oy
+        _drawLineOnBuf(buf, bw, bh, ax, ay, bx, by, r, g, b)
+    }
+}
+
+export func _drawMosaicOnBuf(Ptr[u8] buf, int bw, int bh, float x1, float y1, float x2, float y2,
+                             int ox, int oy, Ptr[u8] pixels, int sw, int sh) {
+    int bl = 10
+    int sx0 = if x1 < x2 then _int(x1) else _int(x2)
+    int sx1 = if x1 < x2 then _int(x2) else _int(x1)
+    int sy0 = if y1 < y2 then _int(y1) else _int(y2)
+    int sy1 = if y1 < y2 then _int(y2) else _int(y1)
+    int sy = sy0
+    while sy < sy1 {
+        int sx = sx0
+        while sx < sx1 {
+            int w = if sx + bl <= sx1 then bl else sx1 - sx
+            int h = if sy + bl <= sy1 then bl else sy1 - sy
+            _fillRectBuf(buf, bw, bh, sx-ox, sy-oy, w, h,
+                         _mosaicColorAt(pixels, sw, sh, sx, sy, bl))
+            sx = sx + bl
+        }
+        sy = sy + bl
+    }
+}
+
+// 箭头绘制到像素缓冲区（ox,oy 为选区左上角在屏幕上的偏移）
+export func _drawArrowOnBuf(Ptr[u8] buf, int bw, int bh, float x1, float y1, float x2, float y2,
+                            int color, int ox, int oy) {
+    int cr = (color >> 16) & 0xFF; int cg = (color >> 8) & 0xFF; int cb = color & 0xFF
+    int ax1 = _int(x1) - ox; int ay1 = _int(y1) - oy
+    int ax2 = _int(x2) - ox; int ay2 = _int(y2) - oy
+    _drawLineOnBuf(buf, bw, bh, ax1, ay1, ax2, ay2, cr, cg, cb)
+    float dx = x2 - x1; float dy = y2 - y1
+    float len = maths.sqrt(dx*dx + dy*dy)
+    if len < 2.0 { return }
+    float ux = dx / len; float uy = dy / len
+    float al = maths.min(len*0.25, 16.0)
+    float cos30 = 0.866; float sin30 = 0.5
+    float lx = x2 - al*(ux*cos30 + uy*sin30)
+    float ly = y2 - al*(uy*cos30 - ux*sin30)
+    _drawLineOnBuf(buf, bw, bh, ax2, ay2, _int(lx)-ox, _int(ly)-oy, cr, cg, cb)
+    float rx = x2 - al*(ux*cos30 - uy*sin30)
+    float ry = y2 - al*(uy*cos30 + ux*sin30)
+    _drawLineOnBuf(buf, bw, bh, ax2, ay2, _int(rx)-ox, _int(ry)-oy, cr, cg, cb)
+}
+
+export func _drawPenOnBuf(Ptr[u8] buf, int bw, int bh, Array[float] strokes,
+                          int color, int ox, int oy) {
+    int cr = (color >> 16) & 0xFF; int cg = (color >> 8) & 0xFF; int cb = color & 0xFF
+    for 0 : (strokes.len()/2 - 2) to i {
+        int px1 = _int(strokes[i*2]) - ox
+        int py1 = _int(strokes[i*2+1]) - oy
+        int px2 = _int(strokes[i*2+2]) - ox
+        int py2 = _int(strokes[i*2+3]) - oy
+        _drawLineOnBuf(buf, bw, bh, px1, py1, px2, py2, cr, cg, cb)
+    }
+}
+
+// 文字绘制到像素缓冲区：复用已有 Font，避免每次 OpenFont/CloseFont
+export func _drawTextOnBuf(Ptr[u8] buf, int bw, int bh, string text, float tx, float ty,
+                           int fontSize, int color, int ox, int oy, Font tf) {
+    if not tf.ok { return }
+    sdl3_ttf ttf = SDL3.ttfLib()
+    if ttf == null { return }
+    Ptr[u8] tmpFont = tf.handle
+
+    int cr = (color >> 16) & 0xFF; int cg = (color >> 8) & 0xFF; int cb = color & 0xFF
+    int c = (255 << 24) | (cb << 16) | (cg << 8) | cr
+    int wrapW = bw - (_int(tx) - ox) - 4
+    if wrapW < 20 { wrapW = 20 }
+    int fontH = tf.height
+    int baseX = _int(tx) - ox
+    int baseY = _int(ty) - oy
+    Array[string] paragraphs = text.lines()
+    int curY = baseY
+    for paragraphs to para {
+        string renderStr = if para.len() > 0 then para else " "
+        Ptr[u8] surf = ttf.TTF_RenderText_Blended_Wrapped(tmpFont, renderStr, 0, c, wrapW) as Ptr[u8]
+        if surf != null {
+            SDL_SurfaceInfo info = SDL_SurfaceInfo.from_ptr(surf)
+            int sw = info.w; int sh = info.h
+            int spitch = ffi.read_int(surf, 16)
+            Ptr[u8] spixels = ffi.read_ptr(surf, 24)
+            if spixels != null {
+                for 0:(sh-1) to row { for 0:(sw-1) to col {
+                    int bx = baseX + col; int by = curY + row
+                    if bx < 0 or bx >= bw or by < 0 or by >= bh { continue }
+                    int sOff = row * spitch + col * 4
+                    int sa = ffi.read_byte(spixels, sOff + 3)
+                    if sa == 0 { continue }
+                    int sr = ffi.read_byte(spixels, sOff + 2)
+                    int sg = ffi.read_byte(spixels, sOff + 1)
+                    int sb = ffi.read_byte(spixels, sOff + 0)
+                    int dOff = (by * bw + bx) * 4
+                    if sa == 255 {
+                        ffi.write_byte(buf, dOff + 0, sb)
+                        ffi.write_byte(buf, dOff + 1, sg)
+                        ffi.write_byte(buf, dOff + 2, sr)
+                        ffi.write_byte(buf, dOff + 3, 255)
+                    } else {
+                        int dr = ffi.read_byte(buf, dOff + 2)
+                        int dg = ffi.read_byte(buf, dOff + 1)
+                        int db = ffi.read_byte(buf, dOff + 0)
+                        int inv = 255 - sa
+                        ffi.write_byte(buf, dOff + 0, (sb*sa + db*inv) / 255)
+                        ffi.write_byte(buf, dOff + 1, (sg*sa + dg*inv) / 255)
+                        ffi.write_byte(buf, dOff + 2, (sr*sa + dr*inv) / 255)
+                        ffi.write_byte(buf, dOff + 3, 255)
+                    }
+                }}
+            }
+            curY = curY + sh
+            SDL3.destroySurface(surf)
+        } else { curY = curY + fontH }
+    }
+}

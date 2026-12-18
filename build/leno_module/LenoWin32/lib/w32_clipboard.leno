@@ -77,10 +77,11 @@ func _write_bmi(Ptr[u8] buf, int w, int h): Ptr[u8] {
 }
 
 // ==================== 复制 BGRA 像素到全局内存 ====================
+// ★ 2026-12-18 修：原来是逐字节 read_byte/write_byte 循环，
+//   一张 1920×1080 截图 = 8MB ⇒ 800 万次 Leno 字节码调用，复制要等好几秒。
+//   ffi.memcpy 一次搞定（与 sdl_image / 截图工具内部同款写法），实测语义不变。
 func _copy_pixels(Ptr[u8] dst, Ptr[u8] src, int count) {
-    for 0:(count - 1) to i {
-        ffi.write_byte(dst, i, ffi.read_byte(src, i))
-    }
+    ffi.memcpy(dst, src, count)
 }
 
 // ==================== 公开 API ====================
