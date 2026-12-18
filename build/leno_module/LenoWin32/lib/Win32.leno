@@ -393,3 +393,9 @@ export func notify(string title, string body): bool {
     if not _is_supported() { return false }
     return sysinfo.notify(title, body)
 }
+
+// 隐藏本进程控制台窗口（后台常驻工具用；没有控制台时返回 false ✓）
+export func hideConsole(): bool {
+    if not _is_supported() { return false }
+    return sysinfo.hideConsole()
+}

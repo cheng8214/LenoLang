@@ -18,6 +18,8 @@ import ffi
 // ==================== KERNEL32 ====================
 clib kernel32 {
     Ptr GetCurrentProcess()
+    // 控制台窗口句柄（找不到时返回 null：程序本来就是 GUI 子系统 / 由资源管理器启动 ✓）
+    Ptr GetConsoleWindow()
     i32 CloseHandle(Ptr h)
     // 查询进程 exe 路径：PROCESS_QUERY_LIMITED_INFORMATION(0x1000) 就够（Vista+ ✓）
     Ptr OpenProcess(u32 access, i32 inherit, i32 pid)
@@ -87,12 +89,24 @@ clib user32 {
     // 前台窗口 / "这个窗口属于哪个进程"—— 用于**验证**"唤起已有窗口"到底成没成 ✓
     Ptr GetForegroundWindow()
     u32 GetWindowThreadProcessId(Ptr hwnd, Ptr outPid)
+    // 显示/隐藏窗口：SW_HIDE = 0（只隐藏窗口，进程与 stdout 都还在 ✓）
+    bool ShowWindow(Ptr hwnd, i32 cmd)
 }
 
 user32 _usr = null
 func _usrLib(): user32 {
     if _usr == null { _usr = ffi.load("user32.dll") }
     return _usr
+}
+
+// 隐藏本进程的控制台窗口（常驻后台工具用；没有控制台时返回 false，不报错 ✓）
+// ★ 2026-12-18：截图工具改为后台常驻后，从终端启动会一直留着黑框 ✗
+//   用 GetConsoleWindow + ShowWindow(SW_HIDE) 而不是 FreeConsole：
+//   FreeConsole 会把后续 print 全部丢掉，排查问题时连日志都看不到 ✗
+export func hideConsole(): bool {
+    Ptr hwnd = _krnlLib().GetConsoleWindow()
+    if hwnd == null { return false }
+    return _usrLib().ShowWindow(hwnd, 0)
 }
 
 // ==================== 通知气泡 ====================
