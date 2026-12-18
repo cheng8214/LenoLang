@@ -30,6 +30,8 @@ Array[int] _used = []         // 最近使用序号（LRU 比较用）
 // ★ 2026-12-16：预缩放条目（acquireScaled）的目标像素尺寸；0 = 普通条目（按原图大小加载）
 Array[int] _sw = []
 Array[int] _sh = []
+// ★ 2026-12-18：条目最近被使用的帧号（淘汰保护用）。普通条目在 acquire 时也记，便于释放后按 LRU 回收
+Array[int] _frame = []
 int _clock = 0
 
 // 缓存上限（0 = 不限制）
@@ -73,11 +75,19 @@ export func refOf(Ptr[u8] t): int {
 }
 
 // 满了就按 LRU 淘汰**一条没人借的**；全都在用 ⇒ 宁可超上限，也不能销毁在用的纹 ✗
+// ★ 2026-12-18：预缩放条目 `ref` 恒为 0（调用方画完即丢，没有 release 点），
+//   旧规则只看 ref ⇒ 缓存一满就把**正在显示的**预缩放纹理淘汰掉，下一帧又 miss 重建、
+//   再把别人踢掉 → 每帧反复解码/缩放（发现页滚动从 60fps 掉到 3 帧/秒的直接原因 ✓）。
+//   规则：最近几帧用过的条目算工作集，默认不淘汰；没有可淘汰的宁可暂时超软上限，
+//   到硬上限（软上限 ×4）才放开最近保护（保证内存有界）。
 func evict_one() {
     if _cap <= 0 or _path.len() < _cap { return }
+    int cur = core.frameId()
+    bool allowRecent = _path.len() >= _cap * 4
     int victim = -1
     for _ref.len() to k {
         if _ref[k] > 0 { continue }
+        if not allowRecent and k < _frame.len() and cur - _frame[k] <= 2 { continue }
         if victim < 0 or _used[k] < _used[victim] { victim = k }
     }
     if victim < 0 { return }
@@ -89,6 +99,7 @@ func evict_one() {
     _used.remove(victim)
     _sw.remove(victim)
     _sh.remove(victim)
+    _frame.remove(victim)
 }
 
 // 借一张纹理：命中就 ref+1 直接给；没命中就解码后放进缓存（ref=1）✓
@@ -100,6 +111,7 @@ export func acquire(Ptr[u8] r, string p): Ptr[u8] {
         _ref[i] = _ref[i] + 1
         _clock++
         _used[i] = _clock
+        _frame[i] = core.frameId()
         return _tex[i]
     }
     Ptr[u8] t = img.loadTexture(r, p)
@@ -113,7 +125,24 @@ export func acquire(Ptr[u8] r, string p): Ptr[u8] {
     _used.add(_clock)
     _sw.add(0)
     _sh.add(0)
+    _frame.add(core.frameId())
     return t
+}
+
+// ★ 2026-12-18：小图标清晰度预缩放的**适用闸门** —— 只给小图标/小头像做 BOX 预缩放。
+//   为什么补：2026-12-16 起 Button/Card/ImageView/TitleBar 无条件把所有"源像素 > 目标像素"的
+//   图片都送 acquireScaled，发现页 256px 封面显示 ~117px 也命中 ⇒ 每次未命中都要 LenoImage
+//   解码 + BOX 缩放（实测 ~20ms/张）。再叠加旧淘汰规则（预缩放条目 ref=0 被当垃圾踢掉），
+//   滚动时可见卡片一多就互相淘汰、每帧重解码几十张 ⇒ 主窗每帧绘制 300~1000ms（3 帧/秒；
+//   LENO_FRAME_TRACE 实测 tdRoot 占满整帧）。修复：只对「目标物理像素两边都 ≤64 且源图
+//   两边都 ≤128」的图做 BOX 预缩放（48×48 图标 → 16~24px、120px 头像 → ≤64px 等）；
+//   封面/大图交回 GPU LINEAR（观感差异可忽略，且不再产生每张 20ms 的 CPU 解码）。
+//   不满足返回 false ⇒ 调用方按原 drawTextureAt/drawTexture 直绘。
+export func wantCrisp(int ptw, int pth, float sw, float sh): bool {
+    if ptw <= 0 or pth <= 0 or sw <= 0.0 or sh <= 0.0 { return false }
+    if ptw > 64 or pth > 64 { return false }
+    if sw > 128.0 or sh > 128.0 { return false }
+    return _float(ptw) < sw - 0.01 or _float(pth) < sh - 0.01
 }
 
 // ★ 2026-12-16：借一张**按目标物理像素预缩放**的纹理（小图标清晰度用）。
@@ -126,6 +155,7 @@ export func acquireScaled(Ptr[u8] r, string p, int w, int h): Ptr[u8] {
     if i >= 0 {
         _clock++
         _used[i] = _clock
+        _frame[i] = core.frameId()
         return _tex[i]
     }
     Ptr[u8] t = img.loadTextureScaled(r, p, w, h)
@@ -139,6 +169,7 @@ export func acquireScaled(Ptr[u8] r, string p, int w, int h): Ptr[u8] {
     _used.add(_clock)
     _sw.add(w)
     _sh.add(h)
+    _frame.add(core.frameId())
     return t
 }
 
@@ -159,6 +190,7 @@ export func invalidateRenderer(Ptr[u8] r) {
     Array[int] keepUse = []
     Array[int] keepW = []
     Array[int] keepH = []
+    Array[int] keepF = []
     for _path.len() to i {
         if _rnd[i] == r {
             core.lib().SDL_DestroyTexture(_tex[i])
@@ -170,6 +202,7 @@ export func invalidateRenderer(Ptr[u8] r) {
             keepUse.add(_used[i])
             keepW.add(_sw[i])
             keepH.add(_sh[i])
+            keepF.add(_frame[i])
         }
     }
     _tex = keepT
@@ -179,4 +212,5 @@ export func invalidateRenderer(Ptr[u8] r) {
     _used = keepUse
     _sw = keepW
     _sh = keepH
+    _frame = keepF
 }

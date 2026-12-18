@@ -101,6 +101,11 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
     // ★ 2026-11-27：滚动条**折叠/展开渐变**（0 = 3px 细条、1 = 完整轨道+手柄）
     //   以前是 3px ↔ barW 硬跳，鼠标扫过滚动条那一下"啪"地变粗 ✗
     pri Tween barA
+    // ★ 2026-12-18：预渲染回调（每帧 sync 完、画内容之前调一次）——
+    //   虚拟滚动内容（按 scroll_y 只保留可见行，如 Aria「发现·精选」）用它**每帧**补填/回收行：
+    //   只靠应用 200ms tick 轮询会落后于 60fps 平滑滚动/拖滚动条 ⇒ 滚过几行就是一片空白。
+    //   ⚠ 与滚动事件无关，静止时也会每帧调；回调方自己按滚动位置/布局版本去重 ✓
+    pri func():void preRender = null
 
     pri bool autoW = false, autoH = false      // 自动内容尺寸标志（content_w/h < 0 时启用）
     // ── 内容尺寸「跟随视图」（自适应布局用 ✓）──
@@ -204,6 +209,8 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
         return c
     }
     func set_content_size(float cw, float ch) { autoW = false; autoH = false; _contentW = cw; _contentH = ch; clampScroll() }
+    // ★ 2026-12-18：注册每帧预渲染回调（sync 后、画内容前；虚拟滚动按当前 scroll_y 填/收行 ✓）
+    func set_pre_render(func():void cb) { preRender = cb }
 
     // 测量内容控件的自然尺寸（供自动内容尺寸用）
     // VBox/HBox/AnchorBox 有 measure_w/measure_h 方法，其他控件回退到 get_w/get_h
@@ -830,6 +837,8 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
     func render(Renderer r) {
         if not _loaded or not enabled or not visible { return }
         sync()
+        // ★ 2026-12-18：虚拟滚动在**画内容前**按本帧最新 scroll_y 补填/回收行
+        if preRender != null { preRender() }
         // 背景
         r.setColor(bgColor)
         r.fillRoundedRect(x, y, w, h, radius)
@@ -861,6 +870,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
     }
 
     func dispose() {
+        preRender = null
         _content?.dispose()
         if clipInit { clipR.free(); clipInit = false }
     }

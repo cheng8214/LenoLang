@@ -703,7 +703,8 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
             int ptw = _int(dw * sf + 0.5); if ptw < 1 { ptw = 1 }
             int pth = _int(dh * sf + 0.5); if pth < 1 { pth = 1 }
             var[float, float](tsw, tsh) = r.getTextureSize(itex)
-            if _float(ptw) < tsw - 0.01 or _float(pth) < tsh - 0.01 {
+            // ★ 2026-12-18：只给小图标/小头像预缩放；封面等大图直绘（见 tcx.wantCrisp）
+            if tcx.wantCrisp(ptw, pth, tsw, tsh) {
                 Ptr[u8] st = tcx.acquireScaled(r.handle, ipath, ptw, pth)
                 if st != null {
                     drawTex = st

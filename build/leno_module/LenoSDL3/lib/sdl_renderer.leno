@@ -1012,7 +1012,8 @@ const BX_TEX    = 4   // 批处理文字纹理
             int ptw = maths.roundi(w * sf); if ptw < 1 { ptw = 1 }
             int pth = maths.roundi(h * sf); if pth < 1 { pth = 1 }
             var[float, float](sw, sh) = getTextureSize(tex)
-            if _float(ptw) < sw - 0.01 or _float(pth) < sh - 0.01 {
+            // ★ 2026-12-18：预缩放只用于小图标/小头像（见 tcx.wantCrisp）；大图直绘走 GPU
+            if tcx.wantCrisp(ptw, pth, sw, sh) {
                 Ptr[u8] st = tcx.acquireScaled(handle, path, ptw, pth)
                 if st != null { useTex = st; uw = _float(ptw) / sf; uh = _float(pth) / sf }
             }
@@ -1050,7 +1051,7 @@ const BX_TEX    = 4   // 批处理文字纹理
                 int fh = maths.roundi(nh * ky); if fh < 1 { fh = 1 }
                 if fw > nwI { fw = nwI }
                 if fh > nhI { fh = nhI }
-                if fw < nwI or fh < nhI {
+                if (fw < nwI or fh < nhI) and tcx.wantCrisp(fw, fh, nw, nh) {
                     Ptr[u8] st = tcx.acquireScaled(handle, path, fw, fh)
                     if st != null {
                         useTex = st

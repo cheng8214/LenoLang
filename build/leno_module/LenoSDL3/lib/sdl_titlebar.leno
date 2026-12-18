@@ -1290,7 +1290,8 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             int ptw = _int(dw * sf + 0.5); if ptw < 1 { ptw = 1 }
             int pth = _int(dh * sf + 0.5); if pth < 1 { pth = 1 }
             var[float, float](nw, nh) = r.getTextureSize(tex)
-            if _float(ptw) < nw - 0.01 or _float(pth) < nh - 0.01 {
+            // ★ 2026-12-18：只给小图标/小头像预缩放；大图直绘（见 tcx.wantCrisp）
+            if tcx.wantCrisp(ptw, pth, nw, nh) {
                 Ptr[u8] st = tcx.acquireScaled(r.handle, path, ptw, pth)
                 if st != null {
                     drawTex = st; drawW = _float(ptw) / sf; drawH = _float(pth) / sf
