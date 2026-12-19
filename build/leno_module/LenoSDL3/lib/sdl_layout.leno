@@ -86,7 +86,11 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
     //     （Aria 主界面全挂在 setRoot 的 VBox 下，漏了这条就是"整页滚不动"✗）
     func tick(float dt): bool {
         bool m = false
-        for _c to c {
+        for _c.len() to i {
+            var c = _c[i]
+            // ★ 2026-12-19：每帧 tick 与渲染共用视口裁剪 —— 滚出视口的子树不再递归 tick
+            //   （长列表里每个嵌套 HBox/VBox 都是 Tickable，以前每帧要白走几千个控件 ✗）
+            if i < _lx.len() and wgt.cull_skip(_lx[i], _ly[i], c.get_w(), c.get_h()) { continue }
             if c is Tickable => tk { if tk.tick(dt) { m = true } }
         }
         return m
@@ -348,7 +352,7 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
         if not _loaded { return }
         relayout()
         // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
-        route.fan_cap(null, _c, ev, cap)
+        route.fan_cap_pos(null, _c, _lx, _ly, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }
@@ -396,7 +400,11 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
     // ★ 2026-11-27：转发每帧推进（同 HBox）
     func tick(float dt): bool {
         bool m = false
-        for _c to c {
+        for _c.len() to i {
+            var c = _c[i]
+            // ★ 2026-12-19：每帧 tick 与渲染共用视口裁剪 —— 滚出视口的子树不再递归 tick
+            //   （长列表里每个嵌套 HBox/VBox 都是 Tickable，以前每帧要白走几千个控件 ✗）
+            if i < _lx.len() and wgt.cull_skip(_lx[i], _ly[i], c.get_w(), c.get_h()) { continue }
             if c is Tickable => tk { if tk.tick(dt) { m = true } }
         }
         return m
@@ -655,7 +663,7 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
         if not _loaded { return }
         relayout()
         // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
-        route.fan_cap(null, _c, ev, cap)
+        route.fan_cap_pos(null, _c, _lx, _ly, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }
@@ -705,7 +713,11 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
     // ★ 2026-11-27：转发每帧推进（同 HBox）
     func tick(float dt): bool {
         bool m = false
-        for _c to c {
+        for _c.len() to i {
+            var c = _c[i]
+            // ★ 2026-12-19：每帧 tick 与渲染共用视口裁剪 —— 滚出视口的子树不再递归 tick
+            //   （长列表里每个嵌套 HBox/VBox 都是 Tickable，以前每帧要白走几千个控件 ✗）
+            if i < _lx.len() and wgt.cull_skip(_lx[i], _ly[i], c.get_w(), c.get_h()) { continue }
             if c is Tickable => tk { if tk.tick(dt) { m = true } }
         }
         return m
@@ -889,7 +901,7 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
         }
         relayout()
         // ★ 2026-12-06：命中路由 + 指针捕获（按下即捕获；拖出控件/容器也收得到移动与松开）
-        route.fan_cap(null, _c, ev, cap)
+        route.fan_cap_pos(null, _c, _lx, _ly, ev, cap)
     }
     func render(Renderer r) {
         if not _loaded or not visible { return }

@@ -52,8 +52,30 @@ func _hit_index(Array[Widget] kids, float mx, float my): int {
     return hit
 }
 
+// 子项是否完全在当前视口裁剪区外（仅在 ScrollView 登记了裁剪区时可能为 true）
+func _kid_culled(Array[float] xs, Array[float] ys, Widget c, int i): bool {
+    if i < xs.len() and i < ys.len() {
+        return wgt.cull_skip(xs[i], ys[i], c.get_w(), c.get_h())
+    }
+    return false
+}
+
 // 主路由：head（可选，Panel 的布局子控件）+ kids（容器的子控件数组）
 export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) {
+    Array[float] empty = []
+    fan_cap_pos(head, kids, empty, empty, ev, cap)
+}
+
+// ★ 2026-12-19 反哺（LenoIDE AI 长对话鼠标移动/悬停卡顿）：
+//   带子项坐标的事件路由。**只对鼠标事件**按视口裁剪跳过完全在视口外的子控件 ——
+//   ScrollView 转发内容事件时会登记视口裁剪区；以前鼠标在框内一动，VBox 仍把 motion 广播给
+//   视口外全部 2700 个子控件逐个 process（实测 ev 耗时可达 6ms/帧 ✗）。
+//   键盘/文本事件**不裁剪**（焦点 Edit 可能被滚出视口，仍要能收到输入）✓
+export func fan_cap_pos(Widget? head, Array[Widget] kids, Array[float] xs, Array[float] ys,
+                        Event ev, KidCapture cap) {
+    // 键盘/文本事件必须全量广播（焦点 Edit 可能被滚出视口）；其余事件（鼠标/窗口/焦点/用户事件）
+    // 在 ScrollView 登记的视口裁剪区内可跳过视口外子控件 —— 长列表下窗口事件不再遍历几千个控件 ✓
+    bool canCull = not (ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput())
     // ---- 捕获中：拖动 / 松开都归按下时那个子控件 ----
     if ev.isMouseMotion() {
         var k = cap.peek()
@@ -66,7 +88,12 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
                 // 捕获控件拿 motion；其它控件也收 motion（悬停淡出），但避免重复投给捕获者
                 var h = head
                 if h is Widget { if h != k { h.process(ev) } }
-                for kids to c { if c != k { c.process(ev) } }
+                for kids.len() to i {
+                    var c = kids[i]
+                    if c == k { continue }
+                    if canCull and _kid_culled(xs, ys, c, i) { continue }
+                    c.process(ev)
+                }
                 k.process(ev)
                 return
             }
@@ -79,7 +106,11 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
             return
         }
         var h2 = head; if h2 is Widget { h2.process(ev) }
-        for kids to c { c.process(ev) }
+        for kids.len() to i {
+            var c = kids[i]
+            if canCull and _kid_culled(xs, ys, c, i) { continue }
+            c.process(ev)
+        }
         return
     }
 
@@ -89,12 +120,21 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
         if core.hasPopupCapture() or core.hasInlineEdit() {
             cap.put(null)
             var h3 = head; if h3 is Widget { h3.process(ev) }
-            for kids to c { c.process(ev) }
+            for kids.len() to i {
+                var c = kids[i]
+                if canCull and _kid_culled(xs, ys, c, i) { continue }
+                c.process(ev)
+            }
             return
         }
         Array[Widget] all = []
         var h4 = head; if h4 is Widget { if _visible(h4) { all.add(h4) } }
-        for kids to c { if _visible(c) { all.add(c) } }
+        for kids.len() to i {
+            var c = kids[i]
+            if not _visible(c) { continue }
+            if canCull and _kid_culled(xs, ys, c, i) { continue }
+            all.add(c)
+        }
         var[float, float](mx, my) = ev.mousePos()
         if ev.isMouseWheel() { mx = ev.wheelMouseX(); my = ev.wheelMouseY() }
         int hit = _hit_index(all, mx, my)
@@ -114,9 +154,13 @@ export func fan_cap(Widget? head, Array[Widget] kids, Event ev, KidCapture cap) 
         return
     }
 
-    // ---- 其它事件：广播 ----
+    // ---- 其它事件：广播（键盘/文本不裁剪）----
     var h5 = head; if h5 is Widget { h5.process(ev) }
-    for kids to c { c.process(ev) }
+    for kids.len() to i {
+        var c = kids[i]
+        if canCull and _kid_culled(xs, ys, c, i) { continue }
+        c.process(ev)
+    }
 }
 
 // 两个子控件的便捷版（Splitter 这种固定两栏）

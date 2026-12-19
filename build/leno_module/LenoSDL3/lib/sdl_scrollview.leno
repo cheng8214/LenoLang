@@ -290,9 +290,15 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
     func tick(float dt): bool {
         if dt <= 0.0 { return false }
         // 先转发给内容控件（视口里放的列表/卡片也可能要推进）
+        // ★ 2026-12-19：登记视口裁剪区 ⇒ 内容里的 VBox/HBox tick 跳过视口外子树
+        //   （长列表每帧不再把几千个控件全部递归 tick 一遍）
         bool cm = false
         var cc = _content
-        if cc is Tickable => tk { if tk.tick(dt) { cm = true } }
+        if cc is Tickable => tk {
+            var old = wgt.cull_push(x, y, w, h)
+            if tk.tick(dt) { cm = true }
+            wgt.cull_pop(old)
+        }
         // 跟手期间不积分：位置由 `process` 1:1 改，再叠惯性就"抢方向盘" ✗
         if panSt == 2 { return cm }
         var[float, float](nx, ny) = phys.step(scrollX, scrollY, dt, hmax(), vmax())
@@ -559,6 +565,18 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
         }
     }
 
+    // ★ 2026-12-19 反哺：转发事件给内容时登记视口裁剪区 ⇒ 内容里 VBox/HBox 的事件路由
+    //   对鼠标事件跳过视口外的子控件（长列表几千个动作行时，鼠标移动不再逐个 process；
+    //   键盘/文本事件路由不裁剪，避免焦点控件被滚出视口后收不到输入 ✓）
+    pri func _proc_content(Event ev) {
+        var cc = _content
+        if cc is Widget {
+            var old = wgt.cull_push(x, y, w, h)
+            cc.process(ev)
+            wgt.cull_pop(old)
+        }
+    }
+
     func process(Event ev) {
         if not _loaded or not enabled or not visible { return }
         // 失焦兜底：拖拽中途 Alt+Tab / 切走窗口会**丢掉 up 事件** ⇒ 捕获状态必须归零，
@@ -655,8 +673,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
                 //   事件是祖先先收到的（Window → 外层 ScrollView → content → 内层），不先转发的话
                 //   外层已经滚完了 ⇒ 用户看到"在列表里滚，整页跟着滚" ✗
                 //   内层真滚了会置 Event 的"滚轮已消费"标记（consumeWheel）⇒ 外层就此打住 ✓
-                var inner = _content
-                if inner is Widget { inner.process(ev) }
+                _proc_content(ev)
                 mouseIn = true
                 if ev.wheelConsumed() {
                     // 内层已经滚了 ⇒ 自己不滚；但要把"已用掉"再标一次，
@@ -728,7 +745,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
         if ev.isMouseWheel() { _mx = ev.wheelMouseX(); _my = ev.wheelMouseY() }
         bool isMouse = ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() or ev.isMouseWheel()
         if not isMouse {
-            _content?.process(ev)
+            _proc_content(ev)
             return
         }
         bool inside = inView(_mx, _my)
@@ -748,7 +765,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
                 barHover = gIn
                 core.markFrameRedraw()
             }
-            if ev.isMouseMotion() and wasIn { _content?.process(ev) }   // 离开视口：补一次 ⇒ 清 hover ✓
+            if ev.isMouseMotion() and wasIn { _proc_content(ev) }   // 离开视口：补一次 ⇒ 清 hover ✓
             return
         }
         // 拖动中即使指针移出视口也算"还在操作"⇒ 滚动条保持展开（否则拖到一半缩回去 ✗）
@@ -762,7 +779,7 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
             barHover = false
             core.markFrameRedraw()
         }
-        _content?.process(ev)
+        _proc_content(ev)
     }
 
     // 滚动条：悬停/拖动 ⇒ 展开成「轨道 + 手柄」并变深；否则（默认）折叠成一根 3px 提示条

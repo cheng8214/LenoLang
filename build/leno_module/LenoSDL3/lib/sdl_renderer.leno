@@ -571,7 +571,12 @@ const BX_TEX    = 4   // 批处理文字纹理
         if not bxIsFloat and rr == bxR and gg == bxG and bb == bxB and aa == bxA {
             return true
         }
-        flushBatches()
+        // ★ 2026-12-19 重绘优化：改绘制色只影响 fill/stroke/line 批（它们提交时才读当前色），
+        //   文字/纹理批把颜色烧在顶点/纹理里、与绘制色无关 ⇒ 只有"形状批待提交"时才 flush。
+        //   以前无条件 flushBatches()：控件间只要有 [文字][背景块][文字] 交替，文字批就被
+        //   拦腰截断成多次 SDL_RenderGeometry（每帧多出大量提交调用 ✗）。
+        //   顺序仍严格：之后若真画形状，fillRect/drawRect 会先 flush 掉攒着的文本批 ✓
+        if bxFillN > 0 or bxOutN > 0 or _bxLineN > 0 { flushBatches() }
         bxIsFloat = false; bxR = rr; bxG = gg; bxB = bb; bxA = aa
         return _lib.SDL_SetRenderDrawColor(handle, rr, gg, bb, aa)
     }
@@ -582,7 +587,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         if bxIsFloat and r == bxFr and g == bxFg and b == bxFb and a == bxFa {
             return true
         }
-        flushBatches()
+        if bxFillN > 0 or bxOutN > 0 or _bxLineN > 0 { flushBatches() }
         bxIsFloat = true; bxFr = r; bxFg = g; bxFb = b; bxFa = a
         return _lib.SDL_SetRenderDrawColorFloat(handle, r, g, b, a)
     }
