@@ -2054,9 +2054,17 @@ _drawBorder = opts.get("border", true)
             float tw = w - pad * 2.0 - sb_width() - gw
             if tw <= 0.0 { tw = 1.0 }
             ensure_layout(tw)
-            cx = x + pad + gw + line_width_to(cursorLine, cursorCol) - scrollX
+            // ★ 2026-12-19 反哺（LenoIDE AI 输入框实测）：自动换行后 IME 候选框/预编辑窗
+            //   突然跳到屏幕角上 —— 这里原来用 line_width_to(cursorLine, cursorCol) 量
+            //   "整条逻辑行前缀宽"。wordWrap 把一行拆成多个显示行后，第二显示行的前缀把
+            //   上面折行那些字的宽度也算进来了 ⇒ 光标 x 一路冲过输入框/窗口右边界，
+            //   IME 窗口被系统挤到屏幕边上 ✗。
+            //   改用 get_caret_screen_rect()（与光标绘制同一口径：按当前显示行段起点
+            //   drC0[row] 只量段内子串宽度），折行后 x 回到新行行首 ✓
+            var cr = get_caret_screen_rect()
+            cx = cr[0]
             rx = _int(x)
-            ry = _int(y + pad + _float(disp_row_of(cursorLine, cursorCol)) * lineHeight - scrollY)
+            ry = _int(cr[1])
             rw = _int(w)
             rh = _int(lineHeight)
         } else {
@@ -4393,7 +4401,10 @@ _drawBorder = opts.get("border", true)
         }
 
         // 占位文字 / 内容
-        if lines.len() == 0 and (not focused or phAlways) and placeholder != "" {
+        // ★ 2026-12-19 反哺（LenoIDE AI 输入卡片实测）：多行空输入框的 placeholder 从来不显示 ——
+        //   rebuild_lines() 空文本时把 lines 设为 [""]（不是 []），这里判 lines.len() == 0 永远为假 ✗。
+        //   按「内容为空」判（text == ""）才与单行分支一致；非空文本照旧走下面的内容渲染 ✓
+        if text == "" and (not focused or phAlways) and placeholder != "" {
             // 占位符按 \n 拆行：缓存起来，别每帧 split 一次（数组 + 每行一个字符串）
             if _phLines == null or _phLast != placeholder {
                 _phLines = placeholder.split("\n")

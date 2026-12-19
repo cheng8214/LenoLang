@@ -636,7 +636,12 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
             isize = _tsh
         }
         if isize <= 0.0 { isize = h - 2.0 * pad }
-        if isize > w - 2.0 * pad { isize = w - 2.0 * pad }
+        // ★ 2026-12-19 反哺（LenoIDE AI 输入卡片工具栏图标行）：
+        //   纯图标按钮不该被**文字内边距**（pad = 6 + padding）钳死 —— 下面 iconOnly 分支已经按
+        //   w-4/h-4 只留 2px 边距；这里无条件按 w-2*pad 一钳，24px 的图标按钮传 image_size 16/18
+        //   都会被砍回 12px（传多大都一个样、图标小得看不清 ✗，实测）。
+        //   ⇒ 只对非纯图标的按钮保留这层约束（图标+文字时文字需要留白）；纯图标交给 maxS ✓
+        if not iconOnly and isize > w - 2.0 * pad { isize = w - 2.0 * pad }
         if iconOnly {
             // 纯图标：允许占满整个按钮（只留 2px 边距）
             float maxS = w - 4.0

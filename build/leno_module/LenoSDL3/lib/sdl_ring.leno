@@ -186,6 +186,10 @@ export struct RingProgress impl Widget, HitTest, Themeable, Visible {
         subFont = null
     }
     func on_click(func():void cb) { onClick = cb }
+    // ★ 2026-12-19 反哺（LenoIDE AI 输入卡片的"上下文进度"环）：RingProgress 只有构造时的
+    //   `tip` 选项，没有运行时 setter ⇒ 数值跟着对话变时提示文字没法同步更新。补齐与 Button/
+    //   Label/ImageView 一致的 set_tip ✓
+    func set_tip(string t) { _tip = t }
     func set_enabled(bool e) { enabled = e }
     func set_visible(bool v) { visible = v }
     func is_visible(): bool { return visible }

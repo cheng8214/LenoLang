@@ -128,6 +128,14 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
     pri Color bgColor = #00000000
     pri float bgRadius = 0.0
     bool _hasBg = false
+    // ★ 2026-12-19 反哺（LenoIDE AI 助手输入卡片）：布局容器原来只有底色 + 圆角，没有描边 ⇒
+    //   "圆角卡片 + 细边框"的输入区只能套 Panel（子控件走绝对坐标、不能混自动布局）或在应用层
+    //   再叠控件画框绕过 ✗。补成与 Panel 同一套选项：border / border_color / border_alpha，
+    //   并提供运行时 setter（输入框聚焦时把卡片边框换成主色）。
+    //   ⚠ 默认关、默认色透明 ⇒ 不传这些键的老代码逐像素不变（零破坏 ✓）
+    pri Color bdrColor = #00000000
+    pri int bdrA = 255
+    bool _hasBorder = false
 
     func set(Dict opts) {
         x = opts.get("x", 0)
@@ -150,11 +158,25 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
             _hasBg = true
         }
         bgRadius = opts.get("bg_radius", 0.0)
+        _hasBorder = opts.get("border", false)
+        if opts.get("border_color") is Color => t { bdrColor = t }
+        bdrA = opts.get("border_alpha", 255)
         _loaded = true
     }
 
     // 运行时改底色（与 Panel 同名方法，调用方写法统一 ✓）
     func set_bg_color(Color c) { bgColor = c; _hasBg = true }
+    // 运行时改边框色 / 边框开关（与 Panel 同一套；颜色真变了才重绘 ✓）
+    func set_border_color(Color c) {
+        if c == bdrColor { return }
+        bdrColor = c
+        core.markFrameRedraw()
+    }
+    func set_border(bool b) {
+        if b == _hasBorder { return }
+        _hasBorder = b
+        core.markFrameRedraw()
+    }
 
     func add(Widget c, Dict opts): Widget {
         if opts == null { opts = {} }
@@ -340,6 +362,11 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
         } else {
             for _c to c { c.render(r) }
         }
+        // 边框画在子控件之后（与 Panel 一致：不被子控件盖住 ✓）
+        if _hasBorder {
+            r.setColor(thm.withAlpha(bdrColor, bdrA))
+            r.drawRoundedRect(x, y, w, h, bgRadius)
+        }
     }
     // 通用控件状态（2026-10-30 反哺：与 Panel/Card/AnchorBox 保持同一套叫法 ✓）
     func set_visible(bool v) { visible = v }
@@ -393,6 +420,11 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
     pri Color bgColor = #00000000
     pri float bgRadius = 0.0
     bool _hasBg = false
+    // ★ 2026-12-19 反哺（同 HBox）：布局容器补边框支持 —— border / border_color / border_alpha，
+    //   给"圆角卡片 + 细边框"的输入区用（LenoIDE AI 助手输入卡片）；默认关、零破坏 ✓
+    pri Color bdrColor = #00000000
+    pri int bdrA = 255
+    bool _hasBorder = false
 
     func set(Dict opts) {
         x = opts.get("x", 0)
@@ -414,11 +446,25 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
             _hasBg = true
         }
         bgRadius = opts.get("bg_radius", 0.0)
+        _hasBorder = opts.get("border", false)
+        if opts.get("border_color") is Color => t { bdrColor = t }
+        bdrA = opts.get("border_alpha", 255)
         _loaded = true
     }
 
     // 运行时改底色（与 Panel 同名 ✓）
     func set_bg_color(Color c) { bgColor = c; _hasBg = true }
+    // 运行时改边框色 / 边框开关（与 HBox 同一套；颜色真变了才重绘 ✓）
+    func set_border_color(Color c) {
+        if c == bdrColor { return }
+        bdrColor = c
+        core.markFrameRedraw()
+    }
+    func set_border(bool b) {
+        if b == _hasBorder { return }
+        _hasBorder = b
+        core.markFrameRedraw()
+    }
 
     func add(Widget c, Dict opts): Widget {
         if opts == null { opts = {} }
@@ -610,6 +656,11 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
             r.popClipRect()
         } else {
             for _c to c { c.render(r) }
+        }
+        // 边框画在子控件之后（与 Panel/HBox 一致 ✓）
+        if _hasBorder {
+            r.setColor(thm.withAlpha(bdrColor, bdrA))
+            r.drawRoundedRect(x, y, w, h, bgRadius)
         }
     }
     // 通用控件状态（2026-10-30 反哺：与 Panel/Card/AnchorBox 保持同一套叫法 ✓）
@@ -918,17 +969,20 @@ export func passWindowResize(Widget c, Ptr[u8] hwnd, int ww, int hh) {
 //   键表 = 本文件 `_set_keys()`（HBox/VBox/AnchorBox 三者**并集**，与运行时那份同源 ✓）
 //   ⚠ 两份必须同步：改了 `_set_keys()` 就要改这里（assert/test_anno_optkeys 有一致性用例 ✓）
 @optkeys(["x", "y", "w", "h", "pad_x", "pad_y", "padTop", "padBottom", "padLeft", "padRight",
-          "spacing", "justify", "bg_color", "bg_radius", "clip", "visible", "enabled"])
+          "spacing", "justify", "bg_color", "bg_radius", "border", "border_color", "border_alpha",
+          "clip", "visible", "enabled"])
 export func createHBox(Dict opts): HBox {
     HBox b = new HBox(); b.set(opts); return b
 }
 @optkeys(["x", "y", "w", "h", "pad_x", "pad_y", "padTop", "padBottom", "padLeft", "padRight",
-          "spacing", "justify", "bg_color", "bg_radius", "clip", "visible", "enabled"])
+          "spacing", "justify", "bg_color", "bg_radius", "border", "border_color", "border_alpha",
+          "clip", "visible", "enabled"])
 export func createVBox(Dict opts): VBox {
     VBox b = new VBox(); b.set(opts); return b
 }
 @optkeys(["x", "y", "w", "h", "pad_x", "pad_y", "padTop", "padBottom", "padLeft", "padRight",
-          "spacing", "justify", "bg_color", "bg_radius", "clip", "visible", "enabled"])
+          "spacing", "justify", "bg_color", "bg_radius", "border", "border_color", "border_alpha",
+          "clip", "visible", "enabled"])
 export func createAnchorBox(Dict opts): AnchorBox {
     AnchorBox b = new AnchorBox(); b.set(opts); return b
 }

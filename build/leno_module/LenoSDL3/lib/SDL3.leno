@@ -395,13 +395,13 @@ export func frameId(): int                          { return core.frameId() }
 //   加到 sdl_layout 那份上只覆盖"模块内部调用"，应用侧拿到的符号表条目在这里 ✗
 //   键表与 sdl_layout 的 `_set_keys()` 一致（运行时那份对账也用它 ✓）
 @optkeys(["x:num", "y:num", "w:num", "h:num", "pad_x:num", "pad_y:num", "padTop:float", "padBottom:float", "padLeft:float", "padRight:float",
-          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "clip:bool", "visible:bool", "enabled:bool"])
+          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "border:bool", "border_color:color", "border_alpha:int", "clip:bool", "visible:bool", "enabled:bool"])
 export func createHBox(Dict opts): HBox          { return lay.createHBox(opts) }
 @optkeys(["x:num", "y:num", "w:num", "h:num", "pad_x:num", "pad_y:num", "padTop:float", "padBottom:float", "padLeft:float", "padRight:float",
-          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "clip:bool", "visible:bool", "enabled:bool"])
+          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "border:bool", "border_color:color", "border_alpha:int", "clip:bool", "visible:bool", "enabled:bool"])
 export func createVBox(Dict opts): VBox          { return lay.createVBox(opts) }
 @optkeys(["x:num", "y:num", "w:num", "h:num", "pad_x:num", "pad_y:num", "padTop:float", "padBottom:float", "padLeft:float", "padRight:float",
-          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "clip:bool", "visible:bool", "enabled:bool"])
+          "spacing:num", "justify", "bg_color:color", "bg_radius:float", "border:bool", "border_color:color", "border_alpha:int", "clip:bool", "visible:bool", "enabled:bool"])
 export func createAnchorBox(Dict opts): AnchorBox { return lay.createAnchorBox(opts) }
 import "sdl_dialog.leno" as dlg
 import "sdl_colorpicker.leno" as cpk      // 颜色选择对话框（★ 2026-11-16 补，见下面的 pickColor）
