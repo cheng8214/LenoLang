@@ -17,7 +17,7 @@ import "./w32_sys.leno" as sysinfo   // 系统信息/提权/进程路径/Shell �
 
 // 注册表结果类型：引入后用裸名给下面的转发函数标注返回类型
 // （与 Web.leno 的 use net.(Response, HttpClient, Session) 同一写法）
-use reg.(OpenKeyResult, CreateKeyResult, ReadStringResult,
+use reg.(OpenKeyResult, CreateKeyResult, ReadStringResult, ReadExpandStringResult,
          ReadDwordResult, ReadQwordResult, EnumSubKeysResult, EnumValuesResult,
          RegValueInfo)
 // ★ 2026-09-28 补 `RegValueInfo`：`enumValues()` 返回的 `values` 是**无类型 Array** ⇒
@@ -212,6 +212,14 @@ export func regReadString(Ptr hKey, string valueName): ReadStringResult {
     return reg.readString(hKey, valueName)
 }
 
+// 读取可展开字符串值（REG_EXPAND_SZ，如 PATH；返回**已展开**的路径）
+// ★ 2026-12-18：提供 PATH 添加功能时补——PATH 在注册表里通常是 REG_EXPAND_SZ，
+//   regReadString 只认 REG_SZ，直接读会报 INVALID_HANDLE。
+export func regReadExpandString(Ptr hKey, string valueName): ReadExpandStringResult {
+    if not _is_supported() { return new reg.ReadExpandStringResult(value = "", errorCode = -1) }
+    return reg.readExpandString(hKey, valueName)
+}
+
 // 读取 DWORD 值
 export func regReadDword(Ptr hKey, string valueName): ReadDwordResult {
     if not _is_supported() { return new reg.ReadDwordResult(value = 0, errorCode = -1) }
@@ -228,6 +236,12 @@ export func regReadQword(Ptr hKey, string valueName): ReadQwordResult {
 export func regWriteString(Ptr hKey, string valueName, string value):int {
     if not _is_supported() { return -1 }
     return reg.writeString(hKey, valueName, value)
+}
+
+// 写入可展开字符串值（REG_EXPAND_SZ；写 PATH 用，保留路径变量语义）
+export func regWriteExpandString(Ptr hKey, string valueName, string value):int {
+    if not _is_supported() { return -1 }
+    return reg.writeExpandString(hKey, valueName, value)
 }
 
 // 写入 DWORD 值
