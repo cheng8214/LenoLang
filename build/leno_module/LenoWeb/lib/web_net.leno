@@ -64,6 +64,13 @@ struct _Sink {
     int written = 0      // 本片已写入的字节数（fetchToFile 靠它回报进度 ✓）
 }
 
+// ★ 2026-12-19：流式接收钩子（AI 助手 SSE 用）。
+// 为什么也用"容器对象"：writeCb 是 init() 里造的闭包，直接捕获可空 func 字段会永久是 null，
+// 必须捕获一个非空 struct 再读它的 .cb（与 _Sink / _RespAcc 同一套手法）。
+struct _DataHook {
+    func(string):void cb = null
+}
+
 // 从 `Content-Range: bytes 0-1048575/5678901` 里取总长（5678901）；拿不到返回 0
 //   ⚠ 口径成套：`byte_find` 给字节位置 ⇒ 切片也走 `byte_slice` + `byte_len`
 //     （`len()` 是字符数，见 docs/语言与框架问题 L4 ✓）
@@ -221,6 +228,8 @@ export struct HttpClient {
     // ⚠ 必须是可空字段（struct 字段默认值只能是常量）⇒ 在 init() 里 new，
     //   且在**创建写回调之前**赋好，闭包才能捕获到那个非空对象 ✓
     pri _Sink? _sink = null
+    // 流式接收钩子：非 null 时每收到一片响应字节就回调一次（AI SSE 实时输出用）
+    pri _DataHook? _hook = null
     // 最近一次 fetchToFile 的总文件大小（从 Content-Range 解析；0 = 未知）
     pri int _lastTotal = 0
 
@@ -243,9 +252,22 @@ export struct HttpClient {
         // 每个客户端一套回调 + 累加器：闭包捕获 _acc ⇒ 不再依赖模块级全局（多线程安全）
         _acc = new _RespAcc()
         _sink = new _Sink()
+        // ★ 先用局部 new 再赋字段：直接 `_DataHook myHook = _hook` 会触发"可空流入非空"警告，
+        //   而且闭包捕获可空字段本身也危险 ⇒ 用局部非空对象最稳。
+        _DataHook hook = new _DataHook()
+        _hook = hook
         _Sink mySink = _sink          // 非空局部引用 ⇒ 闭包捕获它（字段改了也不影响这个引用 ✓）
+        _DataHook myHook = hook       // 同上：流式钩子也必须在造回调前拿到非空引用
         writeCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
             int total = size * nmemb
+            // ★ 先把这一片字节转交给流式钩子（如果有）。回调在调用线程执行（本 worker 线程），
+            //   上层可在此做 SSE 拆帧并推送到 Channel，实现边收边显示。
+            if total > 0 {
+                var hookFn = myHook.cb
+                if hookFn != null {
+                    hookFn(ffi.read_string_n(data, 0, total))
+                }
+            }
             // 走"落盘通道"时不进内存（大文件下载专用，见 fetchToFile ✓）
             var sinkFile = mySink.f
             if sinkFile != null {
@@ -327,6 +349,13 @@ export struct HttpClient {
     }
 
     // ==================== 设置选项 ====================
+
+    // ★ 2026-12-19：注册流式数据钩子 —— 每收到一片响应字节就回调一次。
+    // 用途：OpenAI 兼容 SSE（stream:true）边收边显示思考/回复，不再等整段 body 回来。
+    // 注意：回调在调用线程（请求线程）执行；不要在回调里碰 UI 控件，用 Channel 转主线程。
+    func onData(func(string):void cb) {
+        if _hook != null { _hook.cb = cb }
+    }
 
     // 设置超时（毫秒）
     func setTimeout(int ms): int {
