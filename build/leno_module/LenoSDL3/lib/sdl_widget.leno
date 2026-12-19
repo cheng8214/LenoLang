@@ -62,3 +62,44 @@ export face KeyNav {
 export face Focusable {
     func focus_target(): Widget
 }
+
+// ★ 2026-12-19 反哺（LenoIDE AI 对话列表控件多时整页卡）：
+//   滚动容器的**渲染视口裁剪**。此前 ScrollView 只 pushClipRect 裁像素，内容树里**每个**
+//   控件（完全在视口外的几百个动作行/Label 也算）仍要逐个走 relayout + render 发绘制调用；
+//   60 条含动作行的回复（约 2700 个控件）实测每帧 ~19ms。现在滚动容器渲染内容前往这里登记
+//   当前可见矩形，VBox/HBox 渲染子控件前先 cull_skip() 跳过完全在视口外的子树（整行连子控件
+//   一起跳过）。非滚动区域不登记 ⇒ cull_skip 恒 false，老控件/老界面逐像素不变 ✓
+var g_cullOn = false
+var g_cullX = 0.0
+var g_cullY = 0.0
+var g_cullW = 0.0
+var g_cullH = 0.0
+
+// 进入一个视口裁剪区；返回旧状态 [on, x, y, w, h] 便于嵌套滚动容器恢复
+export func cull_push(float x, float y, float w, float h): Array[float] {
+    Array[float] old = []
+    old.add(if g_cullOn then 1.0 else 0.0)
+    old.add(g_cullX); old.add(g_cullY); old.add(g_cullW); old.add(g_cullH)
+    g_cullOn = true
+    g_cullX = x; g_cullY = y; g_cullW = w; g_cullH = h
+    return old
+}
+
+export func cull_pop(Array[float] old) {
+    if old.len() >= 5 {
+        g_cullOn = old[0] > 0.5
+        g_cullX = old[1]; g_cullY = old[2]; g_cullW = old[3]; g_cullH = old[4]
+    } else {
+        g_cullOn = false
+    }
+}
+
+// 该矩形是否完全落在当前视口外（可跳过绘制）。留 12px 余量：卡片阴影/角标/焦点环可以溢出
+// 自身边界一点点，不能因为贴边就被裁掉。
+export func cull_skip(float x, float y, float w, float h): bool {
+    if not g_cullOn { return false }
+    float m = 12.0
+    if x + w + m < g_cullX or x - m > g_cullX + g_cullW { return true }
+    if y + h + m < g_cullY or y - m > g_cullY + g_cullH { return true }
+    return false
+}

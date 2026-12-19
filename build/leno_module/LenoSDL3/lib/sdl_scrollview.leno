@@ -857,7 +857,12 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
             clipR.x = _int(x); clipR.y = _int(y)
             clipR.w = _int(w - gw) + 1; clipR.h = _int(h - gh) + 1   // +1 覆盖浮点截断的亚像素
             r.pushClipRect(clipR.to_ptr())
+            // ★ 2026-12-19 反哺（LenoIDE AI 对话列表控件多时整页卡）：内容树视口裁剪 ——
+            //   只 pushClipRect 裁像素不够：视口外几百个控件仍逐个走 relayout/render 发绘制调用。
+            //   登记可见矩形后，VBox/HBox 会跳过完全在视口外的子树；嵌套滚动容器用 push/pop 还原 ✓
+            var oldCull = wgt.cull_push(x, y, w - gw, h - gh)
             _content?.render(r)
+            wgt.cull_pop(oldCull)
             r.popClipRect()
         }
         // 滚动条（最上层）

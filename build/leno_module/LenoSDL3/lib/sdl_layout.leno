@@ -113,6 +113,10 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写，作为 flex basis 基准）
     Array[float]  _natH = []
+    // ★ 2026-12-19：relayout 时记录每个子项最终左上角坐标（Widget face 没有 get_x/get_y，
+    //   渲染视口裁剪要靠这两个数组判断子项是否完全在滚动视口外）
+    Array[float]  _lx = []
+    Array[float]  _ly = []
     bool _loaded = false
     // ★ 2026-10-30 反哺：布局容器原来**没有** visible（同 AnchorBox 2026-10-29 那次补齐 ✓）
     //   典型场景：列表底部的"加载中…"行要**常驻**、按状态切换显隐 —— 没有 set_visible 就只能
@@ -185,11 +189,12 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
         dochk.check("add()", opts, _add_keys())
         _c.add(c); _opt.add(opts)
         _natW.add(c.get_w()); _natH.add(c.get_h())
+        _lx.add(0.0); _ly.add(0.0)
         if hwnd != null { _layout_pass_window(c, hwnd) }
         return c
     }
     func remove(Widget c) {
-        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); return } }
+        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); _lx.remove(i); _ly.remove(i); return } }
     }
     // ⚠ `clear()` 只清**布局数组**，**不** dispose 子控件 —— 这是给"控件建一次、只换上场名单"
     //   的用法留的（例：影视海报墙的卡片，筛选时只是重新 add ✓）。
@@ -205,7 +210,7 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
         dispose()
         clear()
     }
-    func clear() { _c = []; _opt = []; _natW = []; _natH = [] }
+    func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）
@@ -329,6 +334,7 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
             float mxh = o.get("maxH", -1.0); if mxh >= 0.0 and ch > mxh { ch = mxh }
             c.set_pos(cx, cy)
             c.set_size(cw, ch)
+            _lx[i] = cx; _ly[i] = cy
             cx = cx + cw + spacing + extraGap
         }
     }
@@ -357,10 +363,18 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
             _clipR.x = _int(x); _clipR.y = _int(y)
             _clipR.w = _int(w) + 1; _clipR.h = _int(h) + 1
             r.pushClipRect(_clipR.to_ptr())
-            for _c to c { c.render(r) }
+            for _c.len() to i {
+                var cc = _c[i]
+                if wgt.cull_skip(_lx[i], _ly[i], cc.get_w(), cc.get_h()) { continue }
+                cc.render(r)
+            }
             r.popClipRect()
         } else {
-            for _c to c { c.render(r) }
+            for _c.len() to i {
+                var cc = _c[i]
+                if wgt.cull_skip(_lx[i], _ly[i], cc.get_w(), cc.get_h()) { continue }
+                cc.render(r)
+            }
         }
         // 边框画在子控件之后（与 Panel 一致：不被子控件盖住 ✓）
         if _hasBorder {
@@ -409,6 +423,8 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写，作为 flex basis 基准）
     Array[float]  _natH = []
+    Array[float]  _lx = []
+    Array[float]  _ly = []
     bool _loaded = false
     bool visible = true        // ★ 2026-10-30 反哺：同 HBox.set_visible（隐藏只是不画，仍占布局位 ✓）
     pri Ptr[u8] hwnd       // 绑定的窗口句柄，下发给需要的子控件
@@ -473,11 +489,12 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
         dochk.check("add()", opts, _add_keys())
         _c.add(c); _opt.add(opts)
         _natW.add(c.get_w()); _natH.add(c.get_h())
+        _lx.add(0.0); _ly.add(0.0)
         if hwnd != null { _layout_pass_window(c, hwnd) }
         return c
     }
     func remove(Widget c) {
-        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); return } }
+        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); _lx.remove(i); _ly.remove(i); return } }
     }
     // ⚠ `clear()` 只清**布局数组**，**不** dispose 子控件 —— 这是给"控件建一次、只换上场名单"
     //   的用法留的（例：影视海报墙的卡片，筛选时只是重新 add ✓）。
@@ -493,7 +510,7 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
         dispose()
         clear()
     }
-    func clear() { _c = []; _opt = []; _natW = []; _natH = [] }
+    func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）
@@ -624,6 +641,7 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
             float mxh = o.get("maxH", -1.0); if mxh >= 0.0 and ch > mxh { ch = mxh }
             c.set_pos(cx, cy)
             c.set_size(cw, ch)
+            _lx[i] = cx; _ly[i] = cy
             cy = cy + ch + spacing + extraGap
         }
     }
@@ -652,10 +670,18 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
             _clipR.x = _int(x); _clipR.y = _int(y)
             _clipR.w = _int(w) + 1; _clipR.h = _int(h) + 1
             r.pushClipRect(_clipR.to_ptr())
-            for _c to c { c.render(r) }
+            for _c.len() to i {
+                var cc = _c[i]
+                if wgt.cull_skip(_lx[i], _ly[i], cc.get_w(), cc.get_h()) { continue }
+                cc.render(r)
+            }
             r.popClipRect()
         } else {
-            for _c to c { c.render(r) }
+            for _c.len() to i {
+                var cc = _c[i]
+                if wgt.cull_skip(_lx[i], _ly[i], cc.get_w(), cc.get_h()) { continue }
+                cc.render(r)
+            }
         }
         // 边框画在子控件之后（与 Panel/HBox 一致 ✓）
         if _hasBorder {
@@ -692,6 +718,8 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
     Array[Dict]    _opt = []
     Array[float]  _natW = []   // 子项自然尺寸（add 时捕获，不被 set_size 改写）
     Array[float]  _natH = []
+    Array[float]  _lx = []
+    Array[float]  _ly = []
     bool _loaded = false
     // ★ 2026-10-29 反哺：AnchorBox 原来**没有** visible/enabled/hover 这组通用状态，
     //   于是应用里想"叠层显隐"只能拿 Panel/Card 去包（AnchorBox.set_visible 直接编译不过 ✗）。
@@ -720,11 +748,12 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
         dochk.check("add()", opts, _add_keys())
         _c.add(c); _opt.add(opts)
         _natW.add(c.get_w()); _natH.add(c.get_h())
+        _lx.add(0.0); _ly.add(0.0)
         if hwnd != null { _layout_pass_window(c, hwnd) }
         return c
     }
     func remove(Widget c) {
-        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); return } }
+        for _c.len() to i { if _c[i] == c { _c.remove(i); _opt.remove(i); _natW.remove(i); _natH.remove(i); _lx.remove(i); _ly.remove(i); return } }
     }
     // ⚠ `clear()` 只清**布局数组**，**不** dispose 子控件 —— 这是给"控件建一次、只换上场名单"
     //   的用法留的（例：影视海报墙的卡片，筛选时只是重新 add ✓）。
@@ -740,7 +769,7 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
         dispose()
         clear()
     }
-    func clear() { _c = []; _opt = []; _natW = []; _natH = [] }
+    func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）
@@ -835,6 +864,7 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
 
             c.set_pos(px, py)
             c.set_size(cw, ch)
+            _lx[i] = px; _ly[i] = py
         }
     }
 
@@ -864,7 +894,11 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
     func render(Renderer r) {
         if not _loaded or not visible { return }
         relayout()
-        for _c to c { c.render(r) }
+        for _c.len() to i {
+            var cc = _c[i]
+            if wgt.cull_skip(_lx[i], _ly[i], cc.get_w(), cc.get_h()) { continue }
+            cc.render(r)
+        }
     }
     func dispose() { for _c to c { c.dispose() } }
 }
