@@ -449,9 +449,16 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     // 标签总宽超过控件宽时可用：`is_scrollable()` 判有没有溢出、`get/set_scroll_x` 读写偏移、
     // `scroll_into_view` 把某页滚进可视区（`set_active` 已自动调用）。
     // 交互：滚轮在标签栏上左右滚（竖滚轮也映射成横向）、拖底部滚动条拇指、点轨道跳转。
-    func is_scrollable(): bool { return tabs_total_w() > w }
+    // ★ 2026-12-19 反哺（LenoIDE 右侧面板 4 页签实测）：
+    //   `tab_fill: true` 的语义是"等分铺满整条宽度"，但原实现只在自然宽度放得下时才等分，
+    //   稍窄就退回"自然宽 + 横向滚动"。侧栏 200px 时 4 个页签自然宽共 ~224px ⇒ 退回滚动：
+    //   点「属性」再点「AI 助手」，scroll_into_view 把标签条左移 25px，左边「属性」被切掉、
+    //   右边「AI 助手」才露全 —— 即"点分页后和之前对比就不一样" ✗。
+    //   现在 tab_fill 恒等分且禁用横向滚动（该模式下没有"溢出的标签"）；非 tab_fill 保持原行为 ✓
+    func is_scrollable(): bool { return not tabFill and tabs_total_w() > w }
     func get_scroll_x(): float { return _scrollX }
     func get_scroll_limit(): float {
+        if tabFill { return 0.0 }
         float lim = tabs_total_w() - w
         return if lim > 0.0 then lim else 0.0
     }
@@ -484,6 +491,7 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     }
     // 滚动条拇指矩形 [x, y, w, h]；不溢出 / 隐藏表头时返回空
     func scrollbar_rect(): Array[float] {
+        if tabFill { return [] }
         float tw = tabs_total_w()
         if not showHeader or tw <= w { return [] }
         float thumbW = w * (w / tw)
@@ -672,6 +680,7 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
 
     // 把 `_scrollX` 夹回 [0, total-w]（标签增删 / 控件缩放后调用）
     pri func clamp_scroll() {
+        if tabFill { _scrollX = 0.0; return }
         float lim = tabs_total_w() - w
         if lim < 0.0 { lim = 0.0 }
         if _scrollX > lim { _scrollX = lim }
@@ -687,8 +696,8 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
         if n == 0 { return out }
         ensure_font()
         ensure_tab_widths()
-        // 等分铺满：只在"放得下"时生效（放不下仍按自然宽度 + 滚动）
-        if tabFill and tabs_total_w() <= w {
+        // 等分铺满（tab_fill 恒生效；2026-12-19 起不再因自然宽超出就退回滚动，见 is_scrollable 注释）
+        if tabFill {
             float ew = w / n
             for n to i { out.add([x + ew * i, y, ew, hdrH()]) }
             return out
