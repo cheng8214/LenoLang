@@ -15,6 +15,11 @@ use core.(curl, Code, Opt, Info, Global, HttpVersion, SslVersion)
 // 回调函数签名
 cfunc WriteCb(Ptr data, i32 size, i32 nmemb, Ptr userdata): i32
 cfunc HeaderCb(Ptr data, i32 size, i32 nmemb, Ptr userdata): i32
+// ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：
+//   libcurl 进度回调（CURLOPT_XFERINFOFUNCTION）——传输阻塞/等首包期间也会周期性调用，
+//   用来检查取消标志并中止 curl_easy_perform（返回非 0 ⇒ CURLE_ABORTED_BY_CALLBACK）。
+//   只有写回调不够：服务端思考阶段长时间不发字节时，写回调根本不会被调用。
+cfunc ProgressCb(Ptr userdata, i64 dltotal, i64 dlnow, i64 ultotal, i64 ulnow): i32
 // ★ 2026-11-13：读回调（上传用）—— libcurl 按块来取 body，避免 POSTFIELDS 大 body 慢发
 cfunc ReadCb(Ptr data, i32 size, i32 nmemb, Ptr userdata): i32
 
@@ -69,6 +74,10 @@ struct _Sink {
 // 必须捕获一个非空 struct 再读它的 .cb（与 _Sink / _RespAcc 同一套手法）。
 struct _DataHook {
     func(string):void cb = null
+    // ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：请求取消检查。
+    //   返回 true ⇒ 写回调立刻返回 0、进度回调返回 1，双路径尽快中止 libcurl 传输。
+    //   为什么放这里：闭包回调不能直接读主线程的取消标志，必须经这个共享容器字段拿到检查函数。
+    func():bool cancelCheck = null
 }
 
 // 从 `Content-Range: bytes 0-1048575/5678901` 里取总长（5678901）；拿不到返回 0
@@ -221,6 +230,7 @@ export struct HttpClient {
     pri Ptr[u8] _slist = null  // _headers 对应的 curl_slist（换表时释放旧表；close/reset 收尾）
     pri Ptr[u8] writeCb        // 写回调
     pri Ptr[u8] headerCb       // header 回调
+    pri Ptr[u8] progressCb     // ★ 2026-12-20 进度/取消回调（见 ProgressCb 注释）
     pri _RespAcc _acc          // 本客户端专属的响应累加器（闭包捕获 ⇒ 无全局态）
     // 落盘通道（2026-10-31）：非 null 时写回调把字节直接写进文件，正文不进内存
     //   大文件分片下载（Aria 的 fetch_url）原来每片要在内存里造 3 份 1MB
@@ -260,6 +270,10 @@ export struct HttpClient {
         _DataHook myHook = hook       // 同上：流式钩子也必须在造回调前拿到非空引用
         writeCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
             int total = size * nmemb
+            // ★ 2026-12-20：已取消就立刻告诉 libcurl 停止（返回 != total ⇒ CURLE_WRITE_ERROR）。
+            //   放在转交钩子之前，避免取消后还多发一片 delta。
+            var cancelFn = myHook.cancelCheck
+            if cancelFn != null and cancelFn() { return 0 }
             // ★ 先把这一片字节转交给流式钩子（如果有）。回调在调用线程执行（本 worker 线程），
             //   上层可在此做 SSE 拆帧并推送到 Channel，实现边收边显示。
             if total > 0 {
@@ -281,6 +295,13 @@ export struct HttpClient {
             }
             return _accAppendBody(_acc, data, total)
         }, WriteCb)
+        // ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：进度回调也捕获同一个 hook 容器，
+        //   取消检查函数由 setCancelCheck() 事后写入也能被看到；未启用取消时 NOPROGRESS=1 不会调用它。
+        progressCb = ffi.callback(func(Ptr cp, int dlt, int dln, int ult, int uln): int {
+            var cancelFn = myHook.cancelCheck
+            if cancelFn != null and cancelFn() { return 1 }   // 非 0 = 中止传输
+            return 0
+        }, ProgressCb)
         headerCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
             return _accAppendHeader(_acc, data, size * nmemb)
         }, HeaderCb)
@@ -315,6 +336,7 @@ export struct HttpClient {
         //   正确接口是 ffi.free_callback：释放槽位后 GC 才能回收 trampoline ✓
         if writeCb != null { ffi.free_callback(writeCb); writeCb = null }
         if headerCb != null { ffi.free_callback(headerCb); headerCb = null }
+        if progressCb != null { ffi.free_callback(progressCb); progressCb = null }
         // slist 是**我们自己**用 curl_slist_append 造的（libcurl 不接管所有权）⇒ 必须显式释放，
         //   否则每个客户端漏一份头表（配合 _applyHeaders 的"换表即释放"，整体不漏 ✓）
         if _slist != null { core.slistFreeAll(_slist); _slist = null }
@@ -355,6 +377,14 @@ export struct HttpClient {
     // 注意：回调在调用线程（请求线程）执行；不要在回调里碰 UI 控件，用 Channel 转主线程。
     func onData(func(string):void cb) {
         if _hook != null { _hook.cb = cb }
+    }
+
+    // ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：注册取消检查。
+    //   cb 返回 true ⇒ 本次阻塞中的 curl_easy_perform 会被中止（写回调返回 0 / 进度回调返回 1），
+    //   Response.curlCode 为 WRITE_ERROR 或 ABORTED_BY_CALLBACK、r.ok() 为 false。
+    //   回调在请求线程执行，只做轻量判断（如 Atomic.load()），不要碰 UI。
+    func setCancelCheck(func():bool cb) {
+        if _hook != null { _hook.cancelCheck = cb }
     }
 
     // 设置超时（毫秒）
@@ -605,6 +635,15 @@ export struct HttpClient {
         // 设置写回调和 header 回调（闭包已捕获本客户端的 _acc）
         core.setopt_ptr(handle, Opt.WRITEFUNCTION, writeCb)
         core.setopt_ptr(handle, Opt.HEADERFUNCTION, headerCb)
+        // ★ 2026-12-20：注册了取消检查才打开进度回调（NOPROGRESS=0）——
+        //   libcurl 即使服务端迟迟不发数据也会周期性调用进度回调，停止请求不用等到超时。
+        var hk = _hook
+        if hk != null and hk.cancelCheck != null {
+            core.setopt_int(handle, Opt.NOPROGRESS, 0)
+            core.setopt_ptr(handle, Opt.XFERINFOFUNCTION, progressCb)
+        } else {
+            core.setopt_int(handle, Opt.NOPROGRESS, 1)
+        }
 
         var out = _perform(resp)
         // 回调槽位有限（ffi.callback 同时存活上限 256）⇒ 读完请求必须归还 ✓

@@ -174,6 +174,11 @@ export enum Opt {
     READFUNCTION        = 20012   // CURLOPTTYPE_FUNCTIONPOINT + 12, 读回调函数
     HEADERFUNCTION      = 20079   // CURLOPTTYPE_FUNCTIONPOINT + 79, header 回调函数（修正：原 20029 错误）
     PROGRESSFUNCTION    = 20056   // CURLOPTTYPE_FUNCTIONPOINT + 56, 进度回调函数（修正：原 20057 错误）
+    // ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：现代 libcurl 的进度回调应走
+    //   CURLOPT_XFERINFOFUNCTION（CURLOPTTYPE_FUNCTIONPOINT + 219 = 20219，见 curl.h），
+    //   原型 (void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t)->int（i64 参数，无浮点）。
+    //   原来的 PROGRESSFUNCTION 是已废弃的 double 版原型；传 i64 回调会 ABI 不匹配。
+    XFERINFOFUNCTION    = 20219
 
     // 回调数据指针选项（CURLOPTTYPE_CBPOINT = 10000）
     HEADERDATA          = 10029   // CURLOPTTYPE_CBPOINT + 29, header 回调的用户数据
