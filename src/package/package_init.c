@@ -115,7 +115,10 @@ int package_init(const char* dir_path, const char* package_name) {
     snprintf(buf, sizeof(buf), "%s/test", dir_path);
     create_dir(buf);
 
-    /* 创建 leno.toml */
+    /* 创建 leno.toml
+     * ★ 2026-12-20：补 `entry = "src/main.leno"` —— --init 的入口是 src/main.leno
+     *   而不是根目录 main.leno；不写进模板时，LenoIDE 打开包工程会报"工程没有可运行入口"
+     *   （实测：新建包后点 ▶ 运行失败）。IDE 侧同时补了 src/main.leno 兜底，双保险。 */
     char toml[2048];
     snprintf(toml, sizeof(toml),
         "[package]\n"
@@ -125,6 +128,7 @@ int package_init(const char* dir_path, const char* package_name) {
         "authors = \"\"\n"
         "license = \"Apache-2.0\"\n"
         "leno_version = \">=0.1.0\"\n"
+        "entry = \"src/main.leno\"\n"
         "\n"
         "[dependencies]\n"
         "\n"
