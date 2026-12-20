@@ -84,12 +84,18 @@ export alias Stack[T] = ct.Stack[T]
 
 export struct ListNode[T] {
     T data
-    ListNode? next = null
+    // ★ 字段类型写成带类型参数的 `ListNode[T]?`（2026-12-20 改）：
+    //   原来写裸 `ListNode?`（不绑定 T）时，`self.head = node`（node 是 ListNode[T]）
+    //   会被「泛型值流入具体类型」警告判为"字段是具体类型、值含类型参数"——
+    //   因为字段类型没绑定 T，检查器把它当成与 ListNode[T] 不匹配的"具体类型"。
+    //   实测（最小复现）：裸写法报 6 处警告；写成 ListNode[T]? 后零警告且运行期行为不变。
+    ListNode[T]? next = null
 }
 
 export struct LinkedList[T] {
-    ListNode? head = null
-    ListNode? tail = null
+    // ★ 同上：字段类型必须带 [T] 绑定，否则写 ListNode[T] 值会误报「泛型值流入具体类型」
+    ListNode[T]? head = null
+    ListNode[T]? tail = null
     int length = 0
 
     func init() {
@@ -144,7 +150,9 @@ export struct LinkedList[T] {
 
     // 查找元素
     func contains(T val): bool {
-        ListNode? curr = self.head
+        // ★ 局部游标也写成 ListNode[T]?：裸 ListNode? 会被"泛型值流入具体类型"
+        //   判成具体类型（值含类型参数）⇒ 误报警告（实测最小复现，与字段同一根因）
+        ListNode[T]? curr = self.head
         while curr != null {
             if curr.data == val { return true }
             curr = curr.next
@@ -155,7 +163,7 @@ export struct LinkedList[T] {
     // 获取指定位置的元素
     func get(int index): T {
         if index < 0 or index >= self.length { return null }
-        ListNode? curr = self.head
+        ListNode[T]? curr = self.head
         int i = 0
         while i < index {
             curr = curr.next
@@ -167,7 +175,7 @@ export struct LinkedList[T] {
     // 转为数组
     func toArray(): Array[T] {
         Array[T] result = []
-        ListNode? curr = self.head
+        ListNode[T]? curr = self.head
         while curr != null {
             result.add(curr.data)
             curr = curr.next

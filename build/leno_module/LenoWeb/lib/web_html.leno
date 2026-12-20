@@ -108,8 +108,13 @@ export struct HtmlNode {
     func closest(string selector): HtmlNode? {
         HtmlNode? cur = self
         while cur != null {
-            if _nodeMatches(cur, selector) {
-                return cur
+            // ★ 判空收窄后再传：cur 是 HtmlNode?，而 _nodeMatches 的形参是非空 HtmlNode ——
+            //   直接传会触发「可空值流入非可空」警告（cur 可能为 null 静默流进去）。
+            //   收窄块内编译器自动把 cur 视作非空（与 2026-12-20 web_net 消警告同一手法）。
+            if cur != null {
+                if _nodeMatches(cur, selector) {
+                    return cur
+                }
             }
             cur = cur._parent
         }
