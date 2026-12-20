@@ -1755,6 +1755,15 @@ _drawBorder = opts.get("border", true)
         blinkTimer?.start()
         core.markFrameRedraw()
         if _os() == "android" and hwnd != null { core.startTextInput(hwnd) }
+        // ★ 2026-12-20 反哺（LenoIDE AI 输入框实测）：
+        //   `update_ime()` 的位置缓存（imeX/Y/W/H/Cursor）是**每个 Edit 各一份**，而 SDL 的
+        //   文本输入区（`SDL_SetTextInputArea`）是**整个窗口一份** —— A、B 两个输入框各自
+        //   缓存着自己的矩形 ⇒ 从 A 点回 B 时，B 觉得"我的矩形没变"直接 return，系统里仍留着
+        //   A 的位置 ⇒ 输入法候选框还挂在原来那个编辑框上；要等第一个字把光标挪动（坐标变了、
+        //   缓存未命中）才跳过来（体感：点进去后要等半秒左右才"跑过来 ✓）。
+        //   修法：聚焦时把缓存作废并立刻重推一次 —— 新的焦点永远是最后下发给 SDL 的那一个。
+        imeX = -1; imeY = -1; imeW = -1; imeH = -1; imeCursor = -1
+        update_ime()
     }
     func blur() {
         // ★ 2026-11-19：**只有本来有焦点才关文本输入**。
@@ -1766,6 +1775,9 @@ _drawBorder = opts.get("border", true)
         //   单输入框界面（app_text）不会触发，所以这个问题一直没暴露。
         bool was = focused
         focused = false; blinkTimer?.stop()
+        // 失焦后作废 IME 位置缓存：窗口的文本输入区会被别的输入框接管，下次再聚焦本控件必须
+        // 重新下发一次（否则 `update_ime()` 因缓存命中跳过 SDL 调用，候选框留在别人那里 ✓）。
+        imeX = -1; imeY = -1; imeW = -1; imeH = -1; imeCursor = -1
         // 失焦回调：只在本控件**确实从聚焦变成失焦**时触发（blur 会被鼠标点击广播调用）
         if was and onBlur != null { onBlur() }
         // 失焦 ⇒ 候选弹层也收掉（切走焦点还挂着候选框很奇怪）

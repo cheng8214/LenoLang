@@ -1,0 +1,83 @@
+// test_edit_ime_area.leno —— 多点几个输入框时，窗口的文本输入区（IME 候选框锚点）必须跟着焦点换
+//
+// 背景（2026-12-20，LenoIDE AI 输入框实测）：
+//   `update_ime()` 的位置缓存 imeX/Y/W/H/Cursor 是**每个 Edit 各一份**，而 SDL 的文本输入区
+//   （`SDL_SetTextInputArea`）是**整个窗口一份**。A、B 两个输入框各自缓存着自己的矩形 ⇒
+//   从 A 点回 B 时 B 觉得"我的矩形没变"直接 return，系统里仍留着 A 的位置 ⇒ 输入法候选框
+//   还挂在原来那个编辑框上，要等第一个字把光标挪动（坐标变了）才跳过来。
+//   修法：focus() 时作废缓存并立刻重推一次；blur() 时也作废缓存。
+//
+// 判据：直接用 SDL_GetTextInputArea 读窗口里真正保存的矩形（= 系统候选框的定位来源），
+//   点 ed1 → 矩形在 ed1；点 ed2 → 移到 ed2；点回 ed1 → 必须回到 ed1（修复前停在 ed2 ✗）。
+//
+// 用法：build\leno.exe build\leno_module\LenoSDL3\test\test_edit_ime_area.leno
+//   （仅 Windows：SDL3.dll 由 ffi 按名取符号；其它平台直接跳过）
+import "SDL3" as SDL3
+import ffi
+use SDL3.(Event, Renderer, Edit)
+
+int gFail = 0
+int gY1 = 0
+int gY2 = 0
+Ptr gDll = null
+Ptr gBuf = null
+Ptr gCur = null
+
+// 读当前 SDL 窗口的文本输入区，打印并返回 y
+func tap_area(string tag, Ptr winH): int {
+    ffi.memset(gBuf, 0, 16)
+    ffi.write_int(gCur, 0, -99)
+    var _r = ffi.call_int(gDll, "SDL_GetTextInputArea", winH, gBuf, gCur)
+    int x = ffi.read_int(gBuf, 0)
+    int y = ffi.read_int(gBuf, 4)
+    int w = ffi.read_int(gBuf, 8)
+    int hh = ffi.read_int(gBuf, 12)
+    int cur = ffi.read_int(gCur, 0)
+    print("[" + tag + "] x=" + _str(x) + " y=" + _str(y) + " w=" + _str(w) + " h=" + _str(hh) + " cur=" + _str(cur) + "\n")
+    return y
+}
+
+main() {
+    if _os() != "windows" {
+        print("[SKIP] 非 Windows 平台不验（ffi 按名取 SDL3.dll 符号）\n")
+        return
+    }
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    gDll = ffi.load("SDL3.dll")
+    gBuf = ffi.malloc(16)
+    gCur = ffi.malloc(4)
+    var win = SDL3.createWindow({title: "edit ime area", w: 400, h: 300})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+
+    var root = SDL3.createVBox({x: 0, y: 0, w: 400, h: 300, pad_x: 10, pad_y: 10, spacing: 10})
+    Edit ed1 = SDL3.createEdit({text: "A"})
+    Edit ed2 = SDL3.createEdit({text: "B"})
+    root.add(ed1, {basis: 80, shrink: 0})
+    root.add(ed2, {basis: 80, shrink: 0})
+    win.setRoot(root)
+    int wid = win.getID()
+    Ptr h = win.getHandle()
+
+    win.addTimerOnce(200, func() { SDL3.testClickAt(wid, 100.0, 50.0) })      // 点 ed1
+    win.addTimerOnce(500, func() {
+        gY1 = tap_area("ed1", h)
+        SDL3.testClickAt(wid, 100.0, 140.0)                                    // 点 ed2
+    })
+    win.addTimerOnce(800, func() {
+        gY2 = tap_area("ed2", h)
+        if gY2 == gY1 { gFail = gFail + 1; print("[FAIL] 点 ed2：输入区没跟着过去\n") }
+        else { print("[PASS] 点 ed2：输入区移到 ed2\n") }
+        SDL3.testClickAt(wid, 100.0, 50.0)                                     // 点回 ed1
+    })
+    win.addTimerOnce(1100, func() {
+        int y3 = tap_area("ed1 again", h)
+        if y3 == gY1 { print("[PASS] 点回 ed1：输入区回到 ed1\n") }
+        else {
+            gFail = gFail + 1
+            print("[FAIL] 点回 ed1：输入区仍停在 y=" + _str(y3) + "（应为 " + _str(gY1) + "）\n")
+        }
+        SDL3.requestExit()
+    })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#202020) })
+    if gFail == 0 { print("[RESULT] 全部通过 ✓\n") } else { print("[RESULT] 失败 " + _str(gFail) + " 项 ✗\n") }
+}
