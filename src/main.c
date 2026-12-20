@@ -197,7 +197,7 @@
 //   同步点（唯一事实来源就是下面这一行 ✓）：
 //     · README.md 的 `| 版本 | … |` 行 / README_EN.md 的 `| Version | … |` 行
 //     · LenoDocsSrc/_tpl/dl_data.leno 的 VERSION / NOTES，以及 dl/ 下的新 zip
-#define LENO_VERSION "0.5.0"
+#define LENO_VERSION "0.5.1"
 
 // 全局标志
 int debugMode = 0;
