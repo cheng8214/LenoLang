@@ -705,7 +705,10 @@ static Value native_exec(int argCount, Value* args) {
         memset(&si, 0, sizeof(si));
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
-        if (!CreateProcessW(NULL, wfull, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        // ★ 2026-12-20：补 CREATE_NO_WINDOW —— 父进程是 GUI（如打包后的 ide.exe，没有控制台）时，
+        //   不带这个标志会让每次 `_exec` 弹出一个黑色 cmd 窗口（实测：IDE 包管理面板点刷新/发布
+        //   弹 cmd 框）。本函数本来就重定向 stdio 到临时文件、不做交互，隐藏控制台不影响输出。
+        if (!CreateProcessW(NULL, wfull, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             if (job) CloseHandle(job);
             free(wfull);
             free(wcmd);
