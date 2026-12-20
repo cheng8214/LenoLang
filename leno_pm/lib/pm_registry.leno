@@ -1,0 +1,131 @@
+// pm_registry.leno —— 包仓库 HTTP API 客户端（走 LenoWeb/libcurl）
+//
+// 服务端实现见 LenoDocsSrc/server/pm.leno。所有函数返回 Dict：
+//   成功：{ok: true, ...服务端字段}
+//   失败：{ok: false, error: "..."}
+// 注意：HttpClient.postJson 会直接覆盖 HTTPHEADER（只留 Content-Type），
+//   所以带 Authorization 的 JSON 请求统一用 "addHeaders + post" 组合，不用 postJson。
+import strings
+import jsons
+import "Web" as web
+use web.(Response, HttpClient, MimeField)
+
+func parse_resp(Response r): Dict {
+    if r.statusCode == 0 {
+        return {ok: false, error: "请求失败：" + r.error}
+    }
+    string body = r.body
+    try {
+        var d = jsons.decode(body)
+        if d is Dict {
+            Dict out = d as Dict
+            if r.statusCode >= 400 and not out.has("ok") { out.set("ok", false) }
+            return out
+        }
+    } catch e {
+        return {ok: false, error: "HTTP " + _str(r.statusCode) + " 响应不是 JSON：" + strings.take(body, 0, 160)}
+    }
+    return {ok: false, error: "HTTP " + _str(r.statusCode) + " 响应格式错误"}
+}
+
+func call(string method, string url, string token, string json_body): Dict {
+    HttpClient c = web.createClient()
+    if not c.isOk() { return {ok: false, error: "HTTP 客户端初始化失败（libcurl 不可用？）"} }
+    c.setTimeout(30000)
+    // 空 body 的 POST 在 libcurl 里会被退化成 GET（实测 logout 收到 GET）⇒ 统一发 "{}"
+    string body = json_body
+    if method == "POST" and body == "" { body = "{}" }
+    Array[string] hs = []
+    if method == "POST" { hs.add("Content-Type: application/json") }
+    if token != "" { hs.add("Authorization: Bearer " + token) }
+    if hs.len() > 0 { c.addHeaders(hs) }
+    if method == "POST" {
+        Response r = c.post(url, body)
+        Dict out = parse_resp(r)
+        c.close()
+        return out
+    }
+    Response r = c.get(url)
+    Dict out = parse_resp(r)
+    c.close()
+    return out
+}
+
+export func ping(string base): Dict {
+    return call("GET", base + "/api/pm/ping", "", "")
+}
+
+export func search(string base, string q, int limit = 20): Dict {
+    string url = base + "/api/pm/search?q=" + web.urlEncode(q) + "&limit=" + _str(limit)
+    return call("GET", url, "", "")
+}
+
+export func package_info(string base, string name): Dict {
+    return call("GET", base + "/api/pm/packages/" + name, "", "")
+}
+
+export func login(string base, string username, string password): Dict {
+    Dict[string, any] payload = {username: username, password: password}
+    return call("POST", base + "/api/pm/login", "", jsons.encode(payload))
+}
+
+export func logout(string base, string token): Dict {
+    return call("POST", base + "/api/pm/logout", token, "")
+}
+
+export func whoami(string base, string token): Dict {
+    return call("GET", base + "/api/pm/whoami", token, "")
+}
+
+export func yank(string base, string token, string name, string version): Dict {
+    Dict[string, any] payload = {name: name, version: version}
+    return call("POST", base + "/api/pm/yank", token, jsons.encode(payload))
+}
+
+// 下载归档：成功返回 {ok: true, data: <tar.gz 原始字节>}；失败返回 {ok:false, error}
+export func download(string base, string name, string version): Dict {
+    HttpClient c = web.createClient()
+    if not c.isOk() { return {ok: false, error: "HTTP 客户端初始化失败（libcurl 不可用？）"} }
+    c.setTimeout(120000)
+    Response r = c.get(base + "/api/pm/download/" + name + "/" + version)
+    int st = r.statusCode
+    string err = r.error
+    string raw = r.rawBody()
+    string text = r.body
+    c.close()
+    if st == 0 { return {ok: false, error: "下载失败：" + err} }
+    if st != 200 {
+        string msg = "HTTP " + _str(st)
+        try {
+            var d = jsons.decode(text)
+            if d is Dict {
+                Dict jd = d as Dict
+                string e = _str(jd.get("error", ""))
+                if e != "" { msg = e }
+            }
+        } catch e {
+            // 非 JSON 错误体：保留状态码即可
+            return {ok: false, error: msg}
+        }
+        return {ok: false, error: msg}
+    }
+    return {ok: true, data: raw}
+}
+
+export func publish(string base, string token, Dict fields, string archive_path, string file_name): Dict {
+    HttpClient c = web.createClient()
+    if not c.isOk() { return {ok: false, error: "HTTP 客户端初始化失败（libcurl 不可用？）"} }
+    c.setTimeout(120000)
+    if token != "" { c.addHeaders(["Authorization: Bearer " + token]) }
+    Array[MimeField] parts = []
+    var ks = fields.keys()
+    for ks to k {
+        string key = _str(k)
+        parts.add(web.formField(key, _str(fields.get(key, ""))))
+    }
+    parts.add(web.formFile("archive", archive_path, file_name, "application/gzip"))
+    Response r = c.postMultipart(base + "/api/pm/publish", parts)
+    Dict out = parse_resp(r)
+    c.close()
+    return out
+}

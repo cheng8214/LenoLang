@@ -1,0 +1,134 @@
+// pm_semver.leno —— 语义化版本与约束匹配
+//
+// 口径与 C 层 src/package/package_toml.c 的 version_req_parse / version_satisfies 一致：
+//   * / ""           任意版本
+//   ~x.y.z           >=x.y.z 且 <x.(y+1).0
+//   >=x.y.z          最低版本
+//   =x.y.z / x.y.z   精确版本
+//   >=a, <b / <=b    范围
+// 这样项目里的 [dependencies] 写法和旧工具链完全兼容。
+import strings
+
+export func all_digits(string s): bool {
+    if s.byte_len() == 0 { return false }
+    for 0:s.byte_len() - 1 to i {
+        int b = s.byte(i)
+        if b < 48 or b > 57 { return false }
+    }
+    return true
+}
+
+export func valid_name(string s): bool {
+    int n = s.byte_len()
+    if n < 2 or n > 64 { return false }
+    for 0:n - 1 to i {
+        int b = s.byte(i)
+        bool lower = (b >= 97 and b <= 122)
+        bool digit = (b >= 48 and b <= 57)
+        if i == 0 {
+            if not (lower or digit) { return false }
+        } else if not (lower or digit or b == 95 or b == 45) {
+            return false
+        }
+    }
+    return true
+}
+
+export func valid_version(string s): bool {
+    if s == "" or s.byte_len() > 64 { return false }
+    string core = s
+    int dash = strings.find(core, "-")
+    if dash >= 0 { core = strings.take(core, 0, dash) }
+    int plus = strings.find(core, "+")
+    if plus >= 0 { core = strings.take(core, 0, plus) }
+    Array[string] parts = strings.split(core, ".")
+    if parts.len() != 3 { return false }
+    for parts to p {
+        if not all_digits(p) { return false }
+    }
+    for 0:s.byte_len() - 1 to i {
+        int b = s.byte(i)
+        bool ok = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+            or b == 46 or b == 45 or b == 43
+        if not ok { return false }
+    }
+    return true
+}
+
+func core_parts(string s): Array[int] {
+    Array[int] out = [0, 0, 0]
+    string core = s
+    int dash = strings.find(core, "-")
+    if dash >= 0 { core = strings.take(core, 0, dash) }
+    int plus = strings.find(core, "+")
+    if plus >= 0 { core = strings.take(core, 0, plus) }
+    Array[string] ps = strings.split(core, ".")
+    int i = 0
+    while i < ps.len() and i < 3 {
+        try { out[i] = _int(ps[i]) } catch e { out[i] = 0 }
+        i += 1
+    }
+    return out
+}
+
+export func compare(string a, string b): int {
+    Array[int] pa = core_parts(a)
+    Array[int] pb = core_parts(b)
+    for 0:2 to i {
+        if pa[i] < pb[i] { return -1 }
+        if pa[i] > pb[i] { return 1 }
+    }
+    bool apre = strings.find(a, "-") >= 0
+    bool bpre = strings.find(b, "-") >= 0
+    if apre and not bpre { return -1 }
+    if bpre and not apre { return 1 }
+    return 0
+}
+
+func lower_ok(string version, string first): bool {
+    if strings.starts_with(first, ">=") {
+        string v = strings.trim(strings.take(first, 2, first.byte_len() - 2))
+        return compare(version, v) >= 0
+    }
+    return compare(version, first) == 0
+}
+
+func upper_ok(string version, string second): bool {
+    if strings.starts_with(second, "<=") {
+        string v = strings.trim(strings.take(second, 2, second.byte_len() - 2))
+        return compare(version, v) <= 0
+    }
+    if strings.starts_with(second, "<") {
+        string v = strings.trim(strings.take(second, 1, second.byte_len() - 1))
+        return compare(version, v) < 0
+    }
+    return false
+}
+
+export func satisfies(string version, string req): bool {
+    string s = strings.trim(req)
+    if s == "" or s == "*" { return true }
+    int comma = strings.find(s, ",")
+    if comma >= 0 {
+        string first = strings.trim(strings.take(s, 0, comma))
+        string second = strings.trim(strings.take(s, comma + 1, s.byte_len() - comma - 1))
+        if not lower_ok(version, first) { return false }
+        return upper_ok(version, second)
+    }
+    if strings.starts_with(s, ">=") {
+        string v = strings.trim(strings.take(s, 2, s.byte_len() - 2))
+        return compare(version, v) >= 0
+    }
+    if strings.starts_with(s, "~") {
+        string v = strings.trim(strings.take(s, 1, s.byte_len() - 1))
+        if compare(version, v) < 0 { return false }
+        Array[int] p = core_parts(v)
+        string upper = _str(p[0]) + "." + _str(p[1] + 1) + ".0"
+        return compare(version, upper) < 0
+    }
+    if strings.starts_with(s, "=") {
+        string v = strings.trim(strings.take(s, 1, s.byte_len() - 1))
+        return compare(version, v) == 0
+    }
+    return compare(version, s) == 0
+}

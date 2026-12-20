@@ -206,7 +206,6 @@ static int compileMode = 0;
 static int packMode = 0;
 static int checkMode = 0;   // --check：完整编译检查（parse + 语义 + codegen，含被 import 的模块），不产出 .lenb、不执行（B12；2026-10-20 修范围）
 static int initMode = 0;
-static int installMode = 0;
 static char* debugOutFile = NULL;  // --debug-out 指定的输出文件路径
 static char* packOutDir = NULL;    // -o/--pack-dir 指定的打包输出目录（NULL ⇒ <源码目录>/dist）
 static int onefileMode = 0;        // --onefile：把原生库与 resource.toml 声明的资源一起内嵌进 exe
@@ -352,7 +351,6 @@ static void printHelp(const char* program) {
     printf("                    只影响 `if target.* == …` 条件分支的选取；用于交叉检查\n");
     printf("                    各平台分支。指定后会关闭编译缓存（产物按目标不同）\n");
     printf("  --init [路径]     在当前目录创建新 Leno 包项目\n");
-    printf("  --install         安装包或依赖到全局缓存\n");
     printf("  --                终止解释器选项解析：其后的参数都按位置参数处理\n");
     printf("\n");
     printf("说明: 内置选项写在 <文件> **之前**（P2 彻底化：脚本路径之后解释器不再吃任何旗标）；\n");
@@ -368,10 +366,6 @@ static void printHelp(const char* program) {
     printf("  %s -p -o release test.leno  打包到 release/（exe + 依赖库；-o 属内置选项 ⇒ 写在文件之前）\n", program);
     printf("  %s --debug test.leno 调试模式运行\n", program);
     printf("  %s --init my-package 创建新包\n", program);
-    printf("  %s --install         安装当前项目依赖\n", program);
-    printf("  %s --install <路径>  安装指定包目录\n", program);
-    printf("  %s --install <git源> 从 Git 远程安装包\n", program);
-    printf("                       如: gitee:user/repo/pkg-a\n");
 }
 
 // 主执行流程
@@ -2633,8 +2627,12 @@ static int main_logic(int argc, char** argv) {
             initMode = 1;
             continue;
         } else if (strcmp(argv[i], "--install") == 0) {
-            installMode = 1;
-            continue;
+            /* 2026-12-20：旧的 C 层包安装（Git/本地目录）已迁移到 leno_pm/lenopm */
+            fprintf(stderr, "错误: --install 已移除，包管理已改用 lenopm（leno_pm/main.leno，Leno 实现）\n");
+            fprintf(stderr, "  例: leno leno_pm\\main.leno install <包名>\n");
+            fprintf(stderr, "      leno leno_pm\\main.leno install    （按当前目录 leno.toml 安装依赖）\n");
+            fprintf(stderr, "      leno leno_pm\\main.leno search / publish / login ...\n");
+            return 64;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printHelp(argv[0]);
             return 0;
@@ -2677,7 +2675,7 @@ static int main_logic(int argc, char** argv) {
                 strcmp(argv[i], "--onefile") == 0 ||
                 strcmp(argv[i], "--console") == 0 || strcmp(argv[i], "--no-console") == 0 ||
                 strcmp(argv[i], "--no-cache") == 0 ||
-                strcmp(argv[i], "--init") == 0 || strcmp(argv[i], "--install") == 0 ||
+                strcmp(argv[i], "--init") == 0 ||
                 strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0 ||
                 strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
                 continue;
@@ -2730,7 +2728,7 @@ static int main_logic(int argc, char** argv) {
                     strcmp(argv[i], "--onefile") == 0 ||
                     strcmp(argv[i], "--console") == 0 || strcmp(argv[i], "--no-console") == 0 ||
                     strcmp(argv[i], "--no-cache") == 0 ||
-                    strcmp(argv[i], "--init") == 0 || strcmp(argv[i], "--install") == 0 ||
+                    strcmp(argv[i], "--init") == 0 ||
                     strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0 ||
                     strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
                     continue;
@@ -2764,32 +2762,6 @@ static int main_logic(int argc, char** argv) {
             }
         } else {
             result = package_init(".", NULL);
-        }
-        free(joined_path);
-        return result;
-    } else if (installMode) {
-        int result;
-        package_cache_ensure();
-        if (filePath) {
-            /* leno --install <git-url> 或 <本地目录路径> */
-            if (strncmp(filePath, "gitee:", 6) == 0 ||
-                strncmp(filePath, "github:", 7) == 0 ||
-                strncmp(filePath, "gitlab:", 7) == 0 ||
-                strncmp(filePath, "git:", 4) == 0 ||
-                strncmp(filePath, "https://", 8) == 0 ||
-                strncmp(filePath, "http://", 7) == 0 ||
-                strstr(filePath, "git@")) {
-                /* git 源 → 远程安装 */
-                result = package_install_from_git(filePath);
-            } else {
-                /* 本地目录路径 → 本地安装 */
-                result = package_install_from_dir(filePath);
-            }
-        } else {
-            /* leno --install - 从当前目录的 leno.toml 安装所有依赖 */
-            char toml_path[MAX_PATH_LEN];
-            snprintf(toml_path, sizeof(toml_path), "leno.toml");
-            result = package_install_deps(toml_path);
         }
         free(joined_path);
         return result;

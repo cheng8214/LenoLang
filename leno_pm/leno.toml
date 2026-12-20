@@ -1,0 +1,12 @@
+[package]
+name = "lenopm"
+version = "0.1.0"
+description = "Leno package manager CLI — registry-based search / install / publish"
+authors = ""
+license = "Apache-2.0"
+
+# 用到的扩展模块（随 Leno 发行包提供；不需要 --install）
+[requires]
+LenoWeb = ">=1.0.0"
+LenoTar = ">=1.0.0"
+LenoCrypto = ">=1.5.0"

@@ -1,0 +1,516 @@
+// lenopm —— Leno 包管理器 CLI（用 Leno 写，对接官网 /api/pm/* 注册表）
+//
+// 用法：
+//   leno leno_pm\main.leno <命令> [参数] [选项]
+//   （或在 leno_pm 目录下：..\build\leno.exe main.leno ...）
+//
+// 命令：
+//   ping                              探测注册表服务
+//   login <用户名> [密码]             登录（密码也可用环境变量 LENO_PM_PASSWORD 或交互输入）
+//   logout                            退出登录（撤销当前 token）
+//   whoami                            查看当前登录用户
+//   search <关键词...>                搜索包
+//   info <包名>                       查看包详情与所有版本
+//   install <包名>[@版本]             安装指定包（含传递依赖）到全局缓存
+//   install                           按当前目录 leno.toml 的 [dependencies] 安装并写 leno.lock
+//   publish [目录]                    打包目录并发布到注册表（目录默认当前目录）
+//   yank <包名>@<版本>                撤回某个已发布版本（所有者/管理员）
+//   uninstall <包名>                  从全局缓存删除
+//   list                              列出已安装的包
+//
+// 选项（可写在任意位置）：
+//   --registry <URL> / --registry=<URL>   指定注册表地址（默认官网 / 环境变量 LENO_PM_REGISTRY）
+//   --token <TOKEN> / --token=<TOKEN>     临时指定登录 token（不读本地登录态）
+//   -h, --help                            帮助     -v, --version  版本
+//
+// 环境变量：
+//   LENO_PM_REGISTRY   默认注册表地址
+//   LENO_PM_PASSWORD   login 时省略密码参数时使用
+//   LENO_HOME          包缓存/登录态根目录（默认 ~/.leno，测试时指到临时目录）
+import strings
+import files
+import dirs
+import times
+import "lib/pm_config.leno" as cfg
+import "lib/pm_toml.leno" as toml
+import "lib/pm_semver.leno" as sem
+import "lib/pm_registry.leno" as reg
+import "lib/pm_pack.leno" as pack
+import "lib/pm_install.leno" as inst
+import "lib/pm_util.leno" as util
+use toml.(PmToml, PmDep)
+
+func print_help() {
+    print("lenopm " + cfg.CLI_VERSION + " —— Leno 包管理器\n\n")
+    print("用法：lenopm <命令> [参数] [选项]\n\n")
+    print("命令：\n")
+    print("  ping                              探测注册表服务\n")
+    print("  login <用户名> [密码]             登录并保存 token\n")
+    print("  logout                            退出登录\n")
+    print("  whoami                            查看当前登录用户\n")
+    print("  search <关键词...>                搜索包\n")
+    print("  info <包名>                       查看包详情与所有版本\n")
+    print("  install <包名>[@版本]             安装包（含传递依赖）到全局缓存\n")
+    print("  install                           按 ./leno.toml 的 [dependencies] 安装并写 leno.lock\n")
+    print("  publish [目录]                    打包并发布当前目录（或指定目录）的包\n")
+    print("  yank <包名>@<版本>                撤回已发布版本\n")
+    print("  uninstall <包名>                  从全局缓存删除\n")
+    print("  list                              列出已安装的包\n\n")
+    print("选项：\n")
+    print("  --registry <URL>   注册表地址（默认 " + cfg.DEFAULT_REGISTRY + "）\n")
+    print("  --token <TOKEN>    临时指定 token（覆盖本地登录态）\n")
+    print("  -h, --help         显示帮助      -v, --version  显示版本\n\n")
+    print("环境变量：LENO_PM_REGISTRY / LENO_PM_PASSWORD / LENO_HOME\n")
+}
+
+func arg_list(): Array[string] {
+    Array[string] out = []
+    var raw = _args()
+    for raw to a { out.add(_str(a)) }
+    return out
+}
+
+func token_for(string base, string override): string {
+    if override != "" { return override }
+    return cfg.get_token(base)
+}
+
+func env_password(): string {
+    var v = _env("LENO_PM_PASSWORD")
+    if v != null { return _str(v) }
+    return ""
+}
+
+// 拆 name@version：没写 @ 时 wanted 为空
+func split_spec(string s, string what): Array[string] {
+    int at = strings.find(s, "@")
+    if at <= 0 { return [s, ""] }
+    string name = strings.take(s, 0, at)
+    string ver = strings.take(s, at + 1, s.byte_len() - at - 1)
+    if name == "" or ver == "" {
+        print("参数格式不对：" + what + " 应为 <包名>@<版本>，实际：" + s + "\n")
+        return ["", ""]
+    }
+    return [name, ver]
+}
+
+// ==================== 命令实现 ====================
+
+func cmd_ping(string base): int {
+    Dict r = reg.ping(base)
+    if not util.bfield(r, "ok", false) {
+        print("连接失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    print("OK  " + base + "  service=" + util.sfield(r, "service", "")
+        + "  version=" + util.sfield(r, "version", "") + "\n")
+    return 0
+}
+
+func cmd_login(Array[string] pos, string base): int {
+    if pos.len() < 2 {
+        print("用法：lenopm login <用户名> [密码]\n")
+        return 1
+    }
+    string username = pos[1]
+    string password = ""
+    if pos.len() >= 3 {
+        password = pos[2]
+    } else {
+        password = env_password()
+    }
+    if password == "" {
+        password = strings.trim(input("Password: "))
+    }
+    if password == "" {
+        print("密码不能为空\n")
+        return 1
+    }
+    Dict r = reg.login(base, username, password)
+    if not util.bfield(r, "ok", false) {
+        print("登录失败：" + util.sfield(r, "error", "未知错误") + "\n")
+        return 1
+    }
+    string token = util.sfield(r, "token", "")
+    if token == "" {
+        print("登录失败：服务端没有返回 token\n")
+        return 1
+    }
+    cfg.set_token(base, token, util.sfield(r, "username", username))
+    print("已登录：" + util.sfield(r, "username", username) + " @ " + base + "\n")
+    print("token 已保存到：" + cfg.auth_file() + "\n")
+    return 0
+}
+
+func cmd_logout(string base, string token_override): int {
+    string token = token_for(base, token_override)
+    if token != "" {
+        Dict r = reg.logout(base, token)
+        if not util.bfield(r, "ok", false) {
+            print("提示：服务端撤销 token 失败（" + util.sfield(r, "error", "") + "），仍清除本地登录态\n")
+        }
+    }
+    cfg.clear_token(base)
+    print("已退出登录：" + base + "\n")
+    return 0
+}
+
+func cmd_whoami(string base, string token_override): int {
+    string token = token_for(base, token_override)
+    if token == "" {
+        print("未登录。请先运行 lenopm login <用户名>\n")
+        return 1
+    }
+    Dict r = reg.whoami(base, token)
+    if not util.bfield(r, "ok", false) {
+        print("查询失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    print(util.sfield(r, "username", "") + " (role=" + util.sfield(r, "role", "user")
+        + ", id=" + util.sfield(r, "user_id", "") + ") @ " + base + "\n")
+    return 0
+}
+
+func cmd_search(Array[string] pos, string base): int {
+    string q = ""
+    if pos.len() > 1 {
+        Array[string] parts = pos[1:pos.len() - 1]
+        q = strings.join(parts, " ")
+    }
+    Dict r = reg.search(base, q, 50)
+    if not util.bfield(r, "ok", false) {
+        print("搜索失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    Array pkgs = []
+    var pv = r.get("packages", null)
+    if pv is Array { pkgs = pv as Array }
+    if pkgs.len() == 0 {
+        print("没有找到匹配的包\n")
+        return 0
+    }
+    print("名称\t最新版本\t描述\n")
+    print("----\t--------\t----\n")
+    for pkgs to item {
+        if not (item is Dict) { continue }
+        Dict p = item as Dict
+        print(util.sfield(p, "name", "") + "\t" + util.sfield(p, "latest_version", "-")
+            + "\t" + util.sfield(p, "description", "") + "\n")
+    }
+    print("\n共 " + _str(pkgs.len()) + " 个包\n")
+    return 0
+}
+
+func cmd_info(Array[string] pos, string base): int {
+    if pos.len() < 2 {
+        print("用法：lenopm info <包名>\n")
+        return 1
+    }
+    string name = pos[1]
+    Dict r = reg.package_info(base, name)
+    if not util.bfield(r, "ok", false) {
+        print("查询失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    print(util.sfield(r, "name", name) + " " + util.sfield(r, "latest_version", "") + "\n")
+    string desc = util.sfield(r, "description", "")
+    if desc != "" { print(desc + "\n") }
+    print("作者/所有者：" + util.sfield(r, "owner", "-")
+        + "  许可证：" + util.sfield(r, "license", "-")
+        + "  下载：" + _str(util.ifield(r, "download_count", 0)) + "\n")
+    Array vers = []
+    var vv = r.get("versions", null)
+    if vv is Array { vers = vv as Array }
+    if vers.len() > 0 {
+        print("\n版本：\n")
+        for vers to item {
+            if not (item is Dict) { continue }
+            Dict v = item as Dict
+            string ver = util.sfield(v, "version", "")
+            string mark = ""
+            if util.bfield(v, "yanked", false) { mark = " [已撤回]" }
+            string when = ""
+            int ts = util.ifield(v, "created_at", 0)
+            if ts > 0 { when = "  " + times.format(ts, "%Y-%m-%d %H:%M") }
+            print("  " + ver + mark + when + "\n")
+            print("    size=" + _str(util.ifield(v, "size_bytes", 0))
+                + "  sha256=" + util.sfield(v, "sha256", "") + "\n")
+            string vdesc = util.sfield(v, "description", "")
+            if vdesc != "" { print("    " + vdesc + "\n") }
+        }
+    }
+    return 0
+}
+
+func install_summary(Dict resolved, string main_name): void {
+    var ks = resolved.keys()
+    for ks to k {
+        string nm = _str(k)
+        if nm == main_name { continue }
+        var ev = resolved.get(nm, null)
+        if not (ev is Dict) { continue }
+        Dict e = ev as Dict
+        print("  依赖 " + nm + "@" + util.sfield(e, "version", "") + "\n")
+    }
+}
+
+func cmd_install_one(string base, string spec_str): int {
+    Array[string] sp = split_spec(spec_str, "install")
+    string name = sp[0]
+    string wanted = sp[1]
+    if name == "" { return 1 }
+    string label = name
+    if wanted != "" { label = name + "@" + wanted }
+    print("正在安装 " + label + " ...\n")
+    Dict visited = {}
+    Dict resolved = {}
+    Dict r = inst.install_package(base, name, wanted, "*", true, visited, resolved)
+    if not util.bfield(r, "ok", false) {
+        print("安装失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    string ver = util.sfield(r, "version", "")
+    print("已安装 " + name + "@" + ver + " → " + dirs.join(cfg.pkgs_dir(), name) + "\n")
+    install_summary(resolved, name)
+    return 0
+}
+
+func cmd_install_deps(string base): int {
+    string toml_path = "leno.toml"
+    if not files.exists(toml_path) {
+        print("当前目录没有 leno.toml。用法：lenopm install <包名>，或在项目根目录运行 lenopm install\n")
+        return 1
+    }
+    PmToml p = toml.parse(_str(files.read(toml_path)))
+    if p.dependencies.len() == 0 {
+        print("leno.toml 里没有 [dependencies]，无需安装\n")
+        return 0
+    }
+    print("从 leno.toml 解析到 " + _str(p.dependencies.len()) + " 个依赖\n")
+    Dict visited = {}
+    Dict resolved = {}
+    int failed = 0
+    for p.dependencies to d {
+        print("  [安装] " + d.name + " " + d.spec + " ...\n")
+        Dict r = inst.install_package(base, d.name, "", d.spec, false, visited, resolved)
+        if not util.bfield(r, "ok", false) {
+            print("  [失败] " + d.name + " - " + util.sfield(r, "error", "") + "\n")
+            failed += 1
+        } else {
+            string mark = ""
+            if util.bfield(r, "skipped", false) { mark = "（已是满足约束的版本）" }
+            print("  [完成] " + d.name + "@" + util.sfield(r, "version", "") + mark + "\n")
+        }
+    }
+    if failed == 0 {
+        inst.write_lock("leno.lock", resolved)
+        print("完成：共 " + _str(resolved.len()) + " 个包，已写入 leno.lock\n")
+    }
+    return if failed == 0 then 0 else 1
+}
+
+func deps_text(PmToml p): string {
+    Array[string] lines = []
+    for p.dependencies to d {
+        lines.add(d.name + " " + d.spec)
+    }
+    return strings.join(lines, "\n")
+}
+
+func cmd_publish(Array[string] pos, string base, string token_override): int {
+    string token = token_for(base, token_override)
+    if token == "" {
+        print("发布需要先登录：lenopm login <用户名>\n")
+        return 1
+    }
+    string dir = "."
+    if pos.len() >= 2 { dir = pos[1] }
+    string toml_path = dirs.join(dir, "leno.toml")
+    if not files.exists(toml_path) {
+        print("找不到 " + toml_path + "（请在包目录下运行，或传入目录参数）\n")
+        return 1
+    }
+    PmToml p = toml.parse(_str(files.read(toml_path)))
+    if not sem.valid_name(p.name) {
+        print("包名不合法：" + p.name + "（2–64 位小写字母/数字/_/-，首字符字母或数字）\n")
+        return 1
+    }
+    if not sem.valid_version(p.version) {
+        print("版本号不合法：" + p.version + "（需为 major.minor.patch）\n")
+        return 1
+    }
+    print("打包 " + p.name + "@" + p.version + " ...\n")
+    Dict pk = pack.pack_dir(dir)
+    if not util.bfield(pk, "ok", false) {
+        print("打包失败：" + util.sfield(pk, "error", "") + "\n")
+        return 1
+    }
+    string gz = util.sfield(pk, "data", "")
+    print("  归档 " + _str(gz.byte_len()) + " 字节，" + _str(util.ifield(pk, "count", 0)) + " 个文件\n")
+    string tmp = cfg.tmp_dir()
+    if not dirs.exists(tmp) { dirs.mkdir_p(tmp) }
+    string tmp_file = dirs.join(tmp, p.name + "-" + p.version + ".tar.gz")
+    files.write(tmp_file, gz)
+    if not files.exists(tmp_file) {
+        print("写临时归档失败：" + tmp_file + "\n")
+        return 1
+    }
+    Dict[string, any] fields = {
+        name: p.name,
+        version: p.version,
+        description: p.description,
+        license: p.license,
+        authors: p.authors,
+        leno_version: p.leno_version,
+        homepage: p.homepage,
+        keywords: p.keywords,
+        dependencies: deps_text(p)
+    }
+    print("上传到 " + base + " ...\n")
+    Dict r = reg.publish(base, token, fields, tmp_file, p.name + "-" + p.version + ".tar.gz")
+    try { files.delete(tmp_file) } catch e {
+        print("[lenopm] 清理临时文件失败：" + tmp_file + "\n")
+    }
+    if not util.bfield(r, "ok", false) {
+        print("发布失败：" + util.sfield(r, "error", "未知错误") + "\n")
+        return 1
+    }
+    print("发布成功：" + util.sfield(r, "name", p.name) + "@" + util.sfield(r, "version", p.version) + "\n")
+    print("  sha256=" + util.sfield(r, "sha256", "") + "  size=" + util.sfield(r, "size_bytes", "") + "\n")
+    return 0
+}
+
+func cmd_yank(Array[string] pos, string base, string token_override): int {
+    if pos.len() < 2 {
+        print("用法：lenopm yank <包名>@<版本>\n")
+        return 1
+    }
+    Array[string] sp = split_spec(pos[1], "yank")
+    string name = sp[0]
+    string version = sp[1]
+    if name == "" or version == "" {
+        print("用法：lenopm yank <包名>@<版本>\n")
+        return 1
+    }
+    string token = token_for(base, token_override)
+    if token == "" {
+        print("撤回需要先登录：lenopm login <用户名>\n")
+        return 1
+    }
+    Dict r = reg.yank(base, token, name, version)
+    if not util.bfield(r, "ok", false) {
+        print("撤回失败：" + util.sfield(r, "error", "") + "\n")
+        return 1
+    }
+    print("已撤回：" + name + "@" + version + "\n")
+    return 0
+}
+
+func cmd_uninstall(Array[string] pos): int {
+    if pos.len() < 2 {
+        print("用法：lenopm uninstall <包名>\n")
+        return 1
+    }
+    string name = pos[1]
+    if not inst.uninstall(name) {
+        print("卸载失败：未安装 " + name + "（或包名不合法）\n")
+        return 1
+    }
+    print("已卸载：" + name + "\n")
+    return 0
+}
+
+func cmd_list(): int {
+    Array[Dict] items = inst.list_installed()
+    if items.len() == 0 {
+        print("（没有已安装的包）\n")
+        return 0
+    }
+    print("名称\t版本\t注册表\n")
+    print("----\t----\t------\n")
+    for items to it {
+        print(util.sfield(it, "name", "") + "\t" + util.sfield(it, "version", "?")
+            + "\t" + util.sfield(it, "registry", "") + "\n")
+    }
+    return 0
+}
+
+main() {
+    Array[string] argv = arg_list()
+    string registry = ""
+    string token_override = ""
+    bool want_help = false
+    Array[string] pos = []
+    int i = 0
+    while i < argv.len() {
+        string a = argv[i]
+        if a == "--registry" and i + 1 < argv.len() {
+            registry = argv[i + 1]
+            i += 2
+            continue
+        }
+        if strings.starts_with(a, "--registry=") {
+            registry = strings.take(a, 11, a.byte_len() - 11)
+            i += 1
+            continue
+        }
+        if a == "--token" and i + 1 < argv.len() {
+            token_override = argv[i + 1]
+            i += 2
+            continue
+        }
+        if strings.starts_with(a, "--token=") {
+            token_override = strings.take(a, 8, a.byte_len() - 8)
+            i += 1
+            continue
+        }
+        if a == "-h" or a == "--help" {
+            want_help = true
+            i += 1
+            continue
+        }
+        if a == "-v" or a == "--version" {
+            print("lenopm " + cfg.CLI_VERSION + "\n")
+            return
+        }
+        pos.add(a)
+        i += 1
+    }
+    if want_help or pos.len() == 0 {
+        print_help()
+        if not want_help { _exit(1) }
+        return
+    }
+    string base = cfg.resolve_registry(registry)
+    string cmd = pos[0]
+    int rc = 0
+    if cmd == "ping" {
+        rc = cmd_ping(base)
+    } else if cmd == "login" {
+        rc = cmd_login(pos, base)
+    } else if cmd == "logout" {
+        rc = cmd_logout(base, token_override)
+    } else if cmd == "whoami" {
+        rc = cmd_whoami(base, token_override)
+    } else if cmd == "search" {
+        rc = cmd_search(pos, base)
+    } else if cmd == "info" {
+        rc = cmd_info(pos, base)
+    } else if cmd == "install" {
+        if pos.len() >= 2 { rc = cmd_install_one(base, pos[1]) }
+        else { rc = cmd_install_deps(base) }
+    } else if cmd == "publish" {
+        rc = cmd_publish(pos, base, token_override)
+    } else if cmd == "yank" {
+        rc = cmd_yank(pos, base, token_override)
+    } else if cmd == "uninstall" {
+        rc = cmd_uninstall(pos)
+    } else if cmd == "list" {
+        rc = cmd_list()
+    } else {
+        print("未知命令：" + cmd + "\n\n")
+        print_help()
+        rc = 1
+    }
+    if rc != 0 { _exit(rc) }
+}

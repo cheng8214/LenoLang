@@ -260,7 +260,7 @@ build\leno.exe ..\LenoGame\俄罗斯方块\tetris.leno
 - **`export`** — explicit export of variables / functions / structs / enums / faces / aliases
 - **`use` type import and chain propagation** — `use module.Struct`, passed automatically across layers
 - **Circular dependency support**, **module cache (singleton)**, **`.lenocache` compile cache** (with dependency consistency validation)
-- **Package management** — `leno.toml`, `leno --init`, `leno --install`
+- **Package management** — `leno.toml`, `leno --init`, registry-based `lenopm` (search / publish / install / deps / yank; pure Leno client)
 
 **Concurrency**
 - **Multithreading** — `threads` module: `start()` / `join()` / `join_all()` / `parallel_for()` / `map()`;
@@ -364,7 +364,7 @@ build/leno -p -o release <file.leno>  # specify the pack output directory (defau
 build/leno -p --onefile <file.leno>   # single-file pack (native libs and resources embedded)
 build/leno --debug <file.leno>        # output all bytecode + line numbers
 build/leno --init my-package          # create a new package
-build/leno --install                  # install the current project's dependencies (leno.toml)
+build/leno leno_pm/main.leno --help   # package manager lenopm: login/publish/search/install/yank/uninstall
 ```
 
 | Option | Description |
@@ -378,9 +378,10 @@ build/leno --install                  # install the current project's dependenci
 | `--onefile` | Embed native libs and resources declared in `resource.toml [pack] resources` into the exe |
 | `--console` / `--no-console` | Force console / no-console `leno_vm` when packing (Windows; the two are mutually exclusive) |
 | `--init [path]` | Create a new package project |
-| `--install [path\|git source]` | Install a package or dependency into the global cache (e.g. `gitee:user/repo/pkg-a`) |
 | `--` | Terminate option parsing; all following arguments are treated as positional |
 | `--no-cache` | Disable the module compile cache (⚠ not listed in the `--help` output, but it does work) |
+
+> Package install/publish/search is provided by `leno_pm/main.leno` (`lenopm`), see "Package Management" below; the old `--install` has been removed.
 
 ## Running Tests
 
@@ -391,12 +392,25 @@ build\leno.exe assert\run_tests.leno build\leno.exe assert   # explicitly specif
 
 ## Package Management
 
+Package management is a **pure-Leno `lenopm` client** (`leno_pm/main.leno` + `lib/*.leno`) talking to the
+official registry API (`/api/pm/*`). The old Git-repo based `leno --install` has been removed.
+
 ```bash
-leno --init my-package        # generate leno.toml / lib/ src/ native/ examples/ test/
-leno --install my-package     # install a local package into the global cache
-leno --install gitee:user/my-package
-leno --install                # install all dependencies per leno.toml
+leno --init my-package                          # generate leno.toml / lib/ src/ native/ examples/ test/
+leno leno_pm\main.leno login <username>         # log in and store a token (default registry: official site)
+leno leno_pm\main.leno publish                  # pack current directory and publish a new version (tar.gz)
+leno leno_pm\main.leno search my-package        # search packages
+leno leno_pm\main.leno info my-package          # package details and all versions
+leno leno_pm\main.leno install my-package       # install a package (recursively installs [dependencies])
+leno leno_pm\main.leno install                  # install dependencies from project leno.toml, write leno.lock
+leno leno_pm\main.leno yank my-package@0.1.0    # yank a version (owner/admin)
+leno leno_pm\main.leno uninstall my-package     # remove from local cache
+leno leno_pm\main.leno list                     # list installed packages
 ```
+
+- Default registry: `https://s4.v100.vip:19416`; override with `--registry <URL>` or `LENO_PM_REGISTRY`.
+- Packages are installed under `~/.leno/pkgs/<name>/` (the same path `import "<name>"` searches).
+- Full tutorial: `LenoDocsSrc/lenopm包管理实战教程.md`; field/rule reference: `LenoDocsSrc/包管理与安装使用指南.md`.
 
 How to write a module (`lib/my-package.leno`):
 
@@ -410,11 +424,11 @@ func _internal() { return "private" }   // without export = private
 ```
 
 ```leno
-import "my-package"
+import "my-package" as my_package
 
 main() {
-    my-package.hello()
-    print(my-package.VERSION)
+    my_package.hello()
+    print(my_package.VERSION)
 }
 ```
 

@@ -1,0 +1,117 @@
+// pm_pack.leno —— 把包目录打成 tar.gz（发布用）与安全解包（安装用）
+import strings
+import files
+import dirs
+import "Tar" as tar
+
+// 打包时跳过的目录（缓存/版本库/构建产物，不属于发布内容）
+func skip_dir(string name): bool {
+    return name == ".git" or name == ".lenocache" or name == ".lenocache_lsp"
+        or name == ".workbuddy" or name == ".trae" or name == ".vscode"
+        or name == "dist" or name == "build" or name == "node_modules" or name == "backups"
+}
+
+func skip_file(string name): bool {
+    return name == ".lenopm.json" or name == ".lenopm.lock" or name == "leno.lock"
+        or name == ".DS_Store" or name == "Thumbs.db" or strings.ends_with(name, ".pyc")
+}
+
+func collect(string abs_dir, string rel_prefix, Array[Dict] entries) {
+    var names = dirs.listdir(abs_dir)
+    for names to nm {
+        string name = _str(nm)
+        string full = dirs.join(abs_dir, name)
+        string rel = name
+        if rel_prefix != "" { rel = rel_prefix + "/" + name }
+        if dirs.is_dir(full) {
+            if skip_dir(name) { continue }
+            collect(full, rel, entries)
+        } else {
+            if skip_file(name) { continue }
+            string data = _str(files.read(full))
+            entries.add(tar.entry(rel, data, 420))
+        }
+    }
+}
+
+// 打包目录 → {ok, data: <tar.gz 字节>, count} / {ok:false, error}
+export func pack_dir(string root): Dict {
+    if not dirs.is_dir(root) { return {ok: false, error: "目录不存在：" + root} }
+    string abs = dirs.abspath(root)
+    Array[Dict] entries = []
+    try {
+        collect(abs, "", entries)
+    } catch e {
+        return {ok: false, error: "遍历目录失败：" + _str(e)}
+    }
+    if entries.len() == 0 { return {ok: false, error: "目录为空，没有可发布的内容"} }
+    try {
+        string gz = tar.packGz(entries, 6)
+        return {ok: true, data: gz, count: entries.len()}
+    } catch e {
+        return {ok: false, error: "打包失败：" + _str(e)}
+    }
+}
+
+// 归档内路径必须是不含 `..` / 绝对路径 / 盘符 / 反斜杠的相对路径（防目录穿越）
+func safe_rel(string name): bool {
+    if name == "" { return false }
+    if strings.starts_with(name, "/") or strings.starts_with(name, "\\") { return false }
+    if strings.find(name, ":") >= 0 or strings.find(name, "\\") >= 0 { return false }
+    Array[string] segs = strings.split(name, "/")
+    for segs to sg {
+        if sg == ".." or sg == "." { return false }
+    }
+    return true
+}
+
+// 解包 tar.gz 到指定目录 → {ok, files} / {ok:false, error}
+export func unpack_to(string gz, string dst): Dict {
+    var z = tar.unpackGz(gz)
+    bool is_ok = false
+    var okv = z.get("ok", false)
+    if okv is bool { is_ok = okv as bool }
+    if not is_ok {
+        return {ok: false, error: "归档解包失败：" + _str(z.get("err", ""))}
+    }
+    Array es = []
+    var ev = z.get("entries", null)
+    if ev is Array { es = ev as Array }
+    try { dirs.mkdir_p(dst) } catch e {
+        return {ok: false, error: "创建目录失败：" + _str(e)}
+    }
+    int n = 0
+    for es to item {
+        if not (item is Dict) { continue }
+        Dict e = item as Dict
+        string name = _str(e.get("name", ""))
+        string typ = _str(e.get("type", "file"))
+        if name == "" or name == "./" { continue }
+        if not safe_rel(name) {
+            return {ok: false, error: "归档包含非法路径：" + name}
+        }
+        Array[string] segs = strings.split(name, "/")
+        string target = dst
+        for segs to sg {
+            if sg == "" { continue }
+            target = dirs.join(target, sg)
+        }
+        if typ == "dir" {
+            try { dirs.mkdir_p(target) } catch e {
+                return {ok: false, error: "创建目录失败：" + target}
+            }
+        } else {
+            string parent = dirs.dirname(target)
+            try { dirs.mkdir_p(parent) } catch e {
+                return {ok: false, error: "创建目录失败：" + parent}
+            }
+            try {
+                files.write(target, _str(e.get("data", "")))
+            } catch e {
+                return {ok: false, error: "写入文件失败：" + target + "：" + _str(e)}
+            }
+            n += 1
+        }
+    }
+    return {ok: true, files: n}
+}

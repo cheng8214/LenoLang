@@ -1,0 +1,51 @@
+// pm_util.leno —— JSON 字段读取与已安装元数据（.lenopm.json）小工具
+import strings
+import files
+import dirs
+import jsons
+
+export func sfield(Dict d, string key, string def = ""): string {
+    if not d.has(key) { return def }
+    var v = d.get(key, null)
+    if v == null { return def }
+    if v is string { return v as string }
+    return _str(v)
+}
+
+export func ifield(Dict d, string key, int def = 0): int {
+    if not d.has(key) { return def }
+    var v = d.get(key, null)
+    if v == null { return def }
+    if v is int { return v as int }
+    try { return _int(_str(v)) } catch e { return def }
+}
+
+export func bfield(Dict d, string key, bool def = false): bool {
+    if not d.has(key) { return def }
+    var v = d.get(key, null)
+    if v == null { return def }
+    if v is bool { return v as bool }
+    if v is int { return (v as int) != 0 }
+    string s = _str(v)
+    return s == "true" or s == "1"
+}
+
+export func meta_path(string pkg_dir): string {
+    return dirs.join(pkg_dir, ".lenopm.json")
+}
+
+export func read_meta(string pkg_dir): Dict {
+    string p = meta_path(pkg_dir)
+    if not files.exists(p) { return {} }
+    try {
+        var d = jsons.decode(_str(files.read(p)))
+        if d is Dict { return d as Dict }
+    } catch e {
+        print("[lenopm] 读取已安装元数据失败：" + p + "：" + _str(e) + "\n")
+    }
+    return {}
+}
+
+export func write_meta(string pkg_dir, Dict m) {
+    files.write(meta_path(pkg_dir), jsons.encode(m))
+}

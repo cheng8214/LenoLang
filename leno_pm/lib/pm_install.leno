@@ -1,0 +1,235 @@
+// pm_install.leno —— 从注册表安装/更新包 + 依赖解析 + 写 leno.lock
+//
+// 安装布局与 C 层模块搜索路径一致：<LENO_HOME>/pkgs/<name>/（lib/<name>.leno 在里面）。
+// 版本选取：显式 `name@x.y.z` 取精确版本；否则按依赖约束（leno.toml 的写法）取
+//   满足约束的最高非撤回版本（已安装且满足约束的依赖默认跳过，避免重复下载）。
+import strings
+import files
+import dirs
+import "Crypto" as crypto
+import "pm_config.leno" as cfg
+import "pm_semver.leno" as sem
+import "pm_toml.leno" as toml
+import "pm_registry.leno" as reg
+import "pm_pack.leno" as pack
+import "pm_util.leno" as util
+use toml.(PmToml, PmDep)
+
+func version_sha(Dict info, string version): string {
+    var vv = info.get("versions", null)
+    if not (vv is Array) { return "" }
+    Array vers = vv as Array
+    for vers to item {
+        if not (item is Dict) { continue }
+        Dict v = item as Dict
+        if util.sfield(v, "version", "") == version {
+            return util.sfield(v, "sha256", "")
+        }
+    }
+    return ""
+}
+
+func pick_version(Dict info, string wanted, string req, string name): string {
+    Array vers = []
+    var vv = info.get("versions", null)
+    if vv is Array { vers = vv as Array }
+    string best = ""
+    for vers to item {
+        if not (item is Dict) { continue }
+        Dict v = item as Dict
+        if util.bfield(v, "yanked", false) { continue }
+        string ver = util.sfield(v, "version", "")
+        if ver == "" or not sem.valid_version(ver) { continue }
+        if wanted != "" {
+            if ver == wanted { return ver }
+        } else if sem.satisfies(ver, req) {
+            if best == "" or sem.compare(ver, best) > 0 { best = ver }
+        }
+    }
+    return best
+}
+
+// 下载 → 校验 sha256 → 解包到临时目录 → 写入元数据 → 原子替换到 pkgs/<name>
+func extract_package(string base, string name, string version, string expect_sha): Dict {
+    Dict dl = reg.download(base, name, version)
+    if not util.bfield(dl, "ok", false) {
+        return {ok: false, error: util.sfield(dl, "error", "下载失败：" + name + "@" + version)}
+    }
+    string data = util.sfield(dl, "data", "")
+    string actual = crypto.sha256(data)
+    if expect_sha != "" and actual != expect_sha {
+        return {ok: false, error: "校验和不匹配：" + name + "@" + version
+            + "（期望 " + expect_sha + "，实际 " + actual + "）"}
+    }
+    string pkgs = cfg.pkgs_dir()
+    if not dirs.exists(pkgs) {
+        try { dirs.mkdir_p(pkgs) } catch e {
+            return {ok: false, error: "创建包缓存目录失败：" + _str(e)}
+        }
+    }
+    string tmp = dirs.join(pkgs, name + ".installing");
+    if dirs.exists(tmp) { dirs.delete(tmp) }
+    Dict up = pack.unpack_to(data, tmp)
+    if not util.bfield(up, "ok", false) {
+        if dirs.exists(tmp) { dirs.delete(tmp) }
+        return {ok: false, error: "解包失败：" + util.sfield(up, "error", "")}
+    }
+    string tpath = dirs.join(tmp, "leno.toml")
+    if not files.exists(tpath) {
+        dirs.delete(tmp)
+        return {ok: false, error: "包归档缺少 leno.toml：" + name + "@" + version}
+    }
+    PmToml meta_toml = toml.parse(_str(files.read(tpath)))
+    if meta_toml.name != "" and meta_toml.name != name {
+        dirs.delete(tmp)
+        return {ok: false, error: "包名不一致：leno.toml 写的是 '" + meta_toml.name
+            + "'，注册表包名是 '" + name + "'"}
+    }
+    Dict[string, any] meta = {
+        name: name,
+        version: version,
+        sha256: actual,
+        registry: base,
+        installed_at: cfg.now_ts()
+    }
+    try { util.write_meta(tmp, meta) } catch e {
+        dirs.delete(tmp)
+        return {ok: false, error: "写安装元数据失败：" + _str(e)}
+    }
+    // 先只解包到临时目录：由调用方先装完依赖、确认成功后再替换正式目录，
+    // 这样依赖失败时不会留下半装好的包（原来先替换再装依赖，失败会留残缺安装）。
+    return {ok: true, sha256: actual, files: util.ifield(up, "files", 0), tmp: tmp}
+}
+
+// 安装一个包（递归安装其 [dependencies]）。
+//   wanted 非空 = 精确版本（来自 name@x.y.z）；否则按 spec 约束选最高版本。
+//   force = true 时即使本地已安装同约束版本也重新下载（用户显式 install 时用）。
+//   visited / resolved 是输出累积（Dict 引用传递）：visited 防循环依赖，resolved 供写 leno.lock。
+export func install_package(string base, string name, string wanted, string spec,
+                            bool force, Dict visited, Dict resolved): Dict {
+    if not sem.valid_name(name) {
+        return {ok: false, error: "包名不合法：" + name + "（2–64 位小写字母/数字/_/-）"}
+    }
+    if wanted != "" and not sem.valid_version(wanted) {
+        return {ok: false, error: "版本号不合法：" + wanted}
+    }
+    if visited.has(name) {
+        return {ok: true, skipped: true, version: _str(visited.get(name, ""))}
+    }
+    string pkgs = cfg.pkgs_dir()
+    string pkg_dir = dirs.join(pkgs, name)
+    if not force {
+        Dict m = util.read_meta(pkg_dir)
+        string cur = util.sfield(m, "version", "")
+        bool ok_ver = false
+        if cur != "" {
+            if wanted != "" { ok_ver = (cur == wanted) }
+            else { ok_ver = sem.satisfies(cur, spec) }
+        }
+        if ok_ver {
+            visited.set(name, cur)
+            Dict[string, any] ent = {version: cur, sha256: util.sfield(m, "sha256", ""), source: base}
+            resolved.set(name, ent)
+            return {ok: true, skipped: true, version: cur}
+        }
+    }
+    Dict info = reg.package_info(base, name)
+    if not util.bfield(info, "ok", false) {
+        return {ok: false, error: util.sfield(info, "error", "获取包信息失败：" + name)}
+    }
+    string version = pick_version(info, wanted, spec, name)
+    if version == "" {
+        string cond = ""
+        if wanted != "" {
+            cond = "@" + wanted
+        } else if spec != "" and spec != "*" {
+            cond = "（约束 " + spec + "）"
+        }
+        return {ok: false, error: "找不到满足条件的版本：" + name + cond}
+    }
+    string expect = version_sha(info, version)
+    Dict res = extract_package(base, name, version, expect)
+    if not util.bfield(res, "ok", false) {
+        return {ok: false, error: util.sfield(res, "error", "安装失败：" + name)}
+    }
+    string actual = util.sfield(res, "sha256", expect)
+    string tmp = util.sfield(res, "tmp", "")
+    string tpath = dirs.join(tmp, "leno.toml")
+    PmToml mt = new PmToml()
+    if files.exists(tpath) {
+        mt = toml.parse(_str(files.read(tpath)))
+    }
+    visited.set(name, version)
+    // 传递依赖：读临时解包目录里的 leno.toml [dependencies] 逐个递归安装
+    for mt.dependencies to d {
+        Dict dr = install_package(base, d.name, "", d.spec, false, visited, resolved)
+        if not util.bfield(dr, "ok", false) {
+            visited.remove(name)
+            if dirs.exists(tmp) { dirs.delete(tmp) }
+            return {ok: false, error: "依赖安装失败：" + d.name + "：" + util.sfield(dr, "error", "")}
+        }
+    }
+    if dirs.exists(pkg_dir) { dirs.delete(pkg_dir) }
+    try { dirs.rename(tmp, pkg_dir) } catch e {
+        visited.remove(name)
+        if dirs.exists(tmp) { dirs.delete(tmp) }
+        return {ok: false, error: "替换安装目录失败：" + pkg_dir + "：" + _str(e)}
+    }
+    if not dirs.exists(pkg_dir) {
+        visited.remove(name)
+        return {ok: false, error: "安装后目录不存在：" + pkg_dir}
+    }
+    Dict[string, any] ent = {version: version, sha256: actual, source: base}
+    resolved.set(name, ent)
+    return {ok: true, version: version, sha256: actual, files: util.ifield(res, "files", 0)}
+}
+
+// 写 leno.lock（格式对齐 C 层 lockfile_parse：[[packages]] name/version/source/sha256）
+export func write_lock(string path, Dict resolved) {
+    Array[string] lines = []
+    lines.add("# Leno lock file - auto-generated, do not edit\n")
+    lines.add("[lock]\n")
+    lines.add("leno_version = \"" + cfg.CLI_VERSION + "\"\n\n")
+    var ks = resolved.keys()
+    for ks to k {
+        string nm = _str(k)
+        var ev = resolved.get(nm, null)
+        if not (ev is Dict) { continue }
+        Dict e = ev as Dict
+        lines.add("[[packages]]\n")
+        lines.add("name = \"" + nm + "\"\n")
+        lines.add("version = \"" + util.sfield(e, "version", "") + "\"\n")
+        lines.add("source = \"registry:" + util.sfield(e, "source", "") + "\"\n")
+        lines.add("sha256 = \"" + util.sfield(e, "sha256", "") + "\"\n\n")
+    }
+    files.write(path, strings.join(lines, ""))
+}
+
+export func list_installed(): Array[Dict] {
+    Array[Dict] out = []
+    string pkgs = cfg.pkgs_dir()
+    if not dirs.exists(pkgs) { return out }
+    var names = dirs.listdir(pkgs)
+    for names to nm {
+        string name = _str(nm)
+        if strings.ends_with(name, ".installing") { continue }
+        string dir = dirs.join(pkgs, name)
+        if not dirs.is_dir(dir) { continue }
+        Dict m = util.read_meta(dir)
+        Dict[string, any] item = {
+            name: name,
+            version: util.sfield(m, "version", "?"),
+            sha256: util.sfield(m, "sha256", ""),
+            registry: util.sfield(m, "registry", "")
+        }
+        out.add(item)
+    }
+    return out
+}
+
+export func uninstall(string name): bool {
+    if not sem.valid_name(name) { return false }
+    string dir = dirs.join(cfg.pkgs_dir(), name)
+    if not dirs.exists(dir) { return false }
+    return dirs.delete(dir)
+}

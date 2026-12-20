@@ -619,7 +619,7 @@ void package_config_free(PackageConfig* cfg) {
  * [requires]：运行时模块版本要求
  * ----------------------------------------------------------------
  * 与 [dependencies] 不同：这些包由运行时提供（leno_module/ 或全局缓存），
- * 本段只做 import 期的版本校验，不参与 `leno --install` ✓
+ * 本段只做 import 期的版本校验，不参与包安装（lenopm）✓
  * ================================================================ */
 #define REQ_PATH_MAX 4096
 

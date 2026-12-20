@@ -99,7 +99,7 @@ typedef struct {
 
     /* [requires] —— 对**运行时模块包**的版本要求（不是可安装依赖）
      *   由 LenoLang 发行包 / 全局缓存提供（如 LenoSDL3、LenoHTTP）；
-     *   只在 import 解析到该包的模块时校验，不参与 `leno --install` ✓ */
+     *   只在 import 解析到该包的模块时校验，不参与包安装（lenopm）✓ */
     int require_count;
     struct {
         char* name;
@@ -349,12 +349,6 @@ int package_resolve_import_spec(const char* spec, char* out_path, int out_len);
 const char* package_cache_dir(void);
 
 /**
- * 确保全局缓存目录存在。
- * @return 0 成功，-1 创建失败
- */
-int package_cache_ensure(void);
-
-/**
  * 将缓存目录（及其下各包的 lib/ 子目录）添加到模块搜索路径。
  * 这样 import "包名" 就能直接在缓存中查找。
  */
@@ -376,49 +370,12 @@ void package_builtin_add_to_search_paths(void);
 void package_builtin_add_to_search_paths_from(const char* leno_exe_path);
 
 /* ============================================================================
- * 包安装
+ * 包安装（2026-12-20 起已迁到 leno_pm/lenopm，Leno 实现、注册表式）
+ * ----------------------------------------------------------------------------
+ * 旧的 package_install_from_dir / package_install_deps / package_install_from_git /
+ * package_parse_git_source（Git 仓库 + 本地目录复制）已删除；C 层不再负责下载
+ * 或写入 ~/.leno/pkgs，只保留缓存目录搜索路径登记（package_cache_dir 等）。
  * ============================================================================ */
-
-/**
- * 安装一个包到全局缓存。
- * 目前支持从本地目录安装（复制到缓存）。
- * @param pkg_path  包目录路径（包含 leno.toml 的那个目录）
- * @return 0 成功，-1 失败
- */
-int package_install_from_dir(const char* pkg_path);
-
-/**
- * 根据 leno.toml 安装所有依赖。
- * @param toml_path  leno.toml 文件路径
- * @return 0 成功，-1 有依赖安装失败
- */
-int package_install_deps(const char* toml_path);
-
-/**
- * 从 Git 远程仓库安装包到全局缓存。
- * 支持完整 URL 和简写：gitee:user/repo → https://gitee.com/user/repo.git
- * @param git_url  Git 仓库地址（完整 URL 或简写）
- * @return 0 成功，-1 失败
- */
-int package_install_from_git(const char* git_url);
-
-/**
- * 将简写 git 源转换为完整 URL，同时解出子目录路径（monorepo 支持）。
- *   gitee:user/repo          → https://gitee.com/user/repo.git
- *   gitee:user/repo/pkg-a    → https://gitee.com/user/repo.git  + subdir="pkg-a"
- *   gitee:user/repo/a/b/c    → https://gitee.com/user/repo.git  + subdir="a/b/c"
- *   github:user/repo         → https://github.com/user/repo.git
- *   gitlab:user/repo         → https://gitlab.com/user/repo.git
- *   完整 URL 原样返回（不支持带子目录的完整 URL，请用简写）
- * @param source      输入简写/URL
- * @param out_url     输出完整 git clone URL
- * @param out_len     out_url 缓冲区大小
- * @param out_subdir  输出子目录路径（可为 NULL 表示不需要）。无子目录时返回空串。
- * @param subdir_len  out_subdir 缓冲区大小
- * @return 0 成功，-1 格式无效
- */
-int package_parse_git_source(const char* source, char* out_url, int out_len,
-                             char* out_subdir, int subdir_len);
 
 /* ============================================================================
  * 打包（-p）：原生库收集与复制
