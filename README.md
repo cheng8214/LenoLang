@@ -364,7 +364,7 @@ build/leno -p -o release <file.leno>  # 指定打包输出目录（默认 <源�
 build/leno -p --onefile <file.leno>   # 单文件打包（原生库与 resources 内嵌）
 build/leno --debug <file.leno>        # 输出全部字节码 + 行号
 build/leno --init my-package          # 创建新包
-build/leno leno_pm/main.leno --help   # 包管理 lenopm：login/publish/search/install/yank/uninstall
+lenopm --help                         # 包管理 lenopm（与 leno.exe 同目录）：login/publish/search/install/yank/uninstall
 ```
 
 | 选项 | 说明 |
@@ -382,7 +382,7 @@ build/leno leno_pm/main.leno --help   # 包管理 lenopm：login/publish/search/
 | `--` | 终止选项解析，其后参数都按位置参数处理 |
 | `--no-cache` | 禁用模块编译缓存（⚠ 未列在 `--help` 输出里，但确实可用） |
 
-> 包安装/发布/搜索由 `leno_pm/main.leno`（`lenopm`）提供，见下文「包管理」；旧 `--install` 已移除。
+> 包安装/发布/搜索由独立命令 `lenopm`（单文件 exe 与 `leno.exe` 放在同一目录即可）提供，见下文「包管理」；旧 `--install` 已移除。
 
 ## 运行测试
 
@@ -393,24 +393,25 @@ build\leno.exe assert\run_tests.leno build\leno.exe assert   # 显式指定解�
 
 ## 包管理
 
-包管理由**用 Leno 写的 `lenopm` 客户端**（`leno_pm/main.leno` + `lib/*.leno`）与官网注册表接口（`/api/pm/*`）组成；
+包管理由**用 Leno 写的 `lenopm` 客户端**（独立项目 `lenopm/lenopm.leno` + `lib/*.leno`，打包为单文件 `lenopm.exe` 放到 `leno.exe` 同目录后可直接当命令用）与官网注册表接口（`/api/pm/*`）组成；
 旧的 Git 仓库式 `leno --install` 已移除（执行会提示迁移）。
 
 ```bash
 leno --init my-package                          # 生成 leno.toml / lib/ src/ native/ examples/ test/
-leno leno_pm\main.leno login <用户名>            # 登录并保存 token（默认注册表：官网）
-leno leno_pm\main.leno publish                  # 打包当前目录并发布新版本（tar.gz）
-leno leno_pm\main.leno search my-package        # 搜索包
-leno leno_pm\main.leno info my-package          # 包详情与所有版本
-leno leno_pm\main.leno install my-package       # 安装包（自动递归安装 [dependencies]）
-leno leno_pm\main.leno install                  # 按项目 leno.toml 安装依赖并写 leno.lock
-leno leno_pm\main.leno yank my-package@0.1.0    # 撤回版本（所有者/管理员）
-leno leno_pm\main.leno uninstall my-package     # 从本地缓存卸载
-leno leno_pm\main.leno list                     # 列出已安装的包
+lenopm login <用户名>                            # 登录并保存 token（默认注册表：官网）
+lenopm publish                                  # 打包当前目录并发布新版本（tar.gz）
+lenopm search my-package                        # 搜索包
+lenopm info my-package                          # 包详情与所有版本
+lenopm install my-package                       # 安装包（自动递归安装 [dependencies]）
+lenopm install                                  # 按项目 leno.toml 安装依赖并写 leno.lock
+lenopm yank my-package@0.1.0                    # 撤回版本（所有者/管理员）
+lenopm uninstall my-package                     # 从本地缓存卸载
+lenopm list                                     # 列出已安装的包
 ```
 
 - 默认注册表为 `https://s4.v100.vip:19416`，可用 `--registry <URL>` 或环境变量 `LENO_PM_REGISTRY` 指向本地/私有注册表；
 - 安装目录为 `~/.leno/pkgs/<包名>/`（与 `import "包名"` 的模块搜索路径一致）；
+- 源码运行与打包：`leno lenopm\lenopm.leno ...`；`leno -p --onefile lenopm.leno` 产出 `dist\lenopm.exe`；
 - 完整实战教程：`LenoDocsSrc/lenopm包管理实战教程.md`；字段与规则参考：`LenoDocsSrc/包管理与安装使用指南.md`。
 
 模块写法（`lib/my-package.leno`）：

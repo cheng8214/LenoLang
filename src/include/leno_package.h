@@ -370,7 +370,7 @@ void package_builtin_add_to_search_paths(void);
 void package_builtin_add_to_search_paths_from(const char* leno_exe_path);
 
 /* ============================================================================
- * 包安装（2026-12-20 起已迁到 leno_pm/lenopm，Leno 实现、注册表式）
+ * 包安装（2026-12-20 起已迁到独立项目 lenopm，Leno 实现、注册表式）
  * ----------------------------------------------------------------------------
  * 旧的 package_install_from_dir / package_install_deps / package_install_from_git /
  * package_parse_git_source（Git 仓库 + 本地目录复制）已删除；C 层不再负责下载

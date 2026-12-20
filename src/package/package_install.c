@@ -1,7 +1,7 @@
 /**
  * package_install.c - 全局包缓存搜索路径与打包资源收集
  *
- * 缓存结构（由 lenopm 安装，见 leno_pm/main.leno）：
+ * 缓存结构（由 lenopm 安装，见独立项目 lenopm/lenopm.leno）：
  *   ~/.leno/pkgs/
  *     <包名>/
  *       lib/          (模块文件，如 <包名>.leno)
@@ -69,7 +69,7 @@ const char* package_cache_dir(void) {
 }
 
 /* 2026-12-20：package_cache_ensure 已随旧的 `leno --install`（git/本地目录安装）删除。
- * 缓存目录现在由 lenopm（leno_pm/main.leno，Leno 实现）按需创建；C 层只负责把
+ * 缓存目录现在由 lenopm（独立项目 lenopm/lenopm.leno，Leno 实现）按需创建；C 层只负责把
  * 已存在的 ~/.leno/pkgs/<包名>/lib 登记进模块搜索路径（见 package_cache_add_to_search_paths）。 */
 
 /* ============================================================================
@@ -988,5 +988,5 @@ void package_pack_res_free(PackRes* res, int count) {
 }
 
 /* 2026-12-20：旧的 `leno --install`（Git 源/本地目录安装、依赖安装）已移除，
- * 包管理统一改用 leno_pm/lenopm（Leno 实现，注册表式，见 LenoDocsSrc/server/pm.leno）。
+ * 包管理统一改用独立项目 lenopm（Leno 实现，注册表式，见 LenoDocsSrc/server/pm.leno）。
  * 本文件保留的缓存搜索路径登记与 `-p` 打包收集逻辑仍被模块解析/打包使用。 */

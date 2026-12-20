@@ -2627,11 +2627,11 @@ static int main_logic(int argc, char** argv) {
             initMode = 1;
             continue;
         } else if (strcmp(argv[i], "--install") == 0) {
-            /* 2026-12-20：旧的 C 层包安装（Git/本地目录）已迁移到 leno_pm/lenopm */
-            fprintf(stderr, "错误: --install 已移除，包管理已改用 lenopm（leno_pm/main.leno，Leno 实现）\n");
-            fprintf(stderr, "  例: leno leno_pm\\main.leno install <包名>\n");
-            fprintf(stderr, "      leno leno_pm\\main.leno install    （按当前目录 leno.toml 安装依赖）\n");
-            fprintf(stderr, "      leno leno_pm\\main.leno search / publish / login ...\n");
+            /* 2026-12-20：旧的 C 层包安装（Git/本地目录）已迁出到独立项目 lenopm */
+            fprintf(stderr, "错误: --install 已移除，包管理已改用 lenopm（独立命令，与 leno.exe 同目录）\n");
+            fprintf(stderr, "  例: lenopm install <包名>\n");
+            fprintf(stderr, "      lenopm install    （按当前目录 leno.toml 安装依赖）\n");
+            fprintf(stderr, "      lenopm search / publish / login ...\n");
             return 64;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printHelp(argv[0]);

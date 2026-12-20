@@ -364,7 +364,7 @@ build/leno -p -o release <file.leno>  # specify the pack output directory (defau
 build/leno -p --onefile <file.leno>   # single-file pack (native libs and resources embedded)
 build/leno --debug <file.leno>        # output all bytecode + line numbers
 build/leno --init my-package          # create a new package
-build/leno leno_pm/main.leno --help   # package manager lenopm: login/publish/search/install/yank/uninstall
+lenopm --help                         # package manager lenopm (next to leno.exe): login/publish/search/install/yank/uninstall
 ```
 
 | Option | Description |
@@ -381,7 +381,7 @@ build/leno leno_pm/main.leno --help   # package manager lenopm: login/publish/se
 | `--` | Terminate option parsing; all following arguments are treated as positional |
 | `--no-cache` | Disable the module compile cache (⚠ not listed in the `--help` output, but it does work) |
 
-> Package install/publish/search is provided by `leno_pm/main.leno` (`lenopm`), see "Package Management" below; the old `--install` has been removed.
+> Package install/publish/search is provided by the standalone command `lenopm` (put the single-file exe next to `leno.exe`), see "Package Management" below; the old `--install` has been removed.
 
 ## Running Tests
 
@@ -392,24 +392,26 @@ build\leno.exe assert\run_tests.leno build\leno.exe assert   # explicitly specif
 
 ## Package Management
 
-Package management is a **pure-Leno `lenopm` client** (`leno_pm/main.leno` + `lib/*.leno`) talking to the
-official registry API (`/api/pm/*`). The old Git-repo based `leno --install` has been removed.
+Package management is a **pure-Leno `lenopm` client** (standalone project `lenopm/lenopm.leno` + `lib/*.leno`,
+packed into a single-file `lenopm.exe` placed next to `leno.exe`) talking to the official registry API (`/api/pm/*`).
+The old Git-repo based `leno --install` has been removed.
 
 ```bash
 leno --init my-package                          # generate leno.toml / lib/ src/ native/ examples/ test/
-leno leno_pm\main.leno login <username>         # log in and store a token (default registry: official site)
-leno leno_pm\main.leno publish                  # pack current directory and publish a new version (tar.gz)
-leno leno_pm\main.leno search my-package        # search packages
-leno leno_pm\main.leno info my-package          # package details and all versions
-leno leno_pm\main.leno install my-package       # install a package (recursively installs [dependencies])
-leno leno_pm\main.leno install                  # install dependencies from project leno.toml, write leno.lock
-leno leno_pm\main.leno yank my-package@0.1.0    # yank a version (owner/admin)
-leno leno_pm\main.leno uninstall my-package     # remove from local cache
-leno leno_pm\main.leno list                     # list installed packages
+lenopm login <username>                         # log in and store a token (default registry: official site)
+lenopm publish                                  # pack current directory and publish a new version (tar.gz)
+lenopm search my-package                        # search packages
+lenopm info my-package                          # package details and all versions
+lenopm install my-package                       # install a package (recursively installs [dependencies])
+lenopm install                                  # install dependencies from project leno.toml, write leno.lock
+lenopm yank my-package@0.1.0                    # yank a version (owner/admin)
+lenopm uninstall my-package                     # remove from local cache
+lenopm list                                     # list installed packages
 ```
 
 - Default registry: `https://s4.v100.vip:19416`; override with `--registry <URL>` or `LENO_PM_REGISTRY`.
 - Packages are installed under `~/.leno/pkgs/<name>/` (the same path `import "<name>"` searches).
+- Run from source / pack: `leno lenopm\lenopm.leno ...`; `leno -p --onefile lenopm.leno` produces `dist\lenopm.exe`.
 - Full tutorial: `LenoDocsSrc/lenopm包管理实战教程.md`; field/rule reference: `LenoDocsSrc/包管理与安装使用指南.md`.
 
 How to write a module (`lib/my-package.leno`):
