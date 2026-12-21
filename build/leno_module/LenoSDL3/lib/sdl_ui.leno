@@ -638,6 +638,9 @@ func _attach(any parent, Widget w, Dict ad, Window win) {
     if parent is HBox => h { h.add(w, ad); return }
     if parent is VBox => v { v.add(w, ad); return }
     if parent is AnchorBox => a { a.add(w, ad); return }
+    // ★ 2026-12-21：Panel 子项必须挂回 Panel 本体，不能再拍平到 body ——
+    //   SignInHub 的页面切换靠 `page.set_visible(false)` 隐藏整页，拍平后 Panel 隐藏只藏背景、
+    //   业务控件还在窗口上（实测所有页叠在一起）。坐标补偿见 _build_titlebar_panel_kids。
     if parent is Panel => p { p.add(w); return }
     if parent is ScrollView => s { s.set_content(w); return }
     // ★ 2026-12-11：分组框 / 卡片原本没有分支 ⇒ 子项被 `win.add` 挂到**窗口**上，
@@ -677,6 +680,94 @@ func _build_children(Array children, any parent, UiWindow ui) {
         var kids = d.get("children", null)
         if kids is Array {
             _build_children(kids as Array, w, ui)
+        }
+    }
+}
+
+// 带自绘标题栏的窗口（root titlebar:true）：顶层子项走 AnchorBox 定位（left/top 会加 body 的 y 偏移），
+// 但 Panel 的子项必须挂回 Panel（否则 Panel.set_visible(false) 隐藏不了整页）。
+// 子项在 .ui 里写的是**内容区绝对坐标**（与顶层 x/y 同一口径）；Panel 不平移子项，所以这里显式补上
+// body 的偏移 oy（标题栏高），子项位置 = (x, oy + y)。递归嵌套的 Panel 用同一个 oy（不是累加）。
+func _build_titlebar_panel_kids(Array children, Panel parent, UiWindow ui, float oy) {
+    for children to it {
+        if not (it is Dict) { continue }
+        Dict d = it as Dict
+        string typ = _str(d.get("type", ""))
+        var o = _widget_opts(d)
+        Widget? w = _create(typ, o)
+        if w == null { continue }
+        if d.has("w") or d.has("h") {
+            float dw = _num(d.get("w", null), w.get_w())
+            float dh = _num(d.get("h", null), w.get_h())
+            w.set_size(dw, dh)
+        }
+        float x = _num(d.get("x", null), 0.0)
+        float y = _num(d.get("y", null), 0.0)
+        parent.add(w)
+        w.set_pos(x, oy + y)
+        string id = _str(d.get("id", ""))
+        if id != "" { ui.byId.set(id, w) }
+        var onv = d.get("on", null)
+        if id != "" and onv is Dict {
+            Dict ond = onv as Dict
+            for ond.keys() to ev {
+                string hname = _str(ond.get(ev, ""))
+                if hname != "" { ui.pending.add([id, ev, hname]) }
+            }
+        }
+        var kids = d.get("children", null)
+        if kids is Array {
+            if typ == "HBox" or typ == "VBox" or typ == "AnchorBox" or typ == "ScrollView" {
+                _build_children(kids as Array, w, ui)
+            } eif typ == "Panel" {
+                if w is Panel => pn { _build_titlebar_panel_kids(kids as Array, pn, ui, oy) }
+            } else {
+                _build_children(kids as Array, w, ui)
+            }
+        }
+    }
+}
+
+// 带自绘标题栏窗口的顶层 children：和 _build_overlay_children 一样按 left/top 挂 body；
+// 区别是 Panel 的子项保留父子关系（见 _build_titlebar_panel_kids）。
+func _build_titlebar_children(Array children, AnchorBox body, UiWindow ui, float oy) {
+    for children to it {
+        if not (it is Dict) { continue }
+        Dict d = it as Dict
+        string typ = _str(d.get("type", ""))
+        var o = _widget_opts(d)
+        Widget? w = _create(typ, o)
+        if w == null { continue }
+        if d.has("w") or d.has("h") {
+            float dw = _num(d.get("w", null), w.get_w())
+            float dh = _num(d.get("h", null), w.get_h())
+            w.set_size(dw, dh)
+        }
+        float x = _num(d.get("x", null), 0.0)
+        float y = _num(d.get("y", null), 0.0)
+        Dict ad = _add_opts(d)
+        if not ad.has("left") { ad.set("left", x) }
+        if not ad.has("top") { ad.set("top", y) }
+        body.add(w, ad)
+        string id = _str(d.get("id", ""))
+        if id != "" { ui.byId.set(id, w) }
+        var onv = d.get("on", null)
+        if id != "" and onv is Dict {
+            Dict ond = onv as Dict
+            for ond.keys() to ev {
+                string hname = _str(ond.get(ev, ""))
+                if hname != "" { ui.pending.add([id, ev, hname]) }
+            }
+        }
+        var kids = d.get("children", null)
+        if kids is Array {
+            if typ == "Panel" {
+                if w is Panel => pn { _build_titlebar_panel_kids(kids as Array, pn, ui, oy) }
+            } eif typ == "HBox" or typ == "VBox" or typ == "AnchorBox" or typ == "ScrollView" {
+                _build_children(kids as Array, w, ui)
+            } else {
+                _build_overlay_children(kids as Array, body, ui)
+            }
         }
     }
 }
@@ -913,7 +1004,7 @@ export func load(string path): UiWindow {
                     }
                 }
             }
-            _build_overlay_children(kids as Array, body, ui)
+            _build_titlebar_children(kids as Array, body, ui, tbarW.get_h())
         }
         ui.win.setRootAt(body, 0.0, tbarW.get_h())
         return ui
