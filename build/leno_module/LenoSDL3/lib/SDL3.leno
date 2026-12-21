@@ -615,6 +615,12 @@ export func tipReportSpans(string owner, string text, Array[Array[TipSpan]] span
 export func tipReportSpansNow(string owner, string text, Array[Array[TipSpan]] spans, float ax, float ay) {
     tip.tipReportSpansNow(owner, text, spans, ax, ay)
 }
+// ★ 2026-12-20：立即显示、相对矩形摆放（不遮矩形）的气泡。LenoIDE 参数提示用光标行矩形
+//   调它，避免自己减行高魔数导致气泡压住正在输入的代码行。
+export func tipReportSpansRectNow(string owner, string text, Array[Array[TipSpan]] spans,
+                                  float rx, float ry, float rw, float rh) {
+    tip.tipReportSpansRectNow(owner, text, spans, rx, ry, rw, rh)
+}
 export func mouseLeftDown(): bool        { return core.mouseLeftDown() }
 export func getGlobalMouseState(): int   { return core.getGlobalMouseState() }
 

@@ -1685,6 +1685,9 @@ Value module_get_func(int index);
 #ifndef LENO_VM_ONLY
 int disassembleInstruction(Chunk* chunk, int offset);
 void disassembleChunk(Chunk* chunk, const char* name);
+// ★ 2026-12-21：反汇编调试名字表（只影响 --debug-out 的可读性，不改字节码格式）
+void dbg_register_slot_names(Chunk* chunk, Scope* root);
+void dbg_register_module_names(Chunk* chunk, ObjModule* module);
 void debugPrintStack(Value* stack, int sp);
 #endif // LENO_VM_ONLY
 

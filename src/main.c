@@ -277,6 +277,8 @@ static void debug_dump_all_bytecode(Chunk* main_chunk) {
         ObjModule* mod = loaded_modules_get(i);
         if (!mod) continue;
         if (mod->init_chunk && mod->init_chunk->len > 0) {
+            // ★ 2026-12-21：缓存命中的模块没有编译期 Scope，用导出映射补槽名（导出槽全覆盖）。
+            dbg_register_module_names(mod->init_chunk, mod);
             char label[BUFFER_MEDIUM];
             snprintf(label, sizeof(label), "模块: %s (%s)",
                      mod->name ? mod->name : "<unnamed>",
@@ -838,6 +840,8 @@ int lenolang_run(const char* source) {
     // 调试模式：统一输出全部字节码（主程序 + 所有已加载模块）
     // 此时所有模块已编译完成（含缓存命中和未命中），统一输出
     if (debugMode) {
+        // ★ 2026-12-21：Scope 马上会被释放/序列化，反汇编的槽名表先按 Chunk 登记。
+        dbg_register_slot_names(&chunk, sem.root_scope);
         debug_dump_all_bytecode(&chunk);
     }
 
@@ -1018,6 +1022,7 @@ int lenolang_run_binary(const char* path) {
 
     if (debugMode) {
         printf("debug模式:从二进制文件加载成功\n");
+        dbg_register_slot_names(&chunk, scope);
         debug_dump_all_bytecode(&chunk);
     }
 
@@ -1140,6 +1145,7 @@ int lenolang_compile(const char* source, const char* output_path) {
     if (error_has_any()) goto compile_fail;
 
     if (debugMode) {
+        dbg_register_slot_names(&chunk, sem.root_scope);
         debug_dump_all_bytecode(&chunk);
     }
 

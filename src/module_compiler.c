@@ -367,6 +367,9 @@ ObjModule* compile_module_new(const char* source, const char* module_name,
         if (stored_chunk) {
             *stored_chunk = chunk;
             module->init_chunk = stored_chunk;
+            // ★ 2026-12-21：模块 Scope 马上释放，先把槽名登记到反汇编调试表。
+            //   key 用转移后的 Chunk 指针（debug_dump_all_bytecode 按它查表）✓
+            dbg_register_slot_names(stored_chunk, sem.root_scope);
         }
     } else {
         chunk_free(&chunk);

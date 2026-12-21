@@ -39,6 +39,11 @@ Tween _tipFade = new Tween()
 //   底栏进度条的 on_hover 每帧无条件 tipClear，把表格的行提示一起清掉 ⇒ 表格 tip 永远不弹 ✗）
 //   ⇒ 有主的气泡不参与"本帧没人上报就清"的仲裁，只有 `tipClearEx(主人)` 能清 ✓
 string _tipOwner = ""
+// ★ 2026-12-20：气泡相对一个矩形摆放（不遮住矩形）。为什么补：原来只有"锚点右下 +14/+20"
+//   一种摆法，调用方想贴在光标行上方只能自己减魔数；气泡高度随行数/字体变化，两行签名气泡
+//   仍然压住正在敲的代码行（LenoIDE 用户截图反馈）。交给框架按实测高度摆，应用层不再猜 ✓
+bool _tipUseRect = false
+float _tipRectW = 0.0, _tipRectH = 0.0
 
 // 配色从 theme.getTheme() 动态读取（tipBg/tipBrd/tipTxt）
 
@@ -75,6 +80,19 @@ export func tipReportSpansNow(string owner, string text, Array[Array[TipSpan]] s
     _tipStart = core.getTicks() - _tipDelay
 }
 
+// ★ 2026-12-20：立即显示且**相对矩形摆放**的气泡（LenoIDE 参数提示用）。
+//   为什么补：签名气泡必须避开光标所在行，但气泡高度只有渲染时才量得到；应用层写
+//   `ay - 行高 - 26` 这类魔数，两行提示照样盖住当前行（实测截图）。这里传入光标矩形
+//   [x, y, w, h]，由 tipRender 按实测气泡宽高放到矩形上方（留 6px），上方不够再翻到
+//   矩形下方；水平仍贴矩形左边，越界翻到左边/夹紧。普通 hover 走原函数，语义不变 ✓
+export func tipReportSpansRectNow(string owner, string text, Array[Array[TipSpan]] spans,
+                                  float rx, float ry, float rw, float rh) {
+    tipReportSpansNow(owner, text, spans, rx, ry)
+    _tipUseRect = true
+    _tipRectW = rw
+    _tipRectH = rh
+}
+
 // 本帧（当前 motion 事件）是否有控件上报过 tip。
 // ★ 2026-11-30（Aria 实测反哺）：控件级模态会**吞掉** motion（见 sdl_window 的派发闸门）⇒
 //   背景控件收不到"指针已离开"，它们用 `tipReportEx(owner,…)` 弹出的气泡没人清。
@@ -108,6 +126,7 @@ export func tipReportEx(string owner, string text, float ax, float ay) {
     _tipOwner = owner
     _tipStart = core.getTicks()
     _tipAX = ax; _tipAY = ay
+    _tipUseRect = false   // 普通上报回到"锚点右下"摆法（矩形版会在自己内部再置回 true）
 }
 
 // 鼠标在同一 tooltip 目标（同一行/同一单元格）内移动时调用。
@@ -129,6 +148,7 @@ export func tipClear() {
     _tipVisible = false
     _tipWindowId = -1
     _tipOwner = ""
+    _tipUseRect = false
     _tipFade.snap(0.0)      // 下次弹出重新从透明开始（消失是瞬时的，不做淡出 ✓）
 }
 
@@ -226,16 +246,26 @@ export func tipRender(Renderer r, float vw, float vh, int wid) {
     float bw = tw + padX * 2.0
     float bh = th + padY * 2.0
 
-    // 默认显示在光标右下方
     float bx = _tipAX + 14.0
     float by = _tipAY + 20.0
+    if _tipUseRect {
+        // ★ 2026-12-20：相对矩形摆放 —— 气泡底边离矩形顶边 6px，整块不遮矩形（参数提示
+        //   贴在光标行上方）；上方没有空间就放到矩形下方，优先级仍是"别盖住矩形" ✓
+        by = _tipAY - 6.0 - bh
+        if by < 4.0 { by = _tipAY + _tipRectH + 6.0 }
+        if by + bh > vh - 4.0 { by = vh - bh - 4.0 }
+        if by < 4.0 { by = 4.0 }
+    } else {
+        // 默认显示在光标右下方；纵向越界则翻到光标上方
+        if by + bh > vh { by = _tipAY - 14.0 - bh }
+        if by < 0.0     { by = 4.0 }
+    }
 
-    // 横向越界则翻到光标左侧
-    if bx + bw > vw { bx = _tipAX - 14.0 - bw }
-    if bx < 0.0    { bx = 4.0 }
-    // 纵向越界则翻到光标上方
-    if by + bh > vh { by = _tipAY - 14.0 - bh }
-    if by < 0.0     { by = 4.0 }
+    // 横向越界则翻到锚点左侧（矩形版对齐矩形右边，普通版就是锚点左边）
+    if bx + bw > vw {
+        bx = if _tipUseRect then _tipAX + _tipRectW - 14.0 - bw else _tipAX - 14.0 - bw
+    }
+    if bx < 4.0    { bx = 4.0 }
 
     // 背景
     Theme tm = theme.getTheme()

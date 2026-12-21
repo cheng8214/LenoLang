@@ -1,6 +1,126 @@
 #include "include/lenolang.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+// ============================================================================
+// ★ 2026-12-21：反汇编名字表（只服务调试输出，不改字节码格式）
+// 为什么补：GETGLOBAL / SETGLOBAL / SET_MODULE_VAR 的 Bx 是**槽号**，不是常量池索引；
+//   旧版把 K[Bx] 打出来，复杂闭包里就会显示成完全无关的名字（实测 ide.leno 第 38 行
+//   `app.win.addShortcut(...)` 被打成 `GETGLOBAL Bx=13 (K[13]=[object])`）✗。
+//   编译器侧 Symbol 自带 name+index，模块侧有 export_mappings，调试时按 Chunk 指针登记
+//   槽名表即可；缓存命中的模块没有 Scope，用 export_mappings 补（导出的槽都有名字）。
+// ============================================================================
+typedef struct {
+    Chunk* chunk;
+    char** names;
+    int cap;
+} DbgSlotNames;
+
+static DbgSlotNames* g_slotNames = NULL;
+static int g_slotNameCnt = 0, g_slotNameCap = 0;
+
+static char* dbg_str_dup(const char* s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char* p = (char*)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+static DbgSlotNames* dbg_names_for(Chunk* chunk, int create) {
+    for (int i = 0; i < g_slotNameCnt; i++) {
+        if (g_slotNames[i].chunk == chunk) return &g_slotNames[i];
+    }
+    if (!create) return NULL;
+    if (g_slotNameCnt >= g_slotNameCap) {
+        int nc = g_slotNameCap ? g_slotNameCap * 2 : 8;
+        DbgSlotNames* nt = (DbgSlotNames*)realloc(g_slotNames, (size_t)nc * sizeof(DbgSlotNames));
+        if (!nt) return NULL;
+        g_slotNames = nt;
+        g_slotNameCap = nc;
+    }
+    DbgSlotNames* t = &g_slotNames[g_slotNameCnt++];
+    t->chunk = chunk;
+    t->names = NULL;
+    t->cap = 0;
+    return t;
+}
+
+static void dbg_names_put(DbgSlotNames* t, int idx, const char* name) {
+    if (!t || !name || idx < 0) return;
+    if (idx >= t->cap) {
+        int nc = idx + 1;
+        char** nn = (char**)realloc(t->names, (size_t)nc * sizeof(char*));
+        if (!nn) return;
+        for (int i = t->cap; i < nc; i++) nn[i] = NULL;
+        t->names = nn;
+        t->cap = nc;
+    }
+    if (t->names[idx]) return;   // 先注册的名字优先（scope 比 export 映射全）
+    t->names[idx] = dbg_str_dup(name);
+}
+
+static void dbg_walk_scope(Scope* s, DbgSlotNames* t) {
+    if (!s || !t) return;
+    for (int i = 0; i < s->sym_cnt; i++) {
+        Symbol* sym = s->syms[i];
+        if (!sym || !sym->name || sym->index < 0) continue;
+        if (sym->kind == SYM_GLOBAL || sym->kind == SYM_GLOBAL_FUNC ||
+            sym->kind == SYM_MODULE || sym->kind == SYM_FUNC_ALIAS) {
+            dbg_names_put(t, sym->index, sym->name);
+        }
+    }
+    for (int i = 0; i < s->child_count; i++) dbg_walk_scope(s->children[i], t);
+}
+
+// ★ 2026-12-21：函数体里的 GETGLOBAL / CALL_GLOBAL_FUNC 用的是**函数自己的 Chunk**，
+//   只给顶层 Chunk 登记名字，函数里仍然只有 Bx 数字（实测 ide.leno main() 里的 slot 13）。
+//   这里沿常量表里的 OBJ_FUNCTION / OBJ_CLOSURE 把同一份槽名递归传播下去 ✓
+static void dbg_propagate_names(Chunk* chunk, char** names, int cap, int depth) {
+    if (!chunk || !names || cap <= 0 || depth > 8) return;
+    for (int i = 0; i < chunk->const_cnt; i++) {
+        Value v = chunk->constants[i];
+        if (!val_is_obj(v)) continue;
+        ObjFunction* fn = NULL;
+        Object* o = val_as_obj(v);
+        if (o->type == OBJ_FUNCTION) fn = (ObjFunction*)o;
+        else if (o->type == OBJ_CLOSURE) fn = ((ObjClosure*)o)->function;
+        if (!fn || !fn->chunk || fn->chunk == chunk) continue;
+        DbgSlotNames* t = dbg_names_for(fn->chunk, 1);
+        if (!t) continue;
+        int before = t->cap;
+        for (int s = 0; s < cap; s++) dbg_names_put(t, s, names[s]);
+        if (t->cap > before) dbg_propagate_names(fn->chunk, t->names, t->cap, depth + 1);
+    }
+}
+
+// 编译期入口：main.c / module_compiler.c 在 Scope 还活着时把槽名登记给这个 Chunk。
+void dbg_register_slot_names(Chunk* chunk, Scope* root) {
+    if (!chunk || !root) return;
+    DbgSlotNames* t = dbg_names_for(chunk, 1);
+    if (!t) return;
+    dbg_walk_scope(root, t);
+    dbg_propagate_names(chunk, t->names, t->cap, 0);
+}
+
+// 模块缓存命中时没有 Scope，用 export_mappings 补导出槽名（SDL3 的 355 个导出全覆盖）。
+void dbg_register_module_names(Chunk* chunk, ObjModule* mod) {
+    if (!chunk || !mod || !mod->export_mappings) return;
+    DbgSlotNames* t = dbg_names_for(chunk, 1);
+    if (!t) return;
+    int before = t->cap;
+    for (int i = 0; i < mod->export_mapping_count; i++) {
+        dbg_names_put(t, mod->export_mappings[i].global_index, mod->export_mappings[i].name);
+    }
+    if (t->cap > before) dbg_propagate_names(chunk, t->names, t->cap, 0);
+}
+
+static const char* dbg_slot_name(Chunk* chunk, int idx) {
+    DbgSlotNames* t = dbg_names_for(chunk, 0);
+    if (!t || idx < 0 || idx >= t->cap) return NULL;
+    return t->names[idx];
+}
 
 // 指令名称表（用于调试）- 必须与 leno_vm.h 中的 OpCode 枚举完全一致
 // 寄存器式定长 4 字节指令
@@ -157,6 +277,58 @@ static int dbg_take_u16(Chunk* chunk, int base, int* p, int* over) {
     return (hi << 8) | lo;
 }
 
+// ★ 2026-12-21：常量/对象的类型化描述。为什么补：val_to_string 对所有非字符串对象
+//   一律返回 "[object]"，模块 / 闭包 / 函数常量全是一个样，看字节码时分不清谁是谁 ✗。
+//   这里只改**调试显示**，不动运行时 val_to_string 的语义。
+static void dbg_value_desc(Value v, char* buf, int buf_size) {
+    if (buf_size <= 0) return;
+    if (!val_is_obj(v)) {
+        snprintf(buf, (size_t)buf_size, "%s", val_to_string(v));
+        return;
+    }
+    Object* o = val_as_obj(v);
+    switch (o->type) {
+        case OBJ_MODULE: {
+            ObjModule* m = (ObjModule*)o;
+            snprintf(buf, (size_t)buf_size, "<module %s>", m->name ? m->name : "?");
+            break;
+        }
+        case OBJ_CLOSURE: {
+            ObjClosure* c = (ObjClosure*)o;
+            const char* nm = (c->function && c->function->name) ? c->function->name : "?";
+            snprintf(buf, (size_t)buf_size, "<closure %s>", nm);
+            break;
+        }
+        case OBJ_FUNCTION: {
+            ObjFunction* f = (ObjFunction*)o;
+            snprintf(buf, (size_t)buf_size, "<function %s>", f->name ? f->name : "?");
+            break;
+        }
+        case OBJ_NATIVE: {
+            ObjNative* n = (ObjNative*)o;
+            snprintf(buf, (size_t)buf_size, "<native %s>", n->name ? n->name : "?");
+            break;
+        }
+        case OBJ_STRUCT_DEF: {
+            ObjStructDef* d = (ObjStructDef*)o;
+            snprintf(buf, (size_t)buf_size, "<struct %s>", d->name ? d->name : "?");
+            break;
+        }
+        case OBJ_ENUM_DEF: {
+            ObjEnumDef* d = (ObjEnumDef*)o;
+            snprintf(buf, (size_t)buf_size, "<enum %s>", d->name ? d->name : "?");
+            break;
+        }
+        case OBJ_ARRAY:   snprintf(buf, (size_t)buf_size, "<array>"); break;
+        case OBJ_DICT:    snprintf(buf, (size_t)buf_size, "<dict>"); break;
+        case OBJ_COROUTINE: snprintf(buf, (size_t)buf_size, "<coroutine>"); break;
+        case OBJ_FUTURE:  snprintf(buf, (size_t)buf_size, "<future>"); break;
+        default:
+            snprintf(buf, (size_t)buf_size, "[%s]", val_to_string(v));
+            break;
+    }
+}
+
 // 常量表第 idx 项的可读形式（字符串加引号；越界/非字符串退化；buf 始终以 0 结尾）
 static void dbg_const_str(Chunk* chunk, int idx, char* buf, int buf_size) {
     if (buf_size <= 0) return;
@@ -185,8 +357,7 @@ static void dbg_const_str(Chunk* chunk, int idx, char* buf, int buf_size) {
         buf[w] = '\0';
         return;
     }
-    const char* s = val_to_string(v);
-    snprintf(buf, (size_t)buf_size, "%s", s ? s : "?");
+    dbg_value_desc(v, buf, buf_size);
 }
 
 // ============================================================================
@@ -547,7 +718,10 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
             if (desc) {
                 char nm[128];
                 dbg_const_str(chunk, ax, nm, (int)sizeof(nm));
-                snprintf(desc, desc_size, "EXTRAARG K[%d]=%s", ax, nm);
+                // ★ 2026-12-21：直接写被调名，不再让用户从 EXTRAARG K[n] 反查常量表。
+                snprintf(desc, desc_size, "%s %s args=%d",
+                         op == OP_CALL_NATIVE ? "call_native" : "module_call",
+                         nm, (int)c);
             }
             break;
         }
@@ -614,6 +788,11 @@ static int decode_trailing(Chunk* chunk, int offset, char* desc, size_t desc_siz
     return 4 + p;
 }
 
+static void dbg_print_slot_name(Chunk* chunk, int idx, const char* label) {
+    const char* n = dbg_slot_name(chunk, idx);
+    if (n) printf(" (%s=%s)", label, n);
+}
+
 // 反汇编单条指令；返回**下一条指令的偏移**（含尾随数据，见 decode_trailing）
 int disassembleInstruction(Chunk* chunk, int offset) {
     int line = (chunk->lines && offset < chunk->len) ? chunk->lines[offset] : 0;
@@ -642,8 +821,12 @@ int disassembleInstruction(Chunk* chunk, int offset) {
             case OP_JMP:
                 printf(" sJ=%d (to %d)", sj, offset + 4 + sj);
                 break;
-            // iAsBx（A + 有符号 16 位）
+            // ★ 2026-12-21：LOADI/LOADF 的 sBx 是**立即数**，不是跳转偏移。
+            //   旧版和 JMP_IF_* 共用分支打出 "(to N)"，被误读成跳去别处（实测见 review）。
             case OP_LOADI:
+            case OP_LOADF:
+                printf(" A=%d imm=%d", a, sbx);
+                break;
             case OP_JMP_IF_FALSE:
             case OP_JMP_IF_TRUE:
                 printf(" A=%d sBx=%d (to %d)", a, sbx, offset + 4 + sbx);
@@ -682,20 +865,40 @@ int disassembleInstruction(Chunk* chunk, int offset) {
             case OP_CATCH:
             case OP_FINALLY:
                 printf(" A=%d Bx=%d", a, bx);
-                if ((instruction == OP_LOADK || instruction == OP_CLOSURE ||
-                     instruction == OP_GETGLOBAL || instruction == OP_GETGLOBALFUNC ||
-                     instruction == OP_DEFGLOBALFUNC ||
-                     instruction == OP_STRUCT_DEF || instruction == OP_ENUM_DEF ||
-                     instruction == OP_FACE_DEF || instruction == OP_CSTRUCT_DEF ||
-                     instruction == OP_GET_CSTRUCT_DEF || instruction == OP_GET_MODULE_CONST ||
-                     instruction == OP_INIT_LENOMODULE) &&
-                    bx >= 0 && bx < chunk->const_cnt) {
-                    // 顺便打印常量值（定义类指令的名字常量在这里最有用）
-                    printf(" (K[%d]=", bx);
-                    const char* str = val_to_string(chunk->constants[bx]);
-                    if (str) printf("%s", str); else printf("<null>");
-                    printf(")");
+                // ★ 2026-12-21：全局 / 模块变量的 Bx 是槽号，不是常量池下标。
+                if (instruction == OP_GETGLOBAL || instruction == OP_SETGLOBAL ||
+                    instruction == OP_DEFGLOBAL || instruction == OP_GETGLOBALFUNC ||
+                    instruction == OP_DEFGLOBALFUNC) {
+                    dbg_print_slot_name(chunk, bx, "global");
+                } else if (instruction == OP_GET_MODULE_VAR || instruction == OP_SET_MODULE_VAR ||
+                           instruction == OP_GET_MODULE_FUNC ||
+                           instruction == OP_DEFINE_MODULE_FUNC) {
+                    dbg_print_slot_name(chunk, bx, "var");
+                } else if (instruction == OP_LOADK || instruction == OP_CLOSURE ||
+                           instruction == OP_STRUCT_DEF || instruction == OP_ENUM_DEF ||
+                           instruction == OP_FACE_DEF || instruction == OP_CSTRUCT_DEF ||
+                           instruction == OP_GET_CSTRUCT_DEF || instruction == OP_GET_MODULE_CONST ||
+                           instruction == OP_INIT_LENOMODULE) {
+                    // 真正的常量索引才打 K[n]，且用类型化描述（<module SDL3> / <closure main>）
+                    if (bx >= 0 && bx < chunk->const_cnt) {
+                        char cv[160];
+                        dbg_const_str(chunk, bx, cv, (int)sizeof(cv));
+                        printf(" (K[%d]=%s)", bx, cv);
+                    }
                 }
+                break;
+            // ★ 2026-12-21：调用类指令直接给被调名，不再只留 A/B/C 让人猜。
+            case OP_CALL_NATIVE:
+                printf(" A=%d args=%d", a, (int)c);
+                if (b != 0 && b < chunk->const_cnt) {
+                    char cv[160];
+                    dbg_const_str(chunk, b, cv, (int)sizeof(cv));
+                    printf(" call_native=%s", cv);
+                }
+                break;
+            case OP_CALL_GLOBAL_FUNC:
+                printf(" A=%d args=%d global=%d", a, (int)b, (int)c);
+                dbg_print_slot_name(chunk, c, "func");
                 break;
             // iAx（24 位扩展值，A 字段空）
             case OP_EXTRAARG:
