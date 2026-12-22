@@ -380,7 +380,7 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
             lineWCache = null       // 行内容→宽度 的字典也作废（换字号/换字体后宽度全变）
             invalidate_sb()           // 字体变化，行高/行宽变化，滚动条尺寸需重算
             // 缓存行高
-            if _font.ok {
+            if _font != null and _font.ok {
                 var[float, float](_agw, _agh) = _font.measureString("Ag")
                 lineHeight = _agh + 2.0
             }
@@ -3971,7 +3971,12 @@ _drawBorder = opts.get("border", true)
         // render 阶段的坐标是最终权威值，可修正“容器内 IME 位置不对”的问题。
         if focused { update_ime() }
         ensure_font()
-        if not _font.ok { return }
+        // ★ 2026-12-22 反哺：先显式判 null 再看 ok —— 写 `not _font.ok` 时若 _font 为 null，
+        //   会先抛「字段访问需要结构体对象」（误导，指不到真正原因）；
+        //   且 render_sl/render_ml 开头的 `_font.setSSAA(...)` 没有任何判空
+        //   （LenoIDE 实测报错：sdl_edit.leno:4001 对 null 调用方法 'setSSAA'，
+        //   首次打开工程偶发 → 整个窗口循环终止）。两层都判空，字体拿不到就跳过本控件渲染。
+        if _font == null or not _font.ok { return }
 
         // 背景（由 draw_bg 选项控制：ComboBox/SpinBox 嵌入时可关闭，Table 内嵌时开启以遮住单元格文字）
         if drawBg {
@@ -3998,6 +4003,9 @@ _drawBorder = opts.get("border", true)
 
     // ---- 单行渲染 ----
     pri func render_sl(Renderer r) {
+        // ★ 2026-12-22 反哺：兜底判空（render 已判过一次；这里再兜一层，
+        //   防止任何调用路径在 _font 为 null 时直接空调用崩溃 —— 见 render 处的实测记录）
+        if _font == null or not _font.ok { return }
         _font.setSSAA(r.getSSAA())   // 让 measureString 与 SSAA 绘制宽度一致，光标/选区对齐且不变形
         float pad = padX
         // 裁剪
@@ -4146,6 +4154,8 @@ _drawBorder = opts.get("border", true)
     }
 
     pri func render_ml(Renderer r) {
+        // ★ 2026-12-22 反哺：与 render_sl 同款兜底判空
+        if _font == null or not _font.ok { return }
         _font.setSSAA(r.getSSAA())   // 让 measureString 与 SSAA 绘制宽度一致，光标/选区对齐且不变形
         rebuild_lines()
         sync_line_col()                // 进入渲染时统一同步行列
