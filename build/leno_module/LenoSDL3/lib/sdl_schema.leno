@@ -708,6 +708,7 @@ Array[ControlSpec] _SPECS = [
         _k("bar_auto_hide", "bool", "true", "滚动条自动隐藏", "widget"),
         _k("bar_hover_color", "color", "", "滚动条悬停色", "widget"),
         _k("ctx_image_size", "float", "0", "右键图标尺寸", "widget"),
+        _k("ctx_icon_follow_text", "bool", "true", "右键图标跟随文字色", "widget"),
         _k("ctx_item_h", "float", "0", "右键项高", "widget"),
         _k("ctx_font_size", "float", "0", "右键字号", "widget"),
     ]),

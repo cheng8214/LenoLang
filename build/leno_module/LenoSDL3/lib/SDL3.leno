@@ -203,7 +203,7 @@ export func createTabControl(Dict opts): TabControl { return tab.createTabContro
 export func createSpinBox(Dict opts): SpinBox { return spb.createSpinBox(opts) }
 @optkeys(["aligns:Array", "bar_auto_hide:bool", "bar_hover_color:color", "bg_color:color", "border:bool", "border_color:color",
           "cell_select:bool", "cell_types:Array", "check_col:int", "check_color:color", "col_ratios:Array", "col_reorder:bool",
-          "col_widths:Array", "ctx_font_size:float", "ctx_image_size:float", "ctx_item_h:float", "cursor", "editable:bool",
+          "col_widths:Array", "ctx_font_size:float", "ctx_icon_follow_text:bool", "ctx_image_size:float", "ctx_item_h:float", "cursor", "editable:bool",
           "editable_cols:Array", "empty_color:color", "empty_text:string", "enabled:bool", "font_path:string", "font_size:num",
           "font_style:int", "frozen_cols:int", "h:num", "header_aligns:Array", "header_color:color", "header_h:num",
           "headers:Array", "hover_color:color", "image_cache_max:int", "image_col:int", "image_gap", "image_mode",

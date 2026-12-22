@@ -167,6 +167,10 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     pri float ctxImgSize = 0.0
     pri float ctxItemH = 0.0
     pri float ctxFontSize = 0.0
+    // ★ 2026-12-22：菜单图标是否跟随文字色（默认 true = 纯白图标源，乘深色文字变深灰）。
+    //   彩色 PNG 图标源要设 false ⇒ 按原色画，否则乘上近黑文字色全变黑块 ✗
+    //   （实测 LenoCleaner 右键菜单：彩色 detail/folder/clean 图标全成纯黑 ✗）
+    pri bool ctxIconFollowText = true
     // 行图标支持：指定某列显示 [图标+文字]，图标路径由 _rowImages 独立存储（对齐 Treeview 模式）
     pri int          imageCol = -1           // 图标列索引（0-based，-1=无图标列）
     pri Array[string] rowImages = []         // 每行图标路径（与 _rows 平行，空串=用默认图标）
@@ -605,6 +609,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         ctxImgSize = opts.get("ctx_image_size", 0.0)
         ctxItemH = opts.get("ctx_item_h", 0.0)
         ctxFontSize = opts.get("ctx_font_size", 0.0)
+        ctxIconFollowText = opts.get("ctx_icon_follow_text", true)
         // 内嵌右击上下文菜单（首次 set 时创建，避免重复注册到全局菜单注册表）
         if ctxMenu == null {
             ctxMenu = menu.createMenuBar({})
@@ -616,6 +621,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         if ctxImgSize > 0.0 { ctxMenu.set_image_size(ctxImgSize) }
         if ctxItemH > 0.0 { ctxMenu.set_item_h(ctxItemH) }
         if ctxFontSize > 0.0 { ctxMenu.set_font_size(ctxFontSize) }
+        ctxMenu.set_icon_follow_text(ctxIconFollowText)
         _loaded = true
     }
 

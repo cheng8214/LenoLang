@@ -969,7 +969,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     }
 
     // 绘制菜单项图标（aspectFit 模式），返回图标占据的总宽度（含间距），供文字偏移
-    pri func draw_icon(Renderer r, string ipath, float px, float ry): float {
+    pri func draw_icon(Renderer r, string ipath, float px, float ry, bool enabled): float {
         if ipath == "" or imgSize <= 0.0 { return 0.0 }
         Ptr[u8] tex = get_tex(r, ipath)
         if tex == null { return 0.0 }
@@ -978,13 +978,16 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         // 图标源统一是纯白透明 PNG：白 × txtColor = txtColor。
         // 这样浅色主题里是深灰图标、深色主题里是浅色图标，不再"白底上白图标" ✗
         // ★ 2026-12-01：彩色图标源可关掉（`icon_follow_text = false` ⇒ 不用乘法着色，按原色画）
-        Color icC = if iconFollowText then txtColor else #FFFFFFFF
+        // ★ 2026-12-22：禁用项图标也要跟着变淡 —— 原实现忽略 enabled ⇒ 禁用项文字灰、图标却原色，
+        //   彩色菜单里尤其明显（看着仍像能点 ✗）。跟随文字色时用 disColor，原色模式用 alpha 压淡 ✓
+        Color icC = if iconFollowText then (if enabled then txtColor else disColor) else #FFFFFFFF
+        int icA = if iconFollowText or enabled then 255 else 110
         var[float, float](nw, nh) = r.getTextureSize(tex)
         // aspectFit：保持比例完整显示
         float s = imgSize / nw; if imgSize / nh < s { s = imgSize / nh }
         float dw = nw * s, dh = nh * s
         r.drawImageCrisp(tex, ipath,
-            imgX + (imgSize - dw) / 2.0, imgY + (imgSize - dh) / 2.0, dw, dh, 255, icC)
+            imgX + (imgSize - dw) / 2.0, imgY + (imgSize - dh) / 2.0, dw, dh, icA, icC)
         return imgPad + imgSize + imgGap
     }
 
@@ -1040,7 +1043,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
             // 勾（★ 2026-12-06）：整列已预留 ⇒ 勾/不勾文字位置都不动
             if hasChk and it.checked { _draw_check(r, px + 11.0, ry + itemH / 2.0, lc) }
             // 图标
-            float iconW = draw_icon(r, it.image, px + chkW, ry)
+            float iconW = draw_icon(r, it.image, px + chkW, ry, it.enabled)
             if _font != null and _font.ok {
                 float th = fontH
                 float ty = ry + (if th > itemH then 0.0 else (itemH - th) / 2.0)
