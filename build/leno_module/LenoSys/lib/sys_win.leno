@@ -344,7 +344,14 @@ export func emptyTrash(): bool { return Win32.emptyRecycleBin() }
 //     本模块刻意不 import ffi（见文件头 ✓）；而 `whoami.exe` 是 Vista+ 自带 ✓，
 //     解析放在 sp.parse_whoami_sid（纯函数 ⇒ 可回归 ✓）—— 与 Linux 用 `id -u` 同一手法 ✓
 func _sid(): string {
-    ExecResult? r = _exec("whoami /user", 15000)
+    // ★ 2026-12-22 反哺（实测 Sys.listTrash() 恒返回空）：
+    //   原来跑裸命令 `whoami /user` —— PATH 里一旦有 Git/MSYS 的 GNU whoami（本机就是），
+    //   它会截走 `whoami`：GNU 版不认 `/user`，报 "extra operand '/user'" 退出码 1，
+    //   于是 parse_whoami_sid 拿不到 SID ⇒ _sid()="" ⇒ listTrash 不扫任何盘 ⇒ 恒空表 ✗
+    //   （而 deleteToTrash 走 SHFileOperation 仍正常，所以表现成"能删进去、列不出来"）
+    //   ⇒ 明确用系统绝对路径，绕开 PATH 劫持 ✓
+    string exe = _env_or("SystemRoot", "C:\\Windows") + "\\System32\\whoami.exe"
+    ExecResult? r = _exec("\"" + exe + "\" /user", 15000)
     if r == null { return "" }
     return sp.parse_whoami_sid(r.output)
 }
