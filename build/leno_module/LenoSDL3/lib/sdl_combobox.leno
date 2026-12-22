@@ -15,6 +15,7 @@ import "sdl_edit.leno" as edt; use edt.Edit
 import "Containers" as ct          // 图标纹理缓存用 ct.ClockLRU（O(1) 命中 + 容量封顶 + 淘汰即销毁）
 import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核（下拉弹层用，与 ScrollView/Table 共用 ✓）
 import "sdl_animator.leno" as ani; use ani.Tween         // 弹层展开动画的缓动 ✓
+import strings                                           // 2026-12-21：选中文字超宽时逐码点截断（见 fit_text ✓）
 
 // 图标纹理淘汰回调（给 ct.ClockLRU 的 on_evict 用）—— 同 sdl_menu / sdl_popmenu 的做法
 func cbTexEvict(string path, Ptr[u8] t) {
@@ -105,6 +106,31 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             else { _font = fnt.acquireFontAuto(_fontSize, fontStyle) }
             if _font.ok { var[float, float](_agw, _agh) = _font.measureString("Ag"); fontH = _agh }
         }
+    }
+
+    // ★ 2026-12-21 反哺：把选中项文字裁到可用宽度内（超出加 "..."——与 Label 的截断口径一致 ✓）。
+    //   为什么补（SignInHub WorkBuddy 页实测 ✗）：账号项是"昵称（uid）"长串（如
+    //   "A畅途汽修 审车保险18308313269（bb3c9e8…）"），原来 render 的选中文字直接 drawText、
+    //   没有裁剪 ⇒ 文字一路画出 ComboBox 右边界、压到旁边的"凭据模式：…"标签上
+    //   （Trae 页账号串短所以没露馅）。调用点还补了 pushClipRect 兜底（防字距/亚像素溢出）。
+    pri func fit_text(string t, float avail): string {
+        if _font == null or not _font.ok or avail <= 0.0 { return t }
+        var[float, float](tw, _th) = _font.measureString(t)
+        if tw <= avail { return t }
+        string ell = "..."
+        var[float, float](ew, _eh) = _font.measureString(ell)
+        if ew >= avail { return "" }
+        Array[int] cps = strings.to_codepoints(t)
+        string cur = ""
+        float curW = 0.0
+        for cps.len() to i {
+            string ch = strings.from_codepoint(cps[i])
+            var[float, float](cw, _chh) = _font.measureString(ch)
+            if curW + cw + ew > avail { break }
+            cur = cur + ch
+            curW = curW + cw
+        }
+        return cur + ell
     }
 
     func _ph(): float {
@@ -751,7 +777,17 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if isPh { tcC = if phColor != 0 then phColor else theme.mixbg(txtColor, bgColor, 55) }
             if not enabled { tcC = theme.darken(tcC, 60) }
             float ty = r.snapY(y + (h - th) / 2.0)
-            r.drawText(_font, t, r.snapX(textX), ty, tcC)
+            // ★ 2026-12-21 反哺：选中文字裁到框内（箭头左侧），见 fit_text 的注释
+            float textRight = x + w - 20.0
+            string shown = fit_text(t, textRight - textX)
+            SDL_Rect tclip = SDL_Rect.malloc()
+            tclip.x = _int(x + 1.0); tclip.y = _int(y)
+            tclip.w = _int(textRight) - _int(x + 1.0)
+            tclip.h = _int(h) + 1
+            r.pushClipRect(tclip.to_ptr())
+            r.drawText(_font, shown, r.snapX(textX), ty, tcC)
+            r.popClipRect()
+            tclip.free()
         }
 
         // 下拉箭头（向下填充三角）—— 取色同上面那处：**跟文字色**，别跟边框色 ✓（见上方注释）

@@ -217,7 +217,19 @@ export struct Label impl Widget, HitTest, Themeable, Visible {
             _w = textWidth()
             var[float, float](_agw, _agh) = _font.measureString("Ag"); _h = _agh
         }
+        // ★ 2026-12-21 反哺：折行时把 `_w` 临时钉到折行上限再重排。
+        //   现象（SignInHub 总览卡实测 ✗）：状态/最近是动态长文案，`set_text` 先把 `_w` 设为
+        //   文字自然宽，`relayout_lines` 的 `bw = wrapW>0 ? wrapW : _w` 在**没传 `wrap_w`** 时
+        //   就退回这个自然宽 ⇒ 永远不折行 ⇒ 长文案单行画到卡片外。
+        //   `.ui` 里 x/y/w/h 是控件框坐标（sdl_ui 创建后 set_size），但**运行期** set_text 只
+        //   更新自然尺寸、不回写框宽 ⇒ 折行宽度必须显式钉住，不能靠 `_w` 兜底。
+        //   有 `wrap_w` 时不受影响（bw 取 wrap_w）；无 wrap_w 且非多行（_lines 空）时
+        //   relayout_lines 本来就直接返回，钉不钉 `_w` 无副作用 ✓。
+        bool _wrapPin = wrap and wrapW <= 0.0 and _w > 0.0
+        float _wrapWPin = _w
+        if _wrapPin { _w = max_w }
         relayout_lines()         // 多行/换行启用时按新文本重排 ✓（未启用则只是清空 `_lines` ✓）
+        if _wrapPin { _w = _wrapWPin }   // 还原自然宽（relayout_lines 已把折行行宽写回 `_w` ✓）
     }
     func set_text_color(Color color) { txtColor = color }
     // 可点击标签：悬停色 / 手型光标 / 点击回调（2026-10-26 ✓）
