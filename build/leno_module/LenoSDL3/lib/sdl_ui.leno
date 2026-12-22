@@ -362,6 +362,12 @@ export struct UiWindow {
     // ★ 2026-12-08：真对话框窗口（load_ui_dialog）——OS 级弹窗；普通窗口/浮层为 null
     Window? dlgWin = null
     bool isDialogWin = false
+    // ★ 2026-12-22：.ui 对话框的可选外框/尺寸（LenoCleaner 从手写弹窗改 .ui 时补）
+    //   · frame_paint=true → 沿用公共 msgBox 的 bgAlt 底色 + 1px 描边，避免弹窗和页面撞色 ✗
+    //   · dlgW/dlgH 记下 .ui 里声明的窗口尺寸，给 render 回调画描边用 ✓
+    bool framePaint = false
+    int dlgW = 0
+    int dlgH = 0
     // ★ 2026-12-08：对话框是**模态**还是**非模态**（.ui 里 "modal": false 就是非模态）
     //   模态 = 独占输入（runModal，主窗口此时不响应）；非模态 = 独立窗口、主窗口照常可用
     bool dlgModal = true
@@ -471,6 +477,13 @@ export struct UiWindow {
     func table(string id): Table? {
         var v = byId.get(id, null)
         if v is Table => t { return t }
+        return null
+    }
+    // ★ 2026-12-22：LenoCleaner 改 .ui 后要在代码里给环补 text_fn/sub_text_fn
+    //   （函数值不能写进 JSON ⇒ 只能在 .leno 里 set_text_fn；其它标量属性仍留在 .ui ✓）
+    func ring(string id): RingProgress? {
+        var v = byId.get(id, null)
+        if v is RingProgress => r { return r }
         return null
     }
 
@@ -1108,6 +1121,13 @@ func _dialog_build(UiWindow ui) {
     float w = _num(doc.get("w", null), 420.0)
     float h = _num(doc.get("h", null), 260.0)
     ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+    ui.dlgW = _int(w)
+    ui.dlgH = _int(h)
+    // ★ 2026-12-22：frame_paint=true ⇒ 用公共 msgBox 同款底色/描边（旧 .ui 只 clearColor(ui.bg)）
+    ui.framePaint = false
+    var fp = doc.get("frame_paint", false)
+    if fp is bool => fb { ui.framePaint = fb }
+    if _str(fp) == "true" { ui.framePaint = true }
 
     // ★ 2026-12-08：模态 / 非模态由 .ui 的 "modal" 决定（缺省 = 模态，老 .ui 行为不变）。
     //   模态：createDialogWindow + runModal（独占输入，主窗口此时不响应）
@@ -1123,8 +1143,12 @@ func _dialog_build(UiWindow ui) {
     ui.dlgWin = dw
     ui.win = dw
 
-    // 标题行 40px = 设计器浮层预览口径；内容区从标题栏下方开始
-    var tb = dlgw.dialogTitleBarEx(dw, title, {"h": 40.0})
+    // ★ 2026-12-22：标题行高度可由 .ui 的 titlebar_h 指定（缺省 40 = 设计器浮层预览口径）。
+    //   为什么补：LenoCleaner 的手写弹窗沿用公共 DIALOG_TB_H=30，改成 .ui 后内容区会莫名下移 10px ✗
+    float tbh = _num(doc.get("titlebar_h", null), 40.0)
+    if tbh < 16.0 { tbh = 16.0 }
+    var tb = dlgw.dialogTitleBarEx(dw, title, {"h": tbh})
+    ui.titleBar = tb
     float top = tb.get_h()
     var body = lay.createAnchorBox({pad_x: 0.0, pad_y: 0.0})
     var kids = doc.get("children", null)
@@ -1153,17 +1177,22 @@ func _dialog_show(UiWindow ui) {
     if dv is Window => dw {
         if not dw.ok { return }
         ui._dlgOpen = true
+        // ★ 2026-12-22：.ui 对话框可选公共外框（frame_paint）⇒ 与手写弹窗/msgBox 同款观感 ✓
+        var paint = func(Renderer r) {
+            if ui.framePaint { dlgw.dialogFramePaint(r, ui.dlgW, ui.dlgH) }
+            else { r.clearColor(ui.bg) }
+        }
         if ui.dlgModal {
             // 模态：runModal 独占输入（主窗口此时不响应）
             dlgw.runModal(dw,
                 func(Event e): bool { return _dialog_event(ui, e) },
-                func(Renderer r) { r.clearColor(ui.bg) })
+                paint)
         } else {
             // ★ 2026-12-08：非模态 —— 用普通 run()（主循环已在跑时它只"注册"窗口就返回，
             //   不阻塞调用方）；事件/关闭收尾与模态共用 _dialog_event ✓
             dw.run(
                 func(Event e): bool { return _dialog_event(ui, e) },
-                func(Renderer r) { r.clearColor(ui.bg) })
+                paint)
         }
     }
 }
