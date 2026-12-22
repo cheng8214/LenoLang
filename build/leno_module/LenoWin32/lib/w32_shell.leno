@@ -53,26 +53,39 @@ clib kernel32 {
                               Ptr[u16] fsName, u32 fsNameSize)
 }
 
-shell32 _shell = null
+// ★ 2026-12-22 反哺（实测 LenoCleaner 清理出错）：这几个 ffi.load 句柄原先是模块级 var，
+//   而模块对象跨线程共享、GC 却是线程级的 —— 回收站清理子线程第一次调 _shellLib() 时
+//   把本线程堆上的 clib 对象写进共享模块槽（shell 槽 9）⇒ VM 直接抛
+//   「子线程把不能跨线程共享的值写进了模块级 var」，清理流程中断 ✗。
+//   按 w32_process.leno 已验证的口径改成 thread_local var：每线程各 load 一份、各归各的 GC ✓
+thread_local var _shell = null
 func _shellLib(): shell32 {
-    if _shell == null { _shell = ffi.load("shell32.dll") }
-    return _shell
+    if _shell != null { return _shell as shell32 }
+    shell32 h = ffi.load("shell32.dll")
+    _shell = h
+    return h
 }
-user32 _user = null
+thread_local var _user = null
 func _userLib(): user32 {
-    if _user == null { _user = ffi.load("user32.dll") }
-    return _user
+    if _user != null { return _user as user32 }
+    user32 h = ffi.load("user32.dll")
+    _user = h
+    return h
 }
-gdi32 _gdi = null
+thread_local var _gdi = null
 func _gdiLib(): gdi32 {
-    if _gdi == null { _gdi = ffi.load("gdi32.dll") }
-    return _gdi
+    if _gdi != null { return _gdi as gdi32 }
+    gdi32 h = ffi.load("gdi32.dll")
+    _gdi = h
+    return h
 }
 
-kernel32 _krnl = null
+thread_local var _krnl = null
 func _krnlLib(): kernel32 {
-    if _krnl == null { _krnl = ffi.load("kernel32.dll") }
-    return _krnl
+    if _krnl != null { return _krnl as kernel32 }
+    kernel32 h = ffi.load("kernel32.dll")
+    _krnl = h
+    return h
 }
 
 // ==================== 常量 ====================
