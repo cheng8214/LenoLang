@@ -113,6 +113,7 @@ import "sdl_opts.leno" as dochk    // ★ 2026-10-13：选项对账（本文件�
 // ★ 2026-11-29：浮层对话框（画在客户区里的模态面板，不建 OS 窗口）
 //   本文件只做三件事：层级（addOverlayDialog）、模态钩子、容器递归/主题/resize 的类型表
 import "sdl_overlay_dialog.leno" as ovd
+import "sdl_image.leno" as img         // ★ 2026-12-23：通用无头截图钩子（LENO_SHOT）保存 PNG 用
 use ovd.OverlayDialog
 use tbarlib.TitleBar
 use cnv.Canvas
@@ -2978,6 +2979,48 @@ pri func _tickDt(int wid): float {
         int _benchT0 = core.getPerfCounter()
         if _benchFrames > 0 { _throttleMs = 0 }   // 基准模式去掉帧率节流（每轮都真渲染）
 
+        // ---- 通用无头截图钩子（★ 2026-12-23 补：给 LenoGame 九个游戏逐一截界面用）----
+        // 为什么补在框架：此前只有 pvz2 / 超级玛丽 / pelican 三个游戏各自写了一套
+        //   `PVZSHOT` / `MSHOT` / `PELICAN_SHOT` 钩子，其余六个游戏没有 ⇒ 自动化截图
+        //   得改每个应用源码。这里在 Window.run() 统一识别 LENO_SHOT，任何 win.run()
+        //   程序都能无头截图，不必改应用一行代码。
+        //   LENO_SHOT=<png 路径>      到指定帧读主窗口像素存 PNG 并自动退出
+        //   LENO_SHOT_AT=<帧数>       默认 45（约 0.75s，等首帧布局/动画稳定）
+        // 默认不设 ⇒ 下面所有分支都不进，行为与改动前逐字一致 ✓
+        //   LENO_SHOT_KEY=<SDL scancode> / LENO_SHOT_CLICK=<x>,<y>  可选：截前注入一次按键/点击
+        //     （菜单型游戏先开一局再截，避免九个游戏全是菜单页；LENO_SHOT_ACTION_AT 默认第 10 帧）
+        string _shotPath = ""
+        int _shotAt = 45
+        int _shotFrame = 0
+        int _shotKey = 0
+        float _shotClickX = 0.0
+        float _shotClickY = 0.0
+        bool _shotClickOn = false
+        bool _shotActionDone = false
+        int _shotActionAt = 10
+        {
+            var _shEnv = _env("LENO_SHOT")
+            if _shEnv != null { _shotPath = _str(_shEnv) }
+            var _saEnv = _env("LENO_SHOT_AT")
+            if _saEnv != null { _shotAt = _int(_str(_saEnv)) }
+            if _shotAt < 1 { _shotAt = 1 }
+            var _skEnv = _env("LENO_SHOT_KEY")
+            if _skEnv != null { _shotKey = _int(_str(_skEnv)) }
+            var _scEnv = _env("LENO_SHOT_CLICK")
+            if _scEnv != null {
+                string sc = _str(_scEnv)
+                int comma = sc.find(",")
+                if comma > 0 {
+                    _shotClickX = _float(sc.slice(0, comma - 1).trim())
+                    _shotClickY = _float(sc.slice(comma + 1, sc.len() - 1).trim())
+                    _shotClickOn = true
+                }
+            }
+            var _stEnv = _env("LENO_SHOT_ACTION_AT")
+            if _stEnv != null { _shotActionAt = _int(_str(_stEnv)) }
+            if _shotActionAt < 1 { _shotActionAt = 1 }
+        }
+
         // ---- 运行时帧诊断（2026-11-18，Aria 老机器「开桌面歌词 CPU 10% → 40%」反哺）----
         // `LENO_FRAME_TRACE=<文件路径>` ⇒ 每秒写一行到**文件**并 print 一次：
         //     [FRAME] 12s iters=62 frames=62 full=0 | w1 n=0 | w2 n=30 420us/f | timer=1ms ev=2ms
@@ -3022,6 +3065,8 @@ pri func _tickDt(int wid): float {
             core.advanceFrame()       // 帧计数器递增（供控件做帧内去重）
             // 基准模式：每轮都请求重绘 ⇒ "帧数"与"渲染次数"一一对应（负载可重复）
             if _benchFrames > 0 { _needRedraw = true }
+            // 截图模式同理：静止界面（如菜单/棋盘）没有输入事件就不会主动出帧 ⇒ 强制每轮重绘
+            if _shotPath != "" { _needRedraw = true }
             // ★ 2026-11-17：**欠一次全脏帧**的标记在循环外声明（`_pendingFull`）——
             //   放在这里面就成了每轮重置的局部量，跨轮次保留不成立（见循环前那段注释）。
             bool _hadEvent = false
@@ -3612,6 +3657,12 @@ pri func _tickDt(int wid): float {
             timer.tickAllTimers()
             int _profTimerTmp = _profAdd(_profTmr0)
             if _trOn { _trTimerUs = _trTimerUs + _profTimerTmp }   // [诊断] 定时器回调（含频谱 FFT）每秒总耗时
+            // 截图模式：在开截前注入一次按键/点击，让菜单型游戏先进入实际画面
+            if _shotPath != "" and not _shotActionDone and _shotFrame >= _shotActionAt {
+                _shotActionDone = true
+                if _shotKey > 0 and _runWids.len() > 0 { testKeyDown(_runWids[0], _shotKey) }
+                if _shotClickOn and _runWids.len() > 0 { testClickAt(_runWids[0], _shotClickX, _shotClickY) }
+            }
             // ★ 程序化退出请求（requestExit()：托盘菜单/定时器等非 onEvent 上下文发起）：
             //   与 SDL_QUIT 事件同款收尾（控件 dispose → 渲染器/窗口销毁 → 事件反初始化）
             if _exitRequested {
@@ -3679,6 +3730,7 @@ pri func _tickDt(int wid): float {
             //   停留期不在这里——交给上面的 poll 超时按时刻唤醒 ✓
             if tst.toastAnimating() { _needRedraw = true; _fullFrame = true }
             if _sizeSyncRemaining > 0 { _fullFrame = true }
+            if _shotPath != "" { _fullFrame = true }   // 截图模式：全窗口都画，且主窗口必出帧 ✓
             // 兜底：欠一帧，但**没有任何窗口被点名**（首帧 / 渲染过程中又请求 / 节流攒下的 carry）
             //   ⇒ 全画一次。否则"只画被点名的窗口"会把首帧和这类请求整个漏掉 ✗
             if _needRedraw and not _fullFrame and not core.hasWindowRedraw() {
@@ -3836,6 +3888,21 @@ pri func _tickDt(int wid): float {
                     //   放在这里（控件都画完）⇒ 下一帧就用它给这个窗口限速 ✓
                     while _winGap.len() <= i { _winGap.add(0) }
                     _winGap[i] = core.frameGap()
+                    // ★ 2026-12-23：通用无头截图（LENO_SHOT）—— 画完控件树/叠加层、present 之前读像素
+                    //   放在 present 前是因为 SSAA 时渲染目标仍在离屏纹理，readPixelsAt 才能拿到完整画面 ✓
+                    if i == 0 and not _virtOn(0) and _shotPath != "" {
+                        _shotFrame = _shotFrame + 1
+                        if _shotFrame >= _shotAt {
+                            string shotDst = _shotPath
+                            _shotPath = ""            // 清掉 ⇒ 下一轮不会重复截
+                            var surf = ren.readPixelsAt(0, 0, _runW[0], _runH[0])
+                            bool shotOk = false
+                            if surf != null { shotOk = img.savePNG(surf, shotDst) }
+                            print("[LENO_SHOT] " + shotDst + " ok=" + _str(shotOk)
+                                  + " frame=" + _str(_shotFrame) + "\n")
+                            requestExit()
+                        }
+                    }
                     // [诊断] present 之前的"控件树绘制"耗时（含 toast/tooltip/叠加层）
                     //   只在基准模式累计 ⇒ 正常跑图零开销（两个整数加法都不做 ✓）
                     if _benchFrames > 0 {
