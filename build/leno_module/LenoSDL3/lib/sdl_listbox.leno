@@ -88,9 +88,28 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         }
     }
 
+    // ★ 2026-12-23：整行模式（snap）下的**有效视口高度** —— 只铺完整行。
+    //   现象（LenoIDE 命令面板实测 ✗）：对话框给列表 302px、item_h=26 时，snap 只对齐了
+    //   scroll（0/26/52…），没管视口高度 302 = 11×26 + 16 ⇒ 底边仍切出第 12 行上半截
+    //   （与"列表上下边缘永远是完整行"的承诺不符 ✓）。布局给的高度由父容器决定，不能擅自
+    //   改 h（会破坏 VBox 后续兄弟定位），所以在控件内部把可见带取整到整行、余量上下平分留白。
+    //   · snap=false（默认）：view_h()==h、view_pad()==0 ⇒ 老用法逐像素不变 ✓
+    //   · h 不足一行（极端小值）：仍返回 h，保持原行为（没有完整行可铺）
+    pri func view_h(): float {
+        if not snapRows or itemH <= 0.0 or h < itemH { return h }
+        float rows = maths.floor(h / itemH)
+        if rows < 1.0 { return h }
+        return rows * itemH
+    }
+    pri func view_pad(): float {
+        float vh = view_h()
+        if vh >= h { return 0.0 }
+        return (h - vh) / 2.0      // 上下平分，上下边缘各露完整行、留白对称
+    }
+
     pri func max_scroll(): float {
         // 内容不足一屏时上界是 0（负的上界会让 clamp 反向）⇒ maths.max 一步到位
-        return maths.max(0.0, items.len() * itemH - h)
+        return maths.max(0.0, items.len() * itemH - view_h())
     }
 
     pri func clamp_scroll() {
@@ -412,8 +431,9 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         sel_clear(); sel_add(idx)
         phys.kill()          // 程序选中要立刻看到那一行 ⇒ 别让惯性把位置带跑 ✓
         float iy = idx * itemH
+        float vh = view_h()  // 整行模式下可见带比 h 小（snap 对齐后滚到 max 仍能露出一整行）
         if iy < scroll { scroll = iy }
-        else if iy + itemH > scroll + h { scroll = iy + itemH - h }
+        else if iy + itemH > scroll + vh { scroll = iy + itemH - vh }
         clamp_scroll()
         if onChange != null { onChange(sel) }
     }
@@ -494,7 +514,11 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
     //   应用层先前只能"自己抄一遍这个公式" ✗（本仓音乐下载器的播放条就抄了一份 ✓）
     func index_at(float mx, float my): int {
         if not contains(mx, my) { return -1 }
-        int idx = _int((my - y + dispY()) / itemH)   // 与绘制同口径（含越界量）⇒ 回弹时也点得准 ✓
+        // 整行模式：上下留白带不算任何行；行起点从可见带顶部算（view_pad 与绘制同口径 ✓）
+        float vp = view_pad()
+        float vh = view_h()
+        if my < y + vp or my > y + vp + vh { return -1 }
+        int idx = _int((my - y - vp + dispY()) / itemH)   // 与绘制同口径（含越界量）⇒ 回弹时也点得准 ✓
         if idx < 0 or idx >= items.len() { return -1 }
         return idx
     }
@@ -705,13 +729,18 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         r.setColor(bgC)
         r.fillRoundedRect(x, y, w, h, 6.0)
 
+        // ★ 2026-12-23：snap 模式按**有效视口**（整行带 + 上下留白 vpad）裁剪与铺行；
+        //   非 snap：vpad=0、vh=h，裁剪/行坐标与旧版完全一致 ✓
+        float vpad = view_pad()
+        float vh = view_h()
+        float vTop = y + vpad
         SDL_Rect clip = SDL_Rect.malloc()
-        clip.x = _int(x); clip.y = _int(y)
+        clip.x = _int(x); clip.y = _int(vTop)
         // ★ 2026-10-13：裁剪矩形要**正好等于面板**，别给 +1 —— 旧代码 `_int(h) + 1` 比面板真身
         //   多 1px ⇒ 末行（常只露一半）的文字下沿会漏到面板/边框**外面** 1px ✗
         //   （实测症状："字体下沿有一丢丢出框" ✓）⇒ 用 ceil 算面板的真实覆盖，永不超出 ✓
         clip.w = _int(maths.ceil(x + w)) - _int(x)
-        clip.h = _int(maths.ceil(y + h)) - _int(y)
+        clip.h = _int(maths.ceil(vTop + vh)) - _int(vTop)
         r.pushClipRect(clip.to_ptr())
 
         float pad = 8.0
@@ -719,9 +748,14 @@ export struct ListBox impl Widget, HitTest, Themeable, Tickable, Visible {
         // 行高为常量，循环外测量一次避免每行重复测量
         float textH = 0.0
         if _font != null and _font.ok { var[float, float](_agw, _agh) = _font.measureString("Ag"); textH = _agh }
+        float rowY0 = vTop - dispY()
         for items.len() to i {
-            float iy = r.snapY(y - dispY() + i * itemH)   // 含弹性越界（回弹时行跟手移出视口 ✓）
-            if iy + itemH < y or iy > y + h { continue }
+            float iy = r.snapY(rowY0 + i * itemH)   // 含弹性越界（回弹时行跟手移出视口 ✓）
+            // ★ 2026-12-23：用 `>=` / `<=` 排除**零可见像素**的行 —— 原来 `iy > vTop+vh`
+            //   放过起点正好等于底边的下一行（整行模式 padding 时必出现）：那行 pt 落在
+            //   面板外，`fillRowInPanel` 的 atBottom 分支会把整行上移到 `面板底-itemH`
+            //   （= 上一行中段）画白底，把上一行下半截盖掉（实测：第 11 行选中只露 8px）✗
+            if iy + itemH <= vTop or iy >= vTop + vh { continue }
             Color rowC = bgC
             if is_selected(i) { rowC = selColor }
             else if i == hovRowA and hovA.value() > 0.002 {
