@@ -6,6 +6,20 @@
 //   2. 增加【重入保护】：上一个对话框的回调尚未触发（_active=true）时，
 //      忽略新的 show* 调用。否则 _filterMem 会被覆盖，导致上一次的
 //      malloc 内存失去引用而泄漏。
+//   ★ 2026-12-23（补 default_filename）：SDL_ShowSaveFileDialog **没有默认文件名参数**
+//     （只有 default_location），Windows 上 SDL 把 default_location 塞进 Comdlg32
+//     OPENFILENAMEW.lpstrFile ⇒ 传一个目录时对话框把**目录名**显示成文件名
+//     （实测 d:/LenoCode/Screenshot：default_location=~/Desktop ⇒ 文件名栏显示 "desktop"，
+//     点保存生成无后缀的 "desktop" 文件 ✗）；且不以分隔符结尾的目录还会让对话框停在
+//     上一级目录。修法（框架层，应用只传 opts.default_filename）：
+//       · Windows + default_filename ⇒ 把文件名并进 default_location（"目录\文件名"）：
+//         旧 Comdlg32 路径（本仓随包 SDL3.dll）把 lpstrFile 当完整路径 ⇒ 定位到该目录并
+//         预填文件名 ✓；新版 IFileSaveDialog 路径 SDL 自己按最后一个分隔符拆成
+//         SetFolder + SetFileName ✓（两种 SDL 版本都通 ✓）；非 Windows 的 SDL 对话框把
+//         default_location 只当目录 ⇒ 不并（default_filename 在非 Windows 不生效）
+//       · 只给 default_location 且它是已存在目录时，Windows 补一个尾分隔符 ⇒ SDL 走
+//         lpstrInitialDir / SetFolder，停在目标目录本身而不是显示目录名 ✓
+//     完整根因与实测现场见 _optDefaultLocation 注释 ✓
 //   3. 过滤器内存（SDL_DialogFileFilter 数组 + 字符串缓冲）在 _buildFilters
 //      里分配、在 _dispatch 回调里统一 ffi.free，且 SDL 在回调返回后才释放
 //      filelist，故我们只【读取】filelist、不释放它（SDL 拥有其所有权）。
@@ -18,11 +32,18 @@
 //         filters: [ {name:"Leno 脚本", pattern:"*.leno"}, {name:"全部", pattern:"*.*"} ],
 //         default_location: "." })
 //
+//   fdlg.showSaveFileDialog(win,
+//       func(Array[string] paths, int filter) { /* 主线程处理结果 */ },
+//       { filters: [ {name:"PNG 图片", pattern:"*.png"} ],
+//         default_location: "C:/Users/me/Desktop",
+//         default_filename: "screenshot.png" })   // 仅 Windows 生效（见 _optDefaultLocation）
+//
 // 回调在主线程返回。若用 win.run() 事件循环，跨线程回调会在每帧 clib 调用后
 // 自动泵送执行（详见 LenoDocsSrc/site/FFI使用指南.html 7.4 跨线程回调），无需额外处理。
 
 import ffi
 import dirs
+import strings
 import "sdl_core.leno" as core          // 只为拿 libPath/libBare（路径算法统一一处）
 import "sdl_window.leno" as wnd
 import "sdl_opts.leno" as dochk    // ★ 2026-10-13：选项对账（本文件原来没接 ✗）
@@ -110,11 +131,47 @@ func _normLocation(string s): string? {
     return dirs.abspath(s)
 }
 
-// 从 opts 取 default_location 并规范化；未设置则返回 null
+// 从 opts 取 default_location（+ 保存对话框的 default_filename）并规范化；
+// 未设置则返回 null。
+//
+// ★ 2026-12-23（实测现场 d:/LenoCode/Screenshot 的"保存"按钮）：
+//   现象：截图后点保存，对话框文件名栏显示 "desktop"（不是 screenshot_时间.png），
+//     点保存生成一个**无后缀**的 "desktop" 文件；手动改名成 desktop.png 才正常。
+//   根因：SDL3 的保存对话框接口没有默认文件名参数，只传 default_location（应用传的是
+//     dirs.join(home, "Desktop")，不以分隔符结尾）⇒ 本仓随包 SDL3.dll 走 Comdlg32
+//     GetSaveFileNameW：lpstrFile 被设成 "C:\Users\xxx\Desktop" ⇒ Windows 把路径最后
+//     一段当**文件名**（"desktop"）显示，对话框停在上一级目录；且 lpstrDefExt 为 NULL，
+//     点保存不会补 .png。
+//   修法（不改 SDL 二进制、不手排 COM ABI；旧/新两种 SDL Windows 路径都成立）：
+//     · Windows + opts.default_filename ⇒ 并成 "目录\文件名" 交给 SDL：
+//         - 旧 Comdlg32 路径：lpstrFile = 完整路径 ⇒ 定位到目录并预填文件名 ✓
+//         - 新 IFileSaveDialog 路径：SDL 自己按最后一个分隔符拆成 SetFolder+SetFileName ✓
+//       （default_filename 只应传裸文件名、不含目录分隔符）
+//     · Windows + 只给目录（且该目录存在）⇒ 补一个尾分隔符 ⇒ SDL 走 lpstrInitialDir，
+//       停在目录本身 ✓（不补的话打开/选文件夹对话框也会把目录名当文件名、停在上一级 —— 同一根因）
+//     · 非 Windows：SDL 只把 default_location 当目录 ⇒ 原样传递（default_filename 不生效）
 func _optDefaultLocation(Dict opts): string? {
     var v = opts.get("default_location", null)
-    if v == null { return null }
-    return _normLocation(v as string)
+    string loc = ""
+    if v != null { loc = _normLocation(v as string) ?? "" }
+    if _os() == "windows" {
+        var fv = opts.get("default_filename", null)
+        string fn = ""
+        if fv != null { fn = fv as string }
+        if fn.len() > 0 {
+            if loc.len() > 0 { return dirs.join(loc, fn) }
+            return fn
+        }
+        if loc.len() > 0 and dirs.is_dir(loc) {
+            if not strings.ends_with(loc, "/") and not strings.ends_with(loc, "\\") {
+                return loc + dirs.sep()
+            }
+        }
+        if loc.len() == 0 { return null }
+        return loc
+    }
+    if loc.len() == 0 { return null }
+    return loc
 }
 
 // 构造 SDL_DialogFileFilter 数组（每项 = {name ptr, pattern ptr}，16 字节）
@@ -201,7 +258,9 @@ export func showOpenFileDialog(Window win, any onResult, Dict opts) {
     lib.SDL_ShowOpenFileDialog(_cb, null, win.getHandle(), filters, nfilters, defPtr, many)
 }
 
-// 保存文件（opts: filters / default_location）
+// 保存文件（opts: filters / default_location / default_filename）
+//   default_filename：预填到文件名栏的裸文件名（不含目录）；★ 2026-12-23 补，仅 Windows
+//   生效（见 _optDefaultLocation 的根因说明）；不传则只定位到 default_location
 export func showSaveFileDialog(Window win, any onResult, Dict opts) {
     if _active { print("[filedialog] BLOCKED: 上一个对话框尚未结束，已忽略本次调用"); return }
     _ensureCb()

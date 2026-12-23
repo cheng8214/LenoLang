@@ -886,6 +886,9 @@ export func pngFileToPixels(string path): Dict { return cap.pngFileToPixels(path
 // 但 **SDL3 入口没转发** ⇒ 应用层写不出来（模块内的相对路径 `import "sdl_filedialog"`
 // 在外部解析不到）。实测：LenoSDL3 自己的示例能跑、外部应用 `import "SDL3"` 后无入口。
 // 回调签名与 sdl_filedialog 一致：func(Array[string] paths, int filter)，取消时 paths 为空。
+// ★ 2026-12-23：showSaveFileDialog 的 opts 新增 `default_filename`（裸文件名，预填保存对话框
+//   文件名栏；Windows 生效）—— 不传时对话框在 Windows 上会把 default_location 目录名显示成
+//   文件名（如 "desktop"）并保存出无后缀文件（详见 sdl_filedialog.leno 的 _optDefaultLocation）。
 export func showOpenFileDialog(Window win, any onResult, Dict opts)   { fdlg.showOpenFileDialog(win, onResult, opts) }
 export func showSaveFileDialog(Window win, any onResult, Dict opts)   { fdlg.showSaveFileDialog(win, onResult, opts) }
 export func showOpenFolderDialog(Window win, any onResult, Dict opts) { fdlg.showOpenFolderDialog(win, onResult, opts) }
