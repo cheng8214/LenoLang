@@ -626,11 +626,21 @@ func _destroyEntry(int i) {
     if ws != null { for ws to w { w.dispose() } }
     var rt = _runRoots[i]
     rt?.dispose()
+    // ★ 2026-12-24 统一销毁契约：窗口级右键菜单条（含默认占位 MenuBar）不在 _runWidgets 里，
+    //   必须在这里按契约 dispose（收起 + 摘层 + 放字体），否则占位菜单永久泄漏
+    if i < _runCtxBar.len() {
+        var ctxB = _runCtxBar[i]
+        if ctxB != null { ctxB.dispose() }
+    }
     if _virtOn(i) {
         Ptr[u8] t = _virtTexOf(i)
         if t != null { _lib.SDL_DestroyTexture(t); _virtSetTex(i, null) }
         return                       // 不碰 SDL 窗口 / 不碰 Renderer / 不递减 _windowCount ✓
     }
+    // ★ 2026-12-24 统一销毁契约 ⑤ 兜底：控件 dispose 完再清窗口残留弹层与捕获区，
+    //   防止漏改的弹层宿主把旧窗口的菜单"滞留"在新窗口上（只能手点才发现 ✗）
+    lyr.purge_window_layers(_runHnds[i])
+    core.dropPopupCaptures(_runWids[i])
     _runRens[i].destroy()
     _lib.SDL_DestroyWindow(_runHnds[i])
     _windowCount -= 1
@@ -1499,6 +1509,7 @@ export struct Window {
                 core.requestRedraw()
                 for widgets to w { w.dispose() }
                 root?.dispose()
+                if ctxBar != null { ctxBar.dispose(); ctxBar = null }
                 _virtDropTex()
                 ok = false
             }
@@ -1506,13 +1517,18 @@ export struct Window {
         }
         if ok {
             // ★ 2026-11-08：先注销本窗口的定时器（必须在 DestroyWindow 之前取 ID）
-            timer.unregisterByWindow(getID())
+            int wid = getID()
+            timer.unregisterByWindow(wid)
             // ★ 2026-11-17：窗口消失是"全局事件" —— 别的窗口可能画着蒙版 / 弹层 / 引用它的东西
             //   ⇒ 必须请求**全脏**（重绘归属按窗口之后，这里不显式置全局就会留下残影 ✗）
             core.requestRedraw()
             // 根销毁：先释放所有控件资源，沿父子树递归清理
             for widgets to w { w.dispose() }
             root?.dispose()
+            if ctxBar != null { ctxBar.dispose(); ctxBar = null }
+            // ★ 2026-12-24 统一弹层销毁契约 ⑤：兜底清掉本窗口残留弹层与捕获区
+            lyr.purge_window_layers(handle)
+            core.dropPopupCaptures(wid)
             _lib.SDL_DestroyWindow(handle); handle = null; ok = false; _windowCount = _windowCount - 1
         }
     }

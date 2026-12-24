@@ -24,6 +24,7 @@ import "sdl_spinbox.leno" as spb
 import "sdl_table.leno" as tbl
 import "sdl_layout.leno" as lay
 import "sdl_menu.leno" as menu
+import "sdl_layer.leno" as lyr     // 统一弹层栈（诊断层数 / 自测销毁契约用）
 import "sdl_tooltip.leno" as tip
 use tip.TipSpan
 import "sdl_toast.leno" as tst       // 轻提示（应用内 toast，2026-10-30）✓
@@ -223,6 +224,9 @@ export func createTable(Dict opts): Table      { return tbl.createTable(opts) }
 //   **不看宿主还在不在** ⇒ 宿主被换页/隐藏后菜单会继续留在屏幕上、还点不动 ✗
 //   传 null = 关掉所有窗口的（应用换页时最省事 ✓）
 export func closeContextMenus(Ptr[u8] hwnd) { menu.closeContextMenus(hwnd) }
+// ★ 2026-12-24：统一弹层销毁契约的诊断口（自测断言"销毁没泄漏/没滞留"用；见 sdl_layer 文件头）
+export func layerCount(): int { return lyr.layer_count() }
+export func openLayerCount(): int { return lyr.open_layer_count() }
 @optkeys(["bar_color:color", "bg_color:color", "border:bool", "border_alpha:int", "border_color:color", "content_h:float",
           "content_w:float", "enabled:bool", "fit_h:bool", "fit_w:bool", "h:num", "radius:num", "smooth:bool", "step:float", "visible:bool",
           "w:num", "x:num", "y:num", "bar_auto_hide:bool", "bar_hover_color:color", "bar_w:float",

@@ -180,6 +180,7 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     // 嵌入式 MenuBar 专用引用（用于 renderPopup 转发）
     pri MenuBar? embeddedMenu = null
     pri bool centerIsMenu = false
+    pri bool _disposed = false     // ★ 2026-12-24：dispose 幂等（统一销毁契约）
 
     // 按钮可见性
     pri bool showMinimize = true
@@ -328,6 +329,8 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     // 自动去掉系统标题栏边框，恢复缩放能力，并修正最大化状态
     func set_window_handle(Ptr[u8] handle) {
         winHandle = handle
+        // ★ 2026-12-24：嵌入菜单同步窗口句柄 —— 否则它的弹层 layer_match 恒走 null 兜底（跨窗口串画）
+        if embeddedMenu != null { embeddedMenu.setWindowHandle(handle) }
         if not borderlessApplied and handle != null {
             // 1. 去掉系统标题栏边框
             core.lib().SDL_SetWindowBordered(handle, false)
@@ -362,7 +365,11 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     //   ⇒ 想"隐藏自绘标题栏"（全屏、无边框模式）只能删控件重建 ✗ 补齐 ✓
     func get_x(): float { return x }
     func get_y(): float { return y }
-    func set_visible(bool v) { visible = v }     // 没补 enabled：窗口标题栏"禁用"没有语义
+    func set_visible(bool v) {
+        visible = v
+        // ★ 2026-12-24 统一弹层契约 ③：标题栏隐藏 ⇒ 它嵌入的菜单下拉也必须收起
+        if not v and embeddedMenu != null { embeddedMenu.close() }
+    }     // 没补 enabled：窗口标题栏"禁用"没有语义
     // ★ 2026-12-07：命中路由要据此跳过隐藏的标题栏（visible=false 时不能再吃点击）
     func is_visible(): bool { return visible }
     func is_hover(): bool { return hover }
@@ -1251,9 +1258,13 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
     // ★ 专用方法：设置嵌入的 MenuBar（相比通用 set_center_widget，
     //   这个方法会额外处理 renderPopup 转发，确保下拉菜单能正常弹出）
     func set_center_menu(MenuBar bar) {
+        // ★ 2026-12-24 统一销毁契约：重复设置时旧嵌入菜单必须销毁（close + remove_layer），
+        //   否则旧 MenuBar 永久留在弹层栈（栈里越积越多，换主题/重建窗口后还会画出来）
+        if embeddedMenu != null and embeddedMenu != bar { embeddedMenu.dispose() }
         centerWidget = bar as Widget
         embeddedMenu = bar
         centerIsMenu = true
+        if winHandle != null { bar.setWindowHandle(winHandle) }   // 先绑句柄 ⇒ 弹层按窗口隔离
         // ★ 2026-12-08：嵌入菜单也进统一弹层栈（窗口不再为 TitleBar 单独补画一遍）
         lyr.add_layer(bar)
         core.markFrameRedraw()
@@ -1386,7 +1397,17 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
 
     // ★ 设置中间控件（VS Code 风格：在标题和按钮之间插入自定义控件）
     //   传入 null 可移除中间控件
-    func set_center_widget(Widget? widget) { centerWidget = widget; core.markFrameRedraw() }
+    func set_center_widget(Widget? widget) {
+        // ★ 2026-12-24：换掉中间控件时，旧的嵌入菜单要按统一弹层契约销毁（close + 摘层），
+        //   否则旧 MenuBar 留在全局弹层栈里继续被绘制/泄漏字体（TitleBar 是它唯一持有者）
+        if embeddedMenu != null {
+            embeddedMenu.dispose()
+            embeddedMenu = null
+            centerIsMenu = false
+        }
+        centerWidget = widget
+        core.markFrameRedraw()
+    }
     func get_center_widget(): Widget? { return centerWidget }
 
     // 设置背景色
@@ -1490,6 +1511,18 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
 
     // ==================== 释放资源 ====================
     func dispose() {
+        if _disposed { return }
+        _disposed = true
+        // ★ 2026-12-24 统一弹层/控件销毁契约 ④：
+        //   embeddedMenu 不在窗口布局子列表里，是 TitleBar 独占持有的子控件 ⇒ 必须在这里销毁；
+        //   以前漏了它：主题切换销毁旧窗口后旧 MenuBar 留在弹层栈里，若切换前菜单正开着
+        //   （点"深色主题"正是菜单项），open 状态+层还在 ⇒ 菜单会滞留在新窗口上 ✗
+        if embeddedMenu != null {
+            embeddedMenu.dispose()
+            embeddedMenu = null
+        }
+        centerWidget = null
+        centerIsMenu = false
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         releaseTex(texMin); releaseTex(texMax)
         releaseTex(texRestore); releaseTex(texClose)

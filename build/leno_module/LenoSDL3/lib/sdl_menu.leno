@@ -249,6 +249,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     pri string orient = "horizontal"         // 布局方向："horizontal" 顶部栏 / "vertical" 左侧栏
     pri string textAlign = ""                    // 顶级标题对齐："left" / "center" / "right"
     bool enabled = true, visible = true, _loaded = false
+    pri bool _disposed = false     // ★ 2026-12-24：dispose 幂等（统一弹层销毁契约 ②）
     pri bool transparent = false             // 透明背景（不画菜单栏背景）
     pri bool autoWidth = false               // 自动根据内容计算宽度
     pri func(string, string):void onSelect
@@ -347,8 +348,14 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
 
     // ==================== 设置方法 ====================
     func on_select(func(string, string):void cb) { onSelect = cb }
-    func set_enabled(bool e) { enabled = e }
-    func set_visible(bool v) { visible = v }
+    func set_enabled(bool e) {
+        enabled = e
+        if not e { close() }   // ★ 2026-12-24 契约 ③：禁用即收起菜单
+    }
+    func set_visible(bool v) {
+        visible = v
+        if not v { close() }   // ★ 契约 ③：隐藏宿主必须收起菜单（否则层栈仍按 isOpen 画在窗口上）
+    }
     func is_visible(): bool { return visible }
     func set_font_size(float s) {
         _fontSize = s
@@ -415,7 +422,7 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     func layer_match(Ptr[u8] hwnd): bool { return winHnd == null or winHnd == hwnd }
     func layer_frame(int ww, int wh) { setWindowSize(ww, wh) }
     func layer_prio(): int { return _layerPrio }
-    func layer_open(): bool { return isOpen() }
+    func layer_open(): bool { return isOpen() and visible and enabled }
     func layer_draw(Renderer r) { renderPopup(r) }
     func layer_close() { close() }
     // 捕获区 = 下拉 + 子菜单飞出 的包围盒（统一由弹层栈登记）
@@ -1072,15 +1079,15 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
     }
 
     func dispose() {
-        lyr.remove_layer(self)
+        if _disposed { return }
+        _disposed = true
+        // ★ 2026-12-24 统一弹层销毁契约（sdl_layer 文件头 ②）：
+        //   dispose_layer 内部先 close()（清 open/活动菜单）再 remove_layer；
+        //   原来先 remove 再 close —— 若此刻正开着，状态与栈顺序不一致，留下"菜单滞留"隐患。
+        lyr.dispose_layer(self)
         if _font != null and _font.ok { fnt.releaseFont(_font) }
         _font = null
         free_img_cache()
-        // ★ 先**真关**再摘除：原来只 `_clearActiveMenu` + 摘注册，若此刻正开着，
-        //   `open` 仍非 -1，万一还留在登记表里就会被下一帧照画（表现为"切页后菜单滞留"✗）
-        close()
-        _clearActiveMenu(self)
-        // 已在 dispose 开头 lyr.remove_layer(self) 摘除
     }
 
 // ==================== 运行时主题切换 ====================

@@ -66,6 +66,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     pri func(int):void onChange
     pri func(string):void onEnter     // 可编辑模式：回车回调
     pri Ptr[u8]? winHnd            // 所属窗口句柄：下拉层按窗口隔离绘制；面板/Tab 嵌套未拿到句柄则为 null
+    pri bool _disposed = false     // ★ 2026-12-24：dispose 幂等（契约 ②）；重复 dispose 直接返回
     // ===== 可编辑模式 =====
     pri bool editable = false       // 是否可编辑（内嵌 Edit 控件）
     // ★ 2026-10-27：外框圆角与内边距可配（原来写死 6 / 4）——
@@ -303,8 +304,14 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func set_image_gap(float g)  { imgGap = g }
     func add_item(string s)           { items.add(s) }
     func clear()                      { items = []; itemImages = []; sel = -1; open = false; scroll = 0.0; phys.kill(); hover = -1 }
-    func set_enabled(bool e)          { enabled = e }
-    func set_visible(bool v)           { visible = v }
+    func set_enabled(bool e) {
+        enabled = e
+        if not e { close() }   // ★ 2026-12-24 契约 ③：禁用宿主必须收起弹层（不能留在层栈上悬着）
+    }
+    func set_visible(bool v) {
+        visible = v
+        if not v { close() }   // ★ 契约 ③：隐藏宿主必须收起弹层
+    }
     func is_visible(): bool           { return visible }
     func set_font_size(float s)       { _fontSize = s; if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null }
     func get_x(): float               { return x }
@@ -329,7 +336,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func layer_match(Ptr[u8] hwnd): bool { return winHnd == null or winHnd == hwnd }
     func layer_frame(int ww, int wh) { setWindowSize(ww, wh) }
     func layer_prio(): int { return 100 }
-    func layer_open(): bool { return open }
+    func layer_open(): bool { return open and visible and enabled }
     func layer_draw(Renderer r) { renderPopup(r) }
     func layer_close() { if open { close() } }
     func layer_rect(): Array[float] { if not open { return [] } return popup_rect() }
@@ -907,10 +914,15 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     }
 
     func dispose() {
+        if _disposed { return }
+        _disposed = true
+        // ★ 2026-12-24 统一弹层销毁契约（见 sdl_layer 文件头 ②）：
+        //   先 dispose_layer 收起（清 open 状态）再从弹层栈摘除。原来只 remove_layer，
+        //   若此刻正展开，open 仍为 true；一旦别处再画/复用就会残留。
+        lyr.dispose_layer(self)
         if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
         edit?.dispose()
         free_img_cache()         // 释放图标纹理缓存
-        lyr.remove_layer(self)   // 从统一弹层栈摘除自身，避免窗口销毁后悬空引用累积
     }
 
 // ==================== 运行时主题切换 ====================

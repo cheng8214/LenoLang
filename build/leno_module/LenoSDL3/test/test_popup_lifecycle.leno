@@ -1,0 +1,124 @@
+// test_popup_lifecycle.leno —— 弹层/控件销毁统一契约回归（2026-12-24）
+//
+// 契约（详见 lib/sdl_layer.leno 文件头）：
+//   ① 弹层宿主（ComboBox / MenuBar）登记进统一弹层栈；
+//   ② 宿主 dispose() 必须先 dispose_layer（关闭 + 摘层），且幂等；
+//   ③ 宿主 set_visible(false)/set_enabled(false) 立即收起弹层；
+//   ④ 容器销毁递归销毁其子控件（含 TitleBar 的 embeddedMenu）；
+//   ⑤ 窗口销毁兜底清掉本窗口残留层与捕获区。
+//
+// 这类"菜单/下拉滞留、旧窗口菜单飘在新窗口上"的交互 bug 很容易漏到手点才发现，
+// 这里全部程序化打开/销毁并断言层数归零（无需人工点击）。
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_popup_lifecycle.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, ComboBox, MenuBar, TitleBar, VBox, Edit)
+import "../lib/sdl_menu.leno" as menulib
+import "../lib/sdl_layer.leno" as lyr
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+func run_checks(Window win) {
+    int base = lyr.layer_count()
+    check(base == 0 and lyr.open_layer_count() == 0, "初始无残留弹层（层数 " + _str(base) + "）")
+
+    // ① ComboBox：隐藏/禁用/销毁都立即收起并摘层
+    ComboBox cb = win.addComboBox({x: 20, y: 40, w: 200, h: 30, items: ["甲", "乙", "丙"]})
+    int lc0 = lyr.layer_count()
+    cb.open_list()
+    check(cb.isOpen() and lyr.open_layer_count() == 1, "① ComboBox 展开后进入弹层栈")
+    cb.set_visible(false)
+    check(not cb.isOpen() and lyr.open_layer_count() == 0, "① set_visible(false) 立即收起下拉")
+    cb.set_visible(true)
+    cb.open_list()
+    cb.set_enabled(false)
+    check(not cb.isOpen(), "① set_enabled(false) 立即收起下拉")
+    cb.set_enabled(true)
+    cb.open_list()
+    cb.dispose()
+    check(not cb.isOpen(), "① dispose() 后 open=false")
+    check(lyr.layer_count() == lc0 - 1 and lyr.open_layer_count() == 0, "① dispose() 从弹层栈摘除")
+
+    // ② MenuBar 右键菜单
+    MenuBar bar = win.addMenuBar({x: 0, y: 0, w: 640, h: 28, font_size: 13})
+    int ctx = bar.addContextMenu("ctx")
+    bar.addContextItem(ctx, {label: "复制", shortcut: "Ctrl+C"})
+    bar.addContextItem(ctx, {label: "粘贴"})
+    int lc1 = lyr.layer_count()
+    bar.openContext(ctx, 80.0, 100.0)
+    check(bar.isOpen() and lyr.open_layer_count() == 1, "② MenuBar 右键菜单打开")
+    bar.set_visible(false)
+    check(not bar.isOpen() and lyr.open_layer_count() == 0, "② set_visible(false) 收起菜单")
+    bar.set_visible(true)
+    bar.openContext(ctx, 80.0, 100.0)
+    bar.dispose()
+    check(not bar.isOpen() and lyr.layer_count() == lc1 - 1, "② MenuBar.dispose 收起并摘层")
+
+    // ③ TitleBar 嵌入 MenuBar：TitleBar 销毁必须带走它（原来漏了 ⇒ 旧窗口菜单滞留）
+    TitleBar tb = SDL3.createTitleBar({w: 640, h: 32, font_size: 13})
+    MenuBar tmenu = menulib.createMenuBar({x: 0, y: 0, w: 640, h: 32, font_size: 13})
+    int mi = tmenu.addMenu("文件")
+    tmenu.addItem(mi, {label: "退出", id: "exit"})
+    tb.set_center_menu(tmenu)
+    int lc2 = lyr.layer_count()
+    tmenu.open_menu(mi)
+    check(tmenu.isOpen() and lyr.open_layer_count() == 1, "③ TitleBar 嵌入菜单打开")
+    tb.dispose()
+    check(not tmenu.isOpen(), "③ TitleBar.dispose 收起嵌入菜单")
+    check(lyr.layer_count() == lc2 - 1 and lyr.open_layer_count() == 0, "③ TitleBar.dispose 摘除嵌入菜单层（不滞留/不泄漏）")
+
+    // ④ 容器 reset() 递归销毁子控件：嵌套在 VBox 里的 ComboBox 也必须收起
+    VBox col = SDL3.createVBox({x: 20, y: 120, w: 220, h: 140, pad_x: 4, pad_y: 4, spacing: 6})
+    ComboBox cb2 = SDL3.createComboBox({w: 200, h: 28, items: ["X", "Y"]})
+    col.add(cb2, {basis: 28, shrink: 0, align: 3})
+    win.add(col)
+    int lc3 = lyr.layer_count()
+    cb2.open_list()
+    check(cb2.isOpen(), "④ 嵌套 ComboBox 打开")
+    col.reset()
+    check(not cb2.isOpen() and lyr.layer_count() == lc3 - 1 and lyr.open_layer_count() == 0,
+          "④ 容器 reset() 销毁子控件 ⇒ 弹层按契约关闭并摘层")
+
+    // ⑤ Edit 自带右键菜单：Edit.dispose 必须关闭并摘层
+    Edit ed = win.addEdit({text: "右键我", x: 20, y: 300, w: 240, h: 34})
+    var cmv = ed.get_context_menu()
+    if cmv is MenuBar => cm {
+        int lc4 = lyr.layer_count()
+        cm.openContext(ed.get_context_menu_handle(), 60.0, 310.0)
+        check(ed.isContextMenuOpen() and lyr.open_layer_count() == 1, "⑤ Edit 右键菜单打开")
+        ed.dispose()
+        check(not ed.isContextMenuOpen(), "⑤ Edit.dispose 关闭右键菜单")
+        check(lyr.layer_count() == lc4 - 1 and lyr.open_layer_count() == 0, "⑤ Edit.dispose 摘除右键菜单层")
+    } else {
+        check(false, "⑤ 取不到 Edit 的内嵌菜单")
+    }
+
+    print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "popup lifecycle test", w: 640, h: 420})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+    win.addTimerOnce(150, func() {
+        run_checks(win)
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(8000, func() {
+        check(false, "8 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) { })
+}
