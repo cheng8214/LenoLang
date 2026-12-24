@@ -1,0 +1,115 @@
+// test_multiwin_focus.leno —— 多窗口焦点隔离（模态对话框里的 Edit 能收键/字）
+//
+// 背景（2026-12-24，Aria「新建歌单」对话框实测：弹窗里所有 Edit 一个字都打不进）：
+//   · 事件循环只跑在「开启主循环的那个窗口」（主窗口）的 run() 里；
+//   · 焦点链状态（focusRef 等）与 `_focusables()` 原来挂在 Window **实例字段**上 ⇒
+//     弹窗事件到来时读的仍是主窗口的焦点与主窗口的控件树
+//     （实测日志：fwEdit=false、nFocus=31 全是主窗口控件）⇒ 弹窗的 TEXT_INPUT 被投给了
+//     主窗口的焦点控件，弹窗 Edit 永远收不到 ✗。
+//   修复：焦点状态按 wid 存模块级表；链/命中/投递一律按事件所属窗口 wid 取树。
+//
+// 本测试钉住：
+//   ① 主窗口先有焦点控件（点过主窗口 Edit）⇒ 打开模态弹窗、点弹窗 Edit 能聚焦它
+//   ② TEXT_INPUT 进弹窗 Edit，不漏进主窗口 Edit
+//   ③ 弹窗里 Tab 换焦点只在弹窗内移动（到弹窗第二个 Edit）
+//   ④ 弹窗第二个 Edit 能收 TEXT_INPUT + BACKSPACE（键事件也按弹窗焦点投递）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_multiwin_focus.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, Edit, Button, VBox, Scancode)
+
+int gFail = 0
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    SDL3.ttfInit()
+    SDL3.setTheme(SDL3.darkTheme())
+    var win = SDL3.createWindow({title: "multiwin main", w: 520, h: 300})
+    if not win.ok { print("[FAIL] 主窗口创建失败\n"); return }
+    int mwid = win.getID()
+
+    var mroot = SDL3.createVBox({x: 0, y: 0, w: 520, h: 300, pad_x: 16, pad_y: 16, spacing: 8})
+    win.setRoot(mroot)
+    Edit mEd = SDL3.createEdit({text: "", w: 460, h: 36, font_size: 13, pad_x: 12.0, radius: 8})
+    mroot.add(mEd, {grow: 0, shrink: 0, basis: 36, align: 3})
+
+    // 弹窗里的两个 Edit（用盒子带回：局部只在建窗回调里，后续回调按模块级数组/闭包捕获读）
+    Array[Edit] dEds = []
+    Array[Window] dWins = []
+    Array[int] dIds = [0]
+
+    // ① 先让主窗口有焦点控件（点主窗口 Edit：旧实现在此之后弹窗键盘就全歪了）
+    win.addTimerOnce(400, func() { SDL3.testClickAt(mwid, 100.0, 34.0) })
+    win.addTimerOnce(700, func() {
+        check(mEd.is_focused(), "① 主窗口 Edit 聚焦（前置：焦点链非空）")
+    })
+
+    // 建模态弹窗：标题栏 + 两个 Edit（弹窗内坐标 y 从 tbH 起）
+    int tbH = SDL3.DIALOG_TB_H
+    win.addTimerOnce(900, func() {
+        var dlg = SDL3.createDialogWindow({title: "multiwin dlg", w: 420, h: tbH + 220})
+        var tb = SDL3.dialogTitleBar(dlg, "multiwin dlg")
+        var droot = SDL3.createVBox({x: 0, y: 0, w: 420, h: 220, pad_x: 20, pad_y: 16, spacing: 8})
+        dlg.setRootAt(droot, 0, tb.get_h())
+        Edit ed1 = SDL3.createEdit({text: "", w: 380, h: 36, font_size: 13, pad_x: 12.0, radius: 8})
+        Edit ed2 = SDL3.createEdit({text: "", w: 380, h: 36, font_size: 13, pad_x: 12.0, radius: 8})
+        droot.add(ed1, {grow: 0, shrink: 0, basis: 36, align: 3})
+        droot.add(ed2, {grow: 0, shrink: 0, basis: 36, align: 3})
+        dEds.add(ed1); dEds.add(ed2); dWins.add(dlg); dIds[0] = dlg.getID()
+        SDL3.runModal(dlg,
+            func(Event ev): bool {
+                if ev.isQuit() { return false }
+                if ev.isWindowClose() { return false }
+                return true
+            },
+            func(Renderer r) { SDL3.dialogFramePaint(r, 420, tbH + 220) })
+    })
+
+    // 点弹窗第一个 Edit（弹窗坐标：root y=tbH + pad 16 + 18）
+    win.addTimerOnce(1400, func() {
+        SDL3.testClickAt(dIds[0], 200.0, _float(tbH) + 16.0 + 18.0)
+    })
+    win.addTimerOnce(1700, func() {
+        if dEds.len() >= 2 {
+            check(dEds[0].is_focused(), "① 点弹窗 Edit ⇒ 弹窗自己的焦点链聚焦它（不被主窗抢）")
+            check(mEd.get_text() == "", "② 主窗口 Edit 仍为空")
+        }
+        SDL3.testTextInput(dIds[0], "ab")
+    })
+    win.addTimerOnce(2000, func() {
+        if dEds.len() >= 2 {
+            check(dEds[0].get_text() == "ab", "② 弹窗 Edit 收到 TEXT_INPUT（实际 '" + dEds[0].get_text() + "'）")
+            check(mEd.get_text() == "", "② 文本不漏进主窗口 Edit（实际 '" + mEd.get_text() + "'）")
+        }
+        SDL3.testKeyDown(dIds[0], Scancode.TAB)
+    })
+    win.addTimerOnce(2300, func() {
+        if dEds.len() >= 2 {
+            check(dEds[1].is_focused() and not dEds[0].is_focused(),
+                  "③ 弹窗内 Tab 换焦点（落到第二个 Edit，且第一个失焦）")
+        }
+        SDL3.testTextInput(dIds[0], "XY")
+    })
+    win.addTimerOnce(2600, func() { SDL3.testKeyDown(dIds[0], Scancode.BACKSPACE) })
+    win.addTimerOnce(2900, func() {
+        if dEds.len() >= 2 {
+            check(dEds[1].get_text() == "X", "④ 第二个 Edit：输入 XY + 退格 ⇒ 'X'（实际 '" + dEds[1].get_text() + "'）")
+            check(dEds[0].get_text() == "ab", "④ 第一个 Edit 不受影响（实际 '" + dEds[0].get_text() + "'）")
+        }
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(5000, func() {
+        check(false, "5 秒内没跑完 ✗")
+        SDL3.requestExit()
+    })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#141821FF) })
+}

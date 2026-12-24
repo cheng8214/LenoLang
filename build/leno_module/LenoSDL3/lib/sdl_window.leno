@@ -622,6 +622,7 @@ func _escTop(int wid): OverlayDialog? {
 //   为什么必须收敛到一处：虚拟子窗口的 `handle` / `Renderer` 都是**父窗口的**
 //   ⇒ 照原样 `SDL_DestroyWindow(_runHnds[i])` 会把主窗口炸掉 ✗（4 处各改一遍极容易漏 ✓）
 func _destroyEntry(int i) {
+    if i >= 0 and i < _runWids.len() { _focDrop(_runWids[i]) }   // ★ 2026-12-24：按窗口的焦点状态一并销毁
     var ws = _runWidgets[i]
     if ws != null { for ws to w { w.dispose() } }
     var rt = _runRoots[i]
@@ -825,6 +826,60 @@ export func modalParentHandle(int wid): Ptr[u8] {
 
 // ★ 2026-11-29：模态框 z 序由 **OS 拥有者关系** 保证（见 sdl_dialog.runModal 的说明）。
 //   这里只留一个"孤儿抬起"守卫：模态框收到没有配对的 up 就丢掉（按下落在别的窗口上时会出现 ✓）
+// ★ 2026-12-24 反哺（Aria「新建歌单」对话框里 Edit 一个字都打不进）：
+//   **焦点链状态必须按窗口存**，不能挂在 Window 实例字段上。
+//   为什么：事件循环只跑在「开启主循环的那个窗口」（主窗口）的 run() 里；对弹窗/第二个窗口的事件，
+//   run() 里的 `this` 仍是主窗口 ⇒ 原来的 `this.focusRef` 存的是**主窗口**的焦点，
+//   `this._focusables()` / `_hitFocusables()` 收的也是**主窗口**的树（实测：弹窗里点 Edit 后
+//   fwEdit=false、nFocus=31 全是主窗口的控件）⇒ 弹窗的 TEXT_INPUT 按主窗口的焦点控件投递，
+//   弹窗 Edit 永远收不到 ✓ 修复：focusRef / _prevFocus / 浮层焦点恢复点全部按 wid 存在模块级表里，
+//   链收集按 wid 从 `_runWidgets/_runRoots` 取那个窗口自己的控件树（与 `_runWids` 同一套注册表）。
+Array[int]     _focWids   = []
+Array[Widget?] _focRefs   = []     // 当前焦点控件（身份）
+Array[Widget?] _focPrevs  = []     // 上一轮真正持有焦点的控件（掉出链时补 blur）
+Array[Widget?] _focBefore = []     // 打开浮层前的焦点（关闭时恢复）
+Array[bool]    _focSaved  = []     // 是否已记过 _focBefore
+func _focIdx(int wid): int {
+    for _focWids.len() to i { if _focWids[i] == wid { return i } }
+    return -1
+}
+func _focIx(int wid): int {
+    int i = _focIdx(wid)
+    if i >= 0 { return i }
+    _focWids.add(wid); _focRefs.add(null); _focPrevs.add(null)
+    _focBefore.add(null); _focSaved.add(false)
+    return _focWids.len() - 1
+}
+func _focRefOf(int wid): Widget? {
+    int i = _focIdx(wid)
+    if i < 0 { return null }
+    return _focRefs[i]
+}
+func _setFocRef(int wid, Widget? w) { _focRefs[_focIx(wid)] = w }
+func _focPrevOf(int wid): Widget? {
+    int i = _focIdx(wid)
+    if i < 0 { return null }
+    return _focPrevs[i]
+}
+func _setFocPrev(int wid, Widget? w) { _focPrevs[_focIx(wid)] = w }
+func _focBeforeOf(int wid): Widget? {
+    int i = _focIdx(wid)
+    if i < 0 { return null }
+    return _focBefore[i]
+}
+func _setFocBefore(int wid, Widget? w) { _focBefore[_focIx(wid)] = w }
+func _focSavedOf(int wid): bool {
+    int i = _focIdx(wid)
+    if i < 0 { return false }
+    return _focSaved[i]
+}
+func _setFocSaved(int wid, bool b) { _focSaved[_focIx(wid)] = b }
+func _focDrop(int wid) {
+    int i = _focIdx(wid)
+    if i < 0 { return }
+    _focWids.remove(i); _focRefs.remove(i); _focPrevs.remove(i)
+    _focBefore.remove(i); _focSaved.remove(i)
+}
 var _modalDownSeen = false   // 模态框本次是否收到过按下（用于丢弃没有配对的抬起 ✓）
 var _modalHoverDirty = false // 是否已经给模态框补发过"指针离开"（见 `_pushHoverClear` ✓）
 
@@ -994,6 +1049,27 @@ export func testKeyDown(int wid, int scancode, int mod = 0): bool {
     e.key.windowID = wid
     e.key.scancode = scancode
     e.key.mod = mod
+    bool r = _lib.SDL_PushEvent(e)
+    e.free()
+    return r
+}
+
+// ★ 2026-12-24：注入一条**文本输入**事件（自测用 ✓）——
+//   补它的原因：多窗口焦点隔离（弹窗 Edit 能收字）只能靠 TEXT_INPUT 验，
+//   原来的 testKeyDown 只发 KEY_DOWN（Edit 的字符来自 TEXT_INPUT，不来自按键）✗
+//   ⚠ `SDL_TextInputEvent.text` 是**指针**：SDL_PushEvent 只拷贝结构体、不拷贝字符串，
+//     所以字符串缓冲要留到下一帧 poll 之后 ⇒ 存进 `_testTxtBufs` 不释放（测试用途，量很小 ✓）
+Array[Ptr[u8]] _testTxtBufs = []
+export func testTextInput(int wid, string text): bool {
+    var e = SDL_Event.malloc()
+    e.text.type = core.EventType.TEXT_INPUT
+    e.text.timestamp = 0
+    e.text.windowID = wid
+    Ptr[u8] buf = ffi.malloc(text.len() + 1)
+    ffi.memset(buf, 0, text.len() + 1)
+    ffi.write_string(buf, 0, text)
+    _testTxtBufs.add(buf)
+    e.text.text = buf
     bool r = _lib.SDL_PushEvent(e)
     e.free()
     return r
@@ -1701,15 +1777,16 @@ export struct Window {
                 clear_modal_of(d)      // 按控件撤：嵌套时别把下面那层的模态也弹掉 ✗
                 // ★ 2026-12-06：**最外层**浮层关闭 ⇒ 焦点恢复到打开前的控件（它还在链里才恢复）。
                 //   嵌套时内层关闭不恢复（外层还开着，焦点应留在浮层里）。
-                if _moTopIdx(getID()) < 0 and _focusSaved {
-                    var prev = _focusBeforeModal
-                    _focusBeforeModal = null
-                    _focusSaved = false
+                int owid = getID()
+                if _moTopIdx(owid) < 0 and _focSavedOf(owid) {
+                    var prev = _focBeforeOf(owid)
+                    _setFocBefore(owid, null)
+                    _setFocSaved(owid, false)
                     if prev != null {
-                        Array[Widget] fs = _focusables()
+                        Array[Widget] fs = _focusables(owid)
                         if _inList(fs, prev) {
-                            focusRef = prev
-                            _applyFocus(fs)
+                            _setFocRef(owid, prev)
+                            _applyFocus(owid, fs)
                             core.requestRedraw()
                         }
                     }
@@ -1718,9 +1795,10 @@ export struct Window {
             }
             if op == 1 {
                 // 打开浮层：先记住原来的焦点（只记最外层那次），再统一清空背景焦点
-                if not _focusSaved {
-                    _focusBeforeModal = focusRef
-                    _focusSaved = true
+                int owid = getID()
+                if not _focSavedOf(owid) {
+                    _setFocBefore(owid, _focRefOf(owid))
+                    _setFocSaved(owid, true)
                 }
                 clear_focus()
             }
@@ -1784,12 +1862,9 @@ export struct Window {
     //     为什么：`_focusables()` 每次现算 —— 控件增删 / 切页 / 浮层开关都会让长度与顺序变，
     //     旧下标会静默指向**另一个控件**（键盘投错，而且没有报错可查 ✗）。
     //     现在身份对不上 = 当作"焦点已失效"（不截胡、不投递），绝不错投 ✓
-    pri Widget? focusRef = null
-    // ★ 2026-12-07：上一轮真正持有焦点的控件 —— 用于"它掉出焦点链（被隐藏/销毁）时补 blur"
-    pri Widget? _prevFocus = null
-    // 打开浮层对话框前的焦点（关闭时恢复；见 addOverlayDialog 的钩子）
-    pri Widget? _focusBeforeModal = null
-    pri bool _focusSaved = false
+    // ★ 2026-12-24：焦点状态不在实例字段里 —— 按窗口 wid 存在模块级 `_focWids/_focRefs/…`
+    //   （见文件上方"焦点链状态必须按窗口存"的说明：事件循环跑在主窗口实例里，
+    //    实例字段会让弹窗/第二窗口的事件拿到主窗口的焦点与控件树 ✗）
     // ★ 2026-12-06：顶层指针捕获（root + _widgets 也走命中路由；与容器的 KidCapture 同构）
     pri route.KidCapture topCap
 
@@ -1811,17 +1886,29 @@ export struct Window {
     //     ⇒ 顺带把**根布局 `root`** 也纳入（原来连它都不扫 ✗ —— 走 `setRoot` 的应用里
     //       所有控件都不在链条里 ✓）
     //   ⚠ 去重：同一个控件可能既在 `widgets`、又在某容器子树里 ⇒ 不去重会"两次 Tab 停靠"✗
-    pri func _focusables(): Array[Widget] {
+    //   ★ 2026-12-24：按 wid 取**该窗口自己的**控件树（`_runWidgets/_runRoots` 注册表）——
+    //     `this` 是开循环的主窗口实例，弹窗事件的焦点链不能用主窗口的 `this.widgets/root` ✗
+    //     未注册（run 之前）时才退回本对象的树 ✓
+    pri func _focusables(int wid): Array[Widget] {
         Array[Widget] r = []
         // ★ 2026-11-29：**控件级模态打开时焦点链只收它的子树**（浮层对话框就是靠这条分层）
         //   否则 Tab / Shift+Tab 会在浮层与后台控件之间来回跳（键盘已经只发给浮层了，
         //   焦点却跑到后台的按钮上 ⇒ 回车激活的是被遮住的控件 ✗）
-        var mw = _moTopWidget(getID())
+        var mw = _moTopWidget(wid)
         if mw is Widget {
             _collectFocus(mw, r)
             return r
         }
-        for widgets.len() to i { _collectFocus(widgets[i], r) }   // ★ 隐藏控件在 _collectFocus 内部跳过
+        for _runWids.len() to i {
+            if _runWids[i] == wid {
+                var ws = _runWidgets[i]
+                for ws.len() to k { _collectFocus(ws[k], r) }   // ★ 隐藏控件在 _collectFocus 内部跳过
+                var rt = _runRoots[i]
+                if rt is Widget { _collectFocus(rt, r) }
+                return r
+            }
+        }
+        for widgets.len() to i { _collectFocus(widgets[i], r) }
         if root != null { _collectFocus(root, r) }
         return r
     }
@@ -1832,12 +1919,21 @@ export struct Window {
     //   （widgets → root）命中时"后出现的 root 编辑器"反而胜出 ⇒ 点浮层输入框后窗口焦点仍在
     //   编辑器，键盘（只投 focusRef）继续往代码区打字 ✗
     //   ⚠ 不要直接改 `_focusables()` 的顺序：那是 Tab 的遍历顺序（注册顺序），语义不同。
-    pri func _hitFocusables(): Array[Widget] {
+    pri func _hitFocusables(int wid): Array[Widget] {
         Array[Widget] r = []
-        var mw = _moTopWidget(getID())
+        var mw = _moTopWidget(wid)
         if mw is Widget {
             _collectFocus(mw, r)
             return r
+        }
+        for _runWids.len() to i {
+            if _runWids[i] == wid {
+                var rt = _runRoots[i]
+                if rt is Widget { _collectFocus(rt, r) }
+                var ws = _runWidgets[i]
+                for ws.len() to k { _collectFocus(ws[k], r) }
+                return r
+            }
         }
         if root != null { _collectFocus(root, r) }
         for widgets.len() to i { _collectFocus(widgets[i], r) }
@@ -1957,10 +2053,10 @@ export struct Window {
     //   以前 focusIdx 只由 Tab 更新 ⇒ 点进另一个 Edit 后，原来的 Edit 仍是 focused（键盘是广播的
     //   ⇒ 两边一起收字符）。这里复用现成的 `_focusables()`（含容器下钻 + 弹层分层）一次性刷成
     //   "只有一个聚焦"。只认实现了 HitTest 的控件；点在非可聚焦区域时保持现有焦点（同桌面惯例）。
-    pri func _syncFocusAt(float mx, float my) {
+    pri func _syncFocusAt(int wid, float mx, float my) {
         // ★ 2026-12-08：用命中顺序（root 在下、widgets 在上），与鼠标路由同口径 ——
         //   用 Tab 顺序（`_focusables`）会让 root 里的编辑器盖过非模态浮层的输入框 ✗
-        Array[Widget] fs = _hitFocusables()
+        Array[Widget] fs = _hitFocusables(wid)
         int hit = -1
         for fs.len() to i {
             var w = fs[i]
@@ -1968,12 +2064,12 @@ export struct Window {
                 if h.contains(mx, my) { hit = i }   // 后出现的（更深 / 更上层）优先
             }
         }
-        var cur = focusRef
+        var cur = _focRefOf(wid)
         if hit < 0 {
             // 点在非可聚焦区域：保持现有焦点（桌面惯例）；但焦点控件已经不在链里 ⇒ 清掉
             if cur != null and not _inList(fs, cur) {
-                focusRef = null
-                _applyFocus(fs)
+                _setFocRef(wid, null)
+                _applyFocus(wid, fs)
                 core.requestRedraw()
             }
             return
@@ -1985,17 +2081,17 @@ export struct Window {
         //   「窗口以为焦点在 A、而实际 B 仍处于 focused=true」的错位态；
         //   此时点 A 命中 cur == target 提前 return，B 的 focused 没人清 ⇒
         //   键盘广播时 A、B 两个 Edit 一起收字符 ✗
-        if cur != null and cur == target { _applyFocus(fs); return }
-        focusRef = target
-        _applyFocus(fs)
+        if cur != null and cur == target { _applyFocus(wid, fs); return }
+        _setFocRef(wid, target)
+        _applyFocus(wid, fs)
         core.requestRedraw()
     }
 
-    // 把焦点状态**一次性**刷到列表上（只让 `focusRef` 那个亮 ⇒ 不会"两个都以为有焦点" ✗）
-    pri func _applyFocus(Array[Widget] fs) {
-        var target = focusRef
-        var prev = _prevFocus
-        _prevFocus = target
+    // 把焦点状态**一次性**刷到列表上（只让该窗口的焦点控件亮 ⇒ 不会"两个都以为有焦点" ✗）
+    pri func _applyFocus(int wid, Array[Widget] fs) {
+        var target = _focRefOf(wid)
+        var prev = _focPrevOf(wid)
+        _setFocPrev(wid, target)
         for fs.len() to i {
             var w = fs[i]
             bool f = target != null and w == target
@@ -2018,36 +2114,42 @@ export struct Window {
         }
     }
 
-    func focus_next() { _moveFocus(1) }
-    func focus_prev() { _moveFocus(-1) }
+    // ★ 2026-12-24：以下公开方法均按**本窗口自己的 wid** 操作（弹窗对象上调用不再误改主窗口的焦点 ✓）
+    func focus_next() { _moveFocus(getID(), 1) }
+    func focus_prev() { _moveFocus(getID(), -1) }
     // ★ 2026-12-07：当前是否有**有效**焦点控件。给"键盘优先"的应用用：
     //   Tab 进来时若 `not has_focus()` ⇒ 应用自己决定落到哪儿（如 Aria 落到搜索框），
     //   而不是让框架替它把焦点丢给链首那颗看不见的小图标按钮 ✓
     //   ⚠ 判据要连"还在不在链里"一起查：控件被隐藏/销毁后 focusRef 会短暂残留，
     //     只判 `!= null` 会让应用误以为焦点还在（Tab 于是被白白吃掉）✗
     func has_focus(): bool {
-        var fw = focusRef
+        int wid = getID()
+        var fw = _focRefOf(wid)
         if fw == null { return false }
-        return _inList(_focusables(), fw)
+        return _inList(_focusables(wid), fw)
     }
     func clear_focus() {
-        Array[Widget] fs = _focusables()
-        focusRef = null
-        _applyFocus(fs)
+        int wid = getID()
+        Array[Widget] fs = _focusables(wid)
+        _setFocRef(wid, null)
+        _applyFocus(wid, fs)
         core.requestRedraw()
     }
     // 指定焦点（`w` 不在焦点链里 ⇒ 静默忽略 ✓）
     func focus_widget(Widget w) {
-        Array[Widget] fs = _focusables()
+        int wid = getID()
+        Array[Widget] fs = _focusables(wid)
         for fs.len() to i {
-            if fs[i] == w { focusRef = w; _applyFocus(fs); core.requestRedraw(); return }
+            if fs[i] == w {
+                _setFocRef(wid, w); _applyFocus(wid, fs); core.requestRedraw(); return
+            }
         }
     }
     // 激活当前焦点控件（Enter / Space ⇒ 与鼠标点击同一条回调 ✓）
-    pri func _activateFocused() {
-        var fw = focusRef
+    pri func _activateFocused(int wid) {
+        var fw = _focRefOf(wid)
         if fw == null { return }
-        Array[Widget] fs = _focusables()
+        Array[Widget] fs = _focusables(wid)
         if not _inList(fs, fw) { return }
         switch fw {
             // ⚠ `Table` **刻意不在激活表里** ✓ —— 它自己那套键盘导航（已有）管 Enter ✓
@@ -2059,11 +2161,11 @@ export struct Window {
             case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView { fw.activate() }
         }
     }
-    pri func _moveFocus(int dir) {
-        Array[Widget] fs = _focusables()
+    pri func _moveFocus(int wid, int dir) {
+        Array[Widget] fs = _focusables(wid)
         if fs.len() == 0 { return }
         // 焦点用**身份**比对：控件增删 / 切页后下标会漂移，按身份找当前位置才不错位 ✓
-        var curW = focusRef
+        var curW = _focRefOf(wid)
         int cur = -1
         if curW != null {
             for fs.len() to i { if fs[i] == curW { cur = i; break } }
@@ -2079,29 +2181,29 @@ export struct Window {
                 if n < 0 { n = fs.len() - 1 }
             }
         }
-        focusRef = fs[n]
-        _applyFocus(fs)
+        _setFocRef(wid, fs[n])
+        _applyFocus(wid, fs)
         core.requestRedraw()
     }
     // 键盘：Tab / Shift+Tab 换焦点、Enter / Space 激活（返回 true = 已消费 ✓）
-    pri func _focusKey(Event ev): bool {
+    pri func _focusKey(int wid, Event ev): bool {
         if not ev.isKeyDown() { return false }
         int sc = ev.scancode()
         if sc != core.Scancode.TAB and sc != core.Scancode.RETURN
            and sc != core.Scancode.SPACE and sc != core.Scancode.KP_ENTER { return false }
-        var fw = focusRef
+        var fw = _focRefOf(wid)
         if fw == null { return false }
         // ★ 2026-11-04：**焦点不是链给的就不消费**。应用里最常见的路径是"鼠标点进输入框
         //   直接打字、再按 Tab 换下一个框"—— 焦点没同步时照样吃掉 TAB ⇒ 输入框换不动 ✗。
         //   放行后事件继续派发 ⇒ 应用可在自己的 onEvent 里按输入框顺序换焦点 ✓
         // ★ 2026-12-06：焦点控件必须**仍在当前链里**（切页/浮层分层后可能不在）⇒ 否则不截胡
-        Array[Widget] fs = _focusables()
+        Array[Widget] fs = _focusables(wid)
         if not _inList(fs, fw) { return false }
         // ★ 2026-12-06：复合控件**内嵌编辑中**（Table/TreeView 的行内 Edit）⇒ 不截胡
         //   Tab/Enter/Space，让事件落到控件自己的 editing 分支（回车提交 / 空格输入）
         if fw is KeyNav => gk { if not gk.key_nav_enabled() { return false } }
         if sc == core.Scancode.TAB {
-            if (ev.keyMod() & 3) != 0 { _moveFocus(-1) } else { _moveFocus(1) }   // 0x0003 = Shift ✓
+            if (ev.keyMod() & 3) != 0 { _moveFocus(wid, -1) } else { _moveFocus(wid, 1) }   // 0x0003 = Shift ✓
             return true
         }
         // ★ 2026-11-10：KP_ENTER（小键盘回车）与 RETURN 同义
@@ -2109,7 +2211,7 @@ export struct Window {
         //   以前被无条件吃掉（`_activateFocused` 对 Table 什么都不做）⇒ 回车"毫无反应"✗
         switch fw {
             case is Edit, Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView {
-                _activateFocused()
+                _activateFocused(wid)
                 return true
             }
         }
@@ -3347,7 +3449,7 @@ pri func _tickDt(int wid): float {
                         if ev.isKeyDown() { _shortcutHandled = _tryShortcut(i, ev) }
                         // ★ 2026-10-13：快捷键没接住的键，先给**焦点链**（Tab / Shift+Tab / Enter / Space ✓）
                         //   放在"广播给所有控件"**之前** ⇒ 换焦点这类键不会漏给每个控件各处理一遍 ✓
-                        if not _shortcutHandled { _shortcutHandled = _focusKey(ev) }
+                        if not _shortcutHandled { _shortcutHandled = _focusKey(wid, ev) }
                         // ★ 关闭拦截：处理器可在 ev.isWindowClose() 里调用 win.cancelClose() ⇒ 不销毁窗口
                         //   （"关闭到托盘"✓）。标记每次处理前清零 ⇒ 只对本次事件有效、无跨事件残留 ✓
                         _closeCanceled = false
@@ -3490,7 +3592,7 @@ pri func _tickDt(int wid): float {
                         if (ev.isMouseButtonDown() and (ev.mouseButton() == 1 or ev.mouseButton() == 3))
                            and not swallowed and not core.hasPopupCapture() {
                             var[float, float](fmx, fmy) = ev.mousePos()
-                            _syncFocusAt(fmx, fmy)
+                            _syncFocusAt(wid, fmx, fmy)
                         }
                         if not modalHit and not swallowed {
                             // ★★ 2026-11-29（Aria 实测反哺，重要）：**先快照、再派发** ★★
@@ -3525,9 +3627,11 @@ pri func _tickDt(int wid): float {
                             bool _keyEv = ev.isKeyDown() or ev.isKeyUp() or ev.isTextInput()
                             bool _routed = _escHandled
                             if _keyEv and not core.hasPopupCapture() {
-                                var fw = focusRef
+                                // ★ 2026-12-24：按**事件所属窗口 wid** 取焦点与焦点链（原来读 this.focusRef /
+                                //   this._focusables() ⇒ 多窗口时读的是主窗口的焦点，弹窗里的 Edit 收不到字 ✗）
+                                var fw = _focRefOf(wid)
                                 if fw != null {
-                                    Array[Widget] kfs = _focusables()
+                                    Array[Widget] kfs = _focusables(wid)
                                     if _inList(kfs, fw) {
                                         fw.process(ev)
                                         _routed = true
@@ -3705,6 +3809,8 @@ pri func _tickDt(int wid): float {
                 // 浮层/点外部状态也归零（否则下次 run() 会带着上一次窗口的矩形 ✓）
                 _moWidS = []; _moWs = []; _moXs = []; _moYs = []; _moWws = []; _moHhs = []
                 _outWid = -1; _outCb = null; _outArmed = false; _outW = 0.0; _outH = 0.0
+                // ★ 2026-12-24：按窗口的焦点状态同样归零（同上）
+                _focWids = []; _focRefs = []; _focPrevs = []; _focBefore = []; _focSaved = []
                 ev.uninit()
                 if _windowCount <= 0 { core.quit() }
                 _runLoopActive = false

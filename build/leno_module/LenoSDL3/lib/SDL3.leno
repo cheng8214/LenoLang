@@ -465,6 +465,7 @@ export func testWheelAt(int wid, float x, float y, float dy, int mod = 0): bool 
 export func testFocusLost(int wid): bool                      { return wnd.testFocusLost(wid) }
 // ★ 2026-10-13：注入一次按键（焦点链 Tab / Shift+Tab / Enter / Space 的自动回归要用 ✓）
 export func testKeyDown(int wid, int scancode, int mod = 0): bool { return wnd.testKeyDown(wid, scancode, mod) }
+export func testTextInput(int wid, string text): bool { return wnd.testTextInput(wid, text) }
 // ★ 2026-11-21：注入一条**全局事件**（生命周期 / 渲染设备重置）——
 //   这些在桌面上永远不会自然发生，却决定手机上会不会白烧电、离屏纹理会不悬空 ⇒ 要能自动化 ✓
 //   例：`testGlobalEvent(EventType.DID_ENTER_BACKGROUND)`
