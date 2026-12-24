@@ -297,6 +297,24 @@ Ast* parse_block_internal(Parser* p) {
 // if 语句解析（支持类型守卫和多条件）
 // ============================================================================
 
+// ★ 2026-12-24：在条件里找尾置 `=> v` 的绑定来源（右起第一个 `is Type` 检查）。
+//   只沿 and 链递归（or 两侧不一定成立、not 是否定 ⇒ 都不收窄，也不作为绑定来源）；
+//   先搜右侧再搜左侧 ⇒ 得到源码顺序里**最右**的那一个：
+//     `if flag and x is int => v`        → x is int
+//     `if x is int and flag => v`        → x is int
+//     `if a is int and x is string => v` → x is string（绑定最右的检查，见 README）
+//   返回 NULL 表示条件里没有可绑定的类型检查（调用方给定向报错）。
+static Ast* find_bind_type_check(Ast* cond) {
+    if (!cond) return NULL;
+    if (cond->kind == AST_TYPE_CHECK) return cond;
+    if (cond->kind == AST_BINOP && cond->u.binop.op == TOK_AND) {
+        Ast* r = find_bind_type_check(cond->u.binop.r);
+        if (r) return r;
+        return find_bind_type_check(cond->u.binop.l);
+    }
+    return NULL;
+}
+
 Ast* parse_if_stmt(Parser* p) {
     int line = p->lex.current.line;
     Lexer if_start_lex = p->lex;   // 保存 if 关键字位置，供 if 表达式形式回退
@@ -342,6 +360,7 @@ Ast* parse_if_stmt(Parser* p) {
     int has_guard_conds = 0;  // 标记是否有类型守卫条件列表
     char* guard_bind_var = NULL;     // => 绑定变量名（函数级声明，守卫路径和外部都可访问）
     Ast* guard_bind_expr = NULL;    // => 绑定的表达式
+    int guard_bind_trailing = 0;    // ★ 2026-12-24：=> 写在整条条件之后（尾置绑定）
 
     if (p->lex.current.type == TOK_IDENT) {
         // 保存变量名位置
@@ -662,29 +681,45 @@ Ast* parse_if_stmt(Parser* p) {
     }
 
     // 检查是否是 => var 绑定语法：if expr is Type => var { ... }
-    // 条件必须是 AST_TYPE_CHECK（expr is Type 形式）
-    // 仅当守卫路径未处理 => 时才检查（如走的是 parse_expression 路径）
-    if (guard_bind_var == NULL && p->lex.current.type == TOK_FAT_ARROW && cond && cond->kind == AST_TYPE_CHECK) {
-        lexer_next(&p->lex); // 消费 "=>"
-        if (p->lex.current.type != TOK_IDENT) {
-            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column, "=> 后面期望标识符作为绑定变量名");
-            return NULL;
+    // ★ 2026-12-24：支持尾置绑定（条件可以是 and 链）：
+    //   `if flag and x is int => v { … }` / `if x is int and flag => v { … }`
+    //   绑定链中**最右**的 `is Type` 检查（find_bind_type_check；or/not 不选）。
+    //   以前只在 cond 根节点就是 AST_TYPE_CHECK 时才认 `=>`，条件一被 and 组合就漏掉，
+    //   接着把 `=>` 留给 `{` ⇒ 报误导性的「if 语句体必须用大括号」。
+    //   仅当守卫路径未处理 `=>`（前置 `if x is T => v and …` 在 482 行已处理）时才走到这里。
+    if (guard_bind_var == NULL && p->lex.current.type == TOK_FAT_ARROW) {
+        Ast* bind_tc = find_bind_type_check(cond);
+        if (!bind_tc) {
+            error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column,
+                "`=>` 绑定要求条件里至少有一个 `is 类型` 检查（且用 and 与其它条件连接；"
+                "or / not 里的类型检查不收窄，不能作为绑定来源）—— "
+                "例：`if flag and x is int => n { … }`");
+            // 吞掉 `=>` 与绑定变量名，继续解析 then/else，避免后面刷一串级联错
+            lexer_next(&p->lex); // 消费 "=>"
+            if (p->lex.current.type == TOK_IDENT) lexer_next(&p->lex);
+        } else {
+            lexer_next(&p->lex); // 消费 "=>"
+            if (p->lex.current.type != TOK_IDENT) {
+                error_add_at_fmt(ERR_SYNTAX, p->lex.current.line, p->lex.current.column, "=> 后面期望标识符作为绑定变量名");
+                return NULL;
+            }
+            guard_bind_var = (char*)malloc(p->lex.current.len + 1);
+            memcpy(guard_bind_var, p->lex.current.text, p->lex.current.len);
+            guard_bind_var[p->lex.current.len] = '\0';
+            lexer_next(&p->lex); // 消费变量名
+
+            // 提取被检查的表达式（从选中的 AST_TYPE_CHECK 节点）
+            guard_bind_expr = bind_tc->u.type_check.expr;
+            guard_bind_trailing = 1;
+
+            // 如果 guard_bind_expr 是简单变量（AST_VAR），且与 guard_var 相同，
+            // 则 => var 只是给已有变量取别名，不需要额外存储 expr
+            // 但对于复杂表达式（函数调用等），需要保存 expr 供 codegen 生成求值代码
+            // 标记此 if 为绑定模式：guard_var 保持为 NULL（没有已存在的变量需要收窄），
+            // 但 guard_bind_var/guard_bind_expr 有值
+            // 注意：如果原来有 guard_var（var is Type => var 形式），
+            // 仍保留 guard_var 用于兼容旧路径，同时设 guard_bind_var
         }
-        guard_bind_var = (char*)malloc(p->lex.current.len + 1);
-        memcpy(guard_bind_var, p->lex.current.text, p->lex.current.len);
-        guard_bind_var[p->lex.current.len] = '\0';
-        lexer_next(&p->lex); // 消费变量名
-
-        // 提取被检查的表达式（从 AST_TYPE_CHECK 节点）
-        guard_bind_expr = cond->u.type_check.expr;
-
-        // 如果 guard_bind_expr 是简单变量（AST_VAR），且与 guard_var 相同，
-        // 则 => var 只是给已有变量取别名，不需要额外存储 expr
-        // 但对于复杂表达式（函数调用等），需要保存 expr 供 codegen 生成求值代码
-        // 标记此 if 为绑定模式：guard_var 保持为 NULL（没有已存在的变量需要收窄），
-        // 但 guard_bind_var/guard_bind_expr 有值
-        // 注意：如果原来有 guard_var（var is Type => var 形式），
-        // 仍保留 guard_var 用于兼容旧路径，同时设 guard_bind_var
     }
 
     // ★ C2 护栏（2026-11-02）：`if x => 1 { }` 以前是语法错误，有了箭头函数后会被
@@ -753,6 +788,7 @@ Ast* parse_if_stmt(Parser* p) {
     ast->u.if_.guard_bind_var = guard_bind_var;
     ast->u.if_.guard_bind_index = -1;
     ast->u.if_.guard_bind_expr = guard_bind_expr;
+    ast->u.if_.guard_bind_after = guard_bind_trailing;
     return ast;
 }
 

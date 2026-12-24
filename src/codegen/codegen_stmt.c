@@ -574,23 +574,59 @@ void gen_if_ex(CodeGen* gen, Ast* ast, int want_value, int dst) {
     int chain_n = 0;
 
     // 条件求值。`x is T => a and a[0] is int` 这种链式守卫里，
-    // 绑定必须发生在**第一个条件成立之后、第二个条件求值之前** ——
+    // 绑定必须发生在**绑定来源的类型检查成立之后、后续条件求值之前** ——
     // 否则右半边用到的绑定变量还是 null（实测报「下标访问: 对象不支持索引」）。
+    // ★ 2026-12-24：支持尾置绑定（`if cond and x is T => v`）与任意位置的 and 链：
+    //   把 and 链摊平成按求值顺序的侧列表，绑定来源那一侧走 gen_guarded_is
+    //   （求值一次 → 写绑定槽 → 就地类型测试），其余侧照常短路。
+    //   旧实现只认「绑定守卫在 and 最左侧」，右侧的绑定表达式会被重新求值一次
+    //   （对 `cond and make() is T => v` 这种带副作用的调用是实错）。
     if (need_bind && cond_ast && cond_ast->kind == AST_BINOP &&
         cond_ast->u.binop.op == TOK_AND) {
-        // 左侧若正是「带绑定的类型守卫」，走单次求值融合（不再重新求值绑定表达式）
-        int fused_left = cond_is_bind_type_check(cond_ast->u.binop.l, ast->u.if_.guard_bind_expr);
-        int c1 = fused_left
-               ? gen_guarded_is(gen, cond_ast->u.binop.l, ast->u.if_.guard_bind_index, ast->line)
-               : gen_expr(gen, cond_ast->u.binop.l);
-        jmp_false = emit_jmp_if_false(gen, c1, ast->line);
-        reg_free(gen, c1);
+        Ast* sides[MAX_COND_JUMPS];
+        int n_flat = flatten_and_sides(cond_ast, sides, MAX_COND_JUMPS);
+        int bind_idx = -1;
+        int bind_hits = 0;
+        for (int i = 0; i < n_flat; i++) {
+            if (cond_is_bind_type_check(sides[i], ast->u.if_.guard_bind_expr)) {
+                bind_idx = i;
+                bind_hits++;
+            }
+        }
 
-        if (!fused_left) IF_DO_BIND();
+        if (bind_hits == 1) {
+            // 逐侧发"假则跳"（与 gen_and_cond_jumps 同形，但绑定侧改走单次求值融合）
+            for (int i = 0; i < n_flat; i++) {
+                int p;
+                if (i == bind_idx) {
+                    int c = gen_guarded_is(gen, sides[i], ast->u.if_.guard_bind_index, ast->line);
+                    p = emit_jmp_if_false(gen, c, ast->line);
+                    reg_free(gen, c);
+                } else {
+                    p = try_emit_cmpjmp(gen, sides[i], 0, ast->line);
+                    if (p < 0) {
+                        int c = gen_expr(gen, sides[i]);
+                        p = emit_jmp_if_false(gen, c, ast->line);
+                        reg_free(gen, c);
+                    }
+                }
+                chain_jmp[chain_n++] = p;
+            }
+        } else {
+            // 兜底（链超过 MAX_COND_JUMPS 或结构异常）：保持原有两段式行为
+            int fused_left = cond_is_bind_type_check(cond_ast->u.binop.l, ast->u.if_.guard_bind_expr);
+            int c1 = fused_left
+                   ? gen_guarded_is(gen, cond_ast->u.binop.l, ast->u.if_.guard_bind_index, ast->line)
+                   : gen_expr(gen, cond_ast->u.binop.l);
+            jmp_false = emit_jmp_if_false(gen, c1, ast->line);
+            reg_free(gen, c1);
 
-        int c2 = gen_expr(gen, cond_ast->u.binop.r);
-        jmp_false2 = emit_jmp_if_false(gen, c2, ast->line);
-        reg_free(gen, c2);
+            if (!fused_left) IF_DO_BIND();
+
+            int c2 = gen_expr(gen, cond_ast->u.binop.r);
+            jmp_false2 = emit_jmp_if_false(gen, c2, ast->line);
+            reg_free(gen, c2);
+        }
     } else {
         // 先试「and 链逐侧融合」（⑤-ae）：每个侧条件一条 CMPJMP。
         //   ⚠ 有 `=> name` 绑定时不用它 —— 绑定必须插在"第一侧成立之后、第二侧求值之前"，

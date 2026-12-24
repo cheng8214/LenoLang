@@ -228,7 +228,7 @@ build\leno.exe ..\LenoGame\俄罗斯方块\tetris.leno
 - **固定位宽转换** —— `_int32()` / `_int64()` / `_uint32()` / `_uint64()` / `_uint8()` / `_byte()`
 - **`alias` 类型别名** —— 简单类型、`Array[T]`、`Dict[K,V]`、别名链
 - **类型守卫与收窄** —— `is` 检查 + `if`/`switch` 块内自动收窄；索引收窄 `arr[0] is int`
-- **`=>` 绑定语法** —— `if expr is Type => var` 一次求值、绑定、收窄；可 `and` 链组合
+- **`=>` 绑定语法** —— `if expr is Type => var` 一次求值、绑定、收窄；可 `and` 链组合（前置 `if x is T => v and cond`，或尾置 `if cond and x is T => v` —— 尾置绑定链中最右的 `is Type` 检查）
 - **安全转换 `as`** —— 不匹配返回 `null` 而非崩溃
 - **可空类型 `Type?`**
 - **native 类型可标注 / 可 `use`** —— native 模块用类型规格声明的 struct（`DirInfo` / `DirEntry` …）

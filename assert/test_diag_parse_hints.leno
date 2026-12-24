@@ -19,6 +19,29 @@ import "helpers/compiler.leno" as ce
 import dirs
 import files
 
+// 尾置 `=>` 绑定没有可绑定的类型检查：定向报错（不再说"缺大括号"）
+func check_bind_diag(string work) {
+    var bindCheckFile = dirs.join(work, "bind_no_check.leno")
+    files.write(bindCheckFile, @"main() {
+    var flag = true
+    if flag and 1 > 0 => v { print(_str(v)) }
+}
+")
+    ce.expect_no_warning(
+        ce.expect_error(bindCheckFile, "`=>` 绑定条件里没有 is 检查 => 定向报错",
+            "`=>` 绑定要求条件里至少有一个", 3),
+        "`=>` 绑定条件里没有 is 检查", "if 语句体必须用大括号")
+
+    bindCheckFile = dirs.join(work, "bind_or_check.leno")
+    files.write(bindCheckFile, @"main() {
+    var x = ""s""
+    if x is int or x is string => v { print(_str(v)) }
+}
+")
+    ce.expect_error(bindCheckFile, "`=>` 绑定在 or 条件上 => 定向报错",
+        "`=>` 绑定要求条件里至少有一个", 3)
+}
+
 main() {
     var work = dirs.join(_tmpdir(), "leno_diag_parse_hints")
     dirs.delete(work)
@@ -1508,6 +1531,9 @@ main() { print(""m"") }
 }
 ")
     ce.expect_error(exceptKw, "except => 指向 catch", "没有 `except`", 2)
+
+    // ---- ㊿m 尾置 `=>` 绑定没有可绑定的类型检查：定向报错（不再说"缺大括号"）----
+    check_bind_diag(work)
 
     print("test_diag_parse_hints passed")
 }

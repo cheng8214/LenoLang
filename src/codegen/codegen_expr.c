@@ -418,7 +418,7 @@ int try_emit_cmpjmp(CodeGen* gen, Ast* cond, int want_true, int line) {
 
 // 把 and 链摊平成**求值顺序**的侧列表（`(a and b) and c` 与 `a and (b and c)` 都给 a,b,c）。
 // 纯 AST 遍历、不发任何指令；成功返回侧数，结构异常或超过 max 返回 0。
-static int flatten_and_sides(Ast* cond, Ast** sides, int max) {
+int flatten_and_sides(Ast* cond, Ast** sides, int max) {
     if (max < 1) return 0;
     if (!cond || cond->kind != AST_BINOP || cond->u.binop.op != TOK_AND) {
         sides[0] = cond;

@@ -197,6 +197,82 @@ func test_multiple_binds(any a, any b): int {
     return found
 }
 
+// ==================== 测试 13: 尾置绑定（条件 and 链末尾写 => v） ====================
+
+func test_trailing_after_cond(any x, bool flag): int {
+    if flag and x is int => v {
+        return v
+    }
+    return -1
+}
+
+func test_trailing_after_guard(any x, bool flag): int {
+    // 守卫在前、其它条件在后，=> 仍在整条条件末尾
+    if x is int and flag => v {
+        return v
+    }
+    return -1
+}
+
+func test_trailing_chained(any a, any b, bool flag): int {
+    // 最右的类型检查作为绑定来源；a 同时被收窄为 int
+    if flag and a is int and b is Point => p {
+        return a + p.x + p.y
+    }
+    return -1
+}
+
+func test_trailing_rightmost(any a, any b, bool flag): string {
+    // 多个类型检查：=> v 绑定最右的（b is string）
+    if flag and a is int and b is string => s {
+        return s + ":" + _str(a)
+    }
+    return ""
+}
+
+// 尾置绑定的绑定表达式只求值一次（`cond and make() is T => v` 不能调两次）
+int trailing_calls = 0
+
+func make_point_counted(): any {
+    trailing_calls = trailing_calls + 1
+    return make_point()
+}
+
+func test_trailing_single_eval(bool flag): int {
+    trailing_calls = 0
+    if flag and make_point_counted() is Point => p {
+        assert_eq(trailing_calls, 1)
+        return p.x + p.y
+    }
+    return -1
+}
+
+// 尾置绑定的条件里同名标识符读外层变量（v 只在 then 分支绑定）
+func test_trailing_condition_outer_name(): int {
+    int v = -5
+    var x = 42
+    if x is int and v > 0 => v {
+        return 1
+    }
+    return 2
+}
+
+func test_trailing_else(any x, bool flag): int {
+    if flag and x is int => v {
+        return v + 1
+    } else {
+        return 99
+    }
+}
+
+func test_leading_cond_uses_bind(any x): int {
+    // 前置绑定（=> 在 and 之前）照旧支持，v 可在后续条件里使用
+    if x is int => v and v > 0 {
+        return v
+    }
+    return -1
+}
+
 // ==================== 运行所有测试 ====================
 
 test_basic_int(42)
@@ -214,5 +290,26 @@ test_struct_binding()
 test_chained_expr()
 test_bind_modify(5)
 test_multiple_binds(10, "test")
+
+assert_eq(test_trailing_after_cond(42, true), 42)
+assert_eq(test_trailing_after_cond(42, false), -1)
+assert_eq(test_trailing_after_cond("no", true), -1)
+assert_eq(test_trailing_after_guard(42, true), 42)
+assert_eq(test_trailing_after_guard(42, false), -1)
+var tp = new Point()
+tp.x = 10
+tp.y = 20
+assert_eq(test_trailing_chained(tp, 5, true), -1)
+assert_eq(test_trailing_chained(tp, 5, false), -1)
+assert_eq(test_trailing_chained(5, tp, true), 35)
+assert_eq(test_trailing_rightmost(3, "hi", true), "hi:3")
+assert_eq(test_trailing_rightmost(3, 9, true), "")
+assert_eq(test_trailing_single_eval(true), 30)
+assert_eq(test_trailing_single_eval(false), -1)
+assert_eq(test_trailing_condition_outer_name(), 2)
+assert_eq(test_trailing_else(41, true), 42)
+assert_eq(test_trailing_else(41, false), 99)
+assert_eq(test_leading_cond_uses_bind(7), 7)
+assert_eq(test_leading_cond_uses_bind(-7), -1)
 
 print("All => binding tests passed!")

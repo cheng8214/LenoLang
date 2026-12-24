@@ -2270,6 +2270,36 @@ static int sem_body_always_exits(Ast* body) {
     }
 }
 
+// ★ 2026-12-24：`=>` 绑定变量的来源类型。
+//   按 guard_bind_expr 指针在条件树里定位对应的 AST_TYPE_CHECK：
+//   ① cond 本身就是类型检查（`if make() is T => v`）；
+//   ② 前置绑定 + and 链（`if x is T => v and rest`，检查在 and 左侧）；
+//   ③ 尾置绑定（`if cond and x is T => v`，检查在 and 链的最右）。
+//   只沿 and 链递归 —— or/not 里的检查不是绑定来源（与 parser 的 find_bind_type_check 同口径）。
+//   bind_expr 为空时退回旧口径（cond 本身或 and 左侧），保持已有行为。
+static TypeInfo* sem_guard_bind_type(Ast* cond, Ast* bind_expr) {
+    if (!cond) return NULL;
+    if (bind_expr) {
+        if (cond->kind == AST_TYPE_CHECK) {
+            return cond->u.type_check.expr == bind_expr ? cond->u.type_check.type : NULL;
+        }
+        // 遍历两侧（不止 and）：前置绑定 + or 链（`if x is T => v or cond`）也要保留旧行为，
+        // 绑定表达式指针只会指向 parser 选中的那个检查节点，不会误绑 or 里的其它检查。
+        if (cond->kind == AST_BINOP) {
+            TypeInfo* r = sem_guard_bind_type(cond->u.binop.r, bind_expr);
+            if (r) return r;
+            return sem_guard_bind_type(cond->u.binop.l, bind_expr);
+        }
+        return NULL;
+    }
+    if (cond->kind == AST_TYPE_CHECK) return cond->u.type_check.type;
+    if (cond->kind == AST_BINOP &&
+        cond->u.binop.l && cond->u.binop.l->kind == AST_TYPE_CHECK) {
+        return cond->u.binop.l->u.type_check.type;
+    }
+    return NULL;
+}
+
 // 表达式是不是"一个可能为 null 的裸变量"（收窄过的不算）
 static const char* sem_nullable_var_name(Semantic* s, Ast* e) {
     if (!s || !e || e->kind != AST_VAR || !e->u.var.name) return NULL;

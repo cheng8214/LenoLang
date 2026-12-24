@@ -218,6 +218,9 @@ int try_emit_cmpjmp(CodeGen* gen, Ast* cond, int want_true, int line);
 //     pos[n-1] 是"真则跳" ⇒ 回填到循环体（短路语义与原形态逐条一致）
 #define MAX_COND_JUMPS 8
 int gen_and_cond_jumps(CodeGen* gen, Ast* cond, int want_true, int* pos, int line);
+// 把 and 链摊平成按求值顺序的侧列表（`(a and b) and c` 与 `a and (b and c)` 都给 a,b,c）；
+// 成功返回侧数，不是 and 链时返回 1（sides[0]=cond），结构异常或超过 max 返回 0。
+int flatten_and_sides(Ast* cond, Ast** sides, int max);
 // for 容器迭代的条件融合（T13）：`idx < len(容器)` + 条件跳转（pre_inc ⇒ 先自增索引）
 int emit_iter_cmpjmp(CodeGen* gen, int idx_reg, int obj_reg, int pre_inc, int want_true, int line);
 // 位运算 / 移位的常量化形式（T14）：右操作数是常量表里的 K[const_idx]

@@ -26,16 +26,15 @@
             // 如果是 => 绑定 + and/or 链（如 if x is Array => a and a[0] is int），
             // 需要在 visit(cond) 之前定义绑定变量，否则 cond 中的 a[0] 会报未定义
             // 创建临时子作用域，在其中定义绑定变量供 visit(cond) 使用
+            // ★ 2026-12-24：尾置绑定（`if cond and x is T => v`）不预定义 —— v 此时还没绑，
+            //   条件里出现的同名标识符应是外层变量（guard_bind_after=1）。
             if (ast->u.if_.guard_bind_var != NULL && ast->u.if_.cond &&
-                ast->u.if_.cond->kind == AST_BINOP) {
+                ast->u.if_.cond->kind == AST_BINOP && !ast->u.if_.guard_bind_after) {
                 Scope* pre_scope = scope_new(s->current, 0);
                 s->current = pre_scope;
-                // 从 cond 左侧（AST_TYPE_CHECK）提取类型
-                TypeInfo* pre_bind_type = NULL;
-                Ast* left = ast->u.if_.cond->u.binop.l;
-                if (left && left->kind == AST_TYPE_CHECK) {
-                    pre_bind_type = left->u.type_check.type;
-                }
+                // 按绑定表达式定位对应的类型检查节点（and 链左右两侧都可能是绑定来源）
+                TypeInfo* pre_bind_type = sem_guard_bind_type(ast->u.if_.cond,
+                                                              ast->u.if_.guard_bind_expr);
                 Symbol* pre_bind_sym = scope_define(s->current, ast->u.if_.guard_bind_var, SYM_LOCAL);
                 if (pre_bind_sym) {
                     if (pre_bind_type) {
@@ -411,19 +410,10 @@
                 // if expr is Type => var { ... use(var) ... }
                 // var 的类型是守卫类型（Type），供 then 分支内的代码使用
                 if (ast->u.if_.guard_bind_var != NULL) {
-                    // 从条件中提取守卫类型
-                    // 情况 1：cond 是 AST_TYPE_CHECK（纯 => 绑定）
-                    // 情况 2：cond 是 AST_BINOP（=> 绑定 + and/or 链），从左侧提取
-                    TypeInfo* bind_type = NULL;
-                    if (ast->u.if_.cond && ast->u.if_.cond->kind == AST_TYPE_CHECK) {
-                        bind_type = ast->u.if_.cond->u.type_check.type;
-                    } else if (ast->u.if_.cond && ast->u.if_.cond->kind == AST_BINOP) {
-                        // => 绑定 + and 链：cond->binop.l 是 AST_TYPE_CHECK
-                        Ast* left = ast->u.if_.cond->u.binop.l;
-                        if (left && left->kind == AST_TYPE_CHECK) {
-                            bind_type = left->u.type_check.type;
-                        }
-                    }
+                    // 从条件中提取绑定来源的类型（2026-12-24：按 guard_bind_expr 定位，
+                    // 支持 cond 本身是类型检查、前置绑定的 and 链、以及尾置绑定）
+                    TypeInfo* bind_type = sem_guard_bind_type(ast->u.if_.cond,
+                                                              ast->u.if_.guard_bind_expr);
                     // 修正 struct -> face/enum（与其他守卫类型修正一致；递归到实参）
                     resolve_type_names(s, &bind_type);
                     

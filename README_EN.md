@@ -228,7 +228,7 @@ build\leno.exe ..\LenoGame\俄罗斯方块\tetris.leno
 - **Fixed-width conversions** — `_int32()` / `_int64()` / `_uint32()` / `_uint64()` / `_uint8()` / `_byte()`
 - **`alias` type aliases** — simple types, `Array[T]`, `Dict[K,V]`, alias chains
 - **Type guards and narrowing** — `is` checks + automatic narrowing inside `if`/`switch` blocks; index narrowing `arr[0] is int`
-- **`=>` binding syntax** — `if expr is Type => var` evaluates, binds and narrows in one pass; chainable with `and`
+- **`=>` binding syntax** — `if expr is Type => var` evaluates, binds and narrows in one pass; chainable with `and` (leading `if x is T => v and cond`, or trailing `if cond and x is T => v` — a trailing binding takes the rightmost `is Type` check in the chain)
 - **Safe conversion `as`** — returns `null` instead of crashing on mismatch
 - **Nullable types `Type?`**
 - **Native types are annotatable / can be `use`d** — structs declared by a native module's type spec (`DirInfo` / `DirEntry` …)

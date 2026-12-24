@@ -214,6 +214,10 @@ struct Ast {
             char* guard_bind_var;       // 绑定的变量名（NULL 表示无绑定）
             int guard_bind_index;       // 绑定变量的局部变量索引
             Ast* guard_bind_expr;      // 被绑定的表达式（codegen 使用）
+            // ★ 2026-12-24：绑定位置 —— 1 = 尾置 `if cond and x is T => v`（v 只在 then 分支可见，
+            //   条件里出现的同名标识符仍是外层变量）；0 = 前置 `if x is T => v and cond`
+            //   （v 在后续条件里可见，语义分析需在 visit(cond) 之前预定义它）。
+            int guard_bind_after;
         } if_;
         struct { Ast* cond; Ast* body; } while_;
         struct {
