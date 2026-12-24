@@ -402,6 +402,13 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     // 删除一页（应用响应 on_close 后调用；框架不擅自删，避免页内控件悬空）
     func removePage(int idx): bool {
         if idx < 0 or idx >= _tabs.len() { return false }
+        // ★ 2026-12-24 反哺（LenoIDE 实测："打开编辑器右击出菜单后不点，去点 × 关闭编辑器，
+        //   菜单不消失、无法点击也不响应，只有重新打开编辑器再右击才能取代"）：
+        //   控件内嵌右键菜单（Edit/Table/TreeView…）走统一弹层栈第二遍绘制、只认 `isOpen()`，
+        //   但它的事件全靠宿主控件 process 转发（见 sdl_edit.leno 的 `ctxMenu.process(ev)`）✗
+        //   ⇒ 宿主随页删除后，菜单既没人转发事件、也不会自己关闭，还占着弹层捕获区 ✗✗
+        //   ⇒ 删页前先收掉本窗口所有弹层（与 set_active 的 closePopups 同源 ✓）。
+        closePopups()
         _tabs.remove(idx)
         pages.remove(idx)
         rel.remove(idx)

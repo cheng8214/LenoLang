@@ -1,0 +1,47 @@
+// test_tab_close_ctx_menu.leno —— 删页时收起残留右键菜单（2026-12-24）
+//
+// 复现（LenoIDE 实测）：编辑器里右击出菜单后不点，去点标签 × 关闭编辑器，
+//   菜单仍留在屏幕上、无法点击也不响应，只有重新打开编辑器再右击才能取代。
+// 根因：Edit 内嵌右键菜单进统一弹层栈第二遍绘制、只认 `isOpen()`，
+//   但它的事件全靠宿主 `Edit.process` 转发（见 sdl_edit.leno 的 `ctxMenu.process(ev)`）✗
+//   ⇒ 宿主随页删除后，没人转发事件、菜单不会自己关、还占着弹层捕获区 ✗✗
+// 修法：TabControl.removePage 在删页前 closePopups()（与 set_active 同源 ✓）。
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_tab_close_ctx_menu.leno
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, TabControl, Edit)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "tab close ctx menu test", w: 640, h: 260})
+    if not win.ok { print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n"); return }
+
+    TabControl tab = win.addTabControl({x: 0, y: 0, w: 640, h: 260,
+        tabs: ["main.leno"], active: 0, tab_h: 32, closable: true})
+    Edit ed = SDL3.createEdit({text: "右键我", x: 20, y: 20, w: 300, h: 36})
+    tab.addToPage(0, ed, 20, 20)    // 内容区原点 (0, 32) ⇒ Edit 在窗口 (20, 52, 300, 36)
+    int wid = win.getID()
+
+    // ① 在页内 Edit 上右击，菜单弹出
+    win.addTimerOnce(250, func() { SDL3.testRightClickAt(wid, 60.0, 70.0) })
+    // ② 模拟点 × 关掉这个页（应用调 removePage）
+    win.addTimerOnce(700, func() {
+        check(ed.isContextMenuOpen(), "①右键菜单已打开")
+        tab.removePage(0)
+        check(not ed.isContextMenuOpen(), "②删页后菜单已收起（不再滞留/卡死）")
+        check(tab.tab_count() == 0, "②页已删除")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(6000, func() { check(false, "6 秒内没跑完 ✗"); SDL3.requestExit() })
+
+    win.setOverlay(func(Renderer r) { })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}
