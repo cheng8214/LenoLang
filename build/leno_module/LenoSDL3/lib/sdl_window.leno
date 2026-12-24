@@ -1963,7 +1963,13 @@ export struct Window {
             return
         }
         var target = fs[hit]
-        if cur != null and cur == target { return }
+        // ★ 2026-12-24 反哺（Aria 找回密码「点第一个密码框，两个密码框同时收字符」）：
+        //   即使 focusRef 已经等于点中的控件，也必须刷一次 _applyFocus ——
+        //   应用/浮层的 on_key 自己换焦点时不会同步窗口 focusRef，可能出现
+        //   「窗口以为焦点在 A、而实际 B 仍处于 focused=true」的错位态；
+        //   此时点 A 命中 cur == target 提前 return，B 的 focused 没人清 ⇒
+        //   键盘广播时 A、B 两个 Edit 一起收字符 ✗
+        if cur != null and cur == target { _applyFocus(fs); return }
         focusRef = target
         _applyFocus(fs)
         core.requestRedraw()
