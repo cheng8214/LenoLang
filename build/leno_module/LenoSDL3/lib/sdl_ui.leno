@@ -376,6 +376,10 @@ export struct UiWindow {
     Dict[string, any] byId = {}
     Color bg = #FFFFFFFF
     string path = ""
+    // ★ 2026-12-24 反哺（CodeStats 实测）：load_ui 原来对"文件读不了 / JSON 非法 / 根不是对象"
+    //   一律静默 return（只剩 win.ok=false，看不出哪儿错 ✗，甚至给 .ui 写了 // 注释也毫无提示）。
+    //   现在记下 loadError 并打印原因，调用方与自测都能直接定位 ✓
+    string loadError = ""
     // .ui 节点里 "on": {"事件": "handler名"} 的待绑定清单：[id, 事件名, handler 名]
     // load 时只收集不执行 —— 回调要等代码的 w.bind({...}) 注册进来才能兑现。
     Array[Array[string]] pending = []
@@ -892,16 +896,41 @@ func _resolve_ui_path(string path): string {
 }
 
 // 载入 .ui（JSON）→ 建好整棵控件树，返回 UiWindow
+// ★ 2026-12-24 反哺（CodeStats 实测）：load / load_overlay / load_dialog 原来对
+//   "文件读不了 / JSON 非法 / 根不是对象"一律静默 return ⇒ 调用方只剩 win.ok=false，
+//   连给 .ui 写了 // 注释都毫无提示 ✗。统一走这里：记下 UiWindow.loadError 并打印原因 ✓
+func _read_ui_doc(string real, UiWindow ui): Dict {
+    if not files.exists(real) {
+        ui.loadError = "找不到 .ui 文件：" + real
+        print("[LenoSDL3] " + ui.loadError + "\n")
+        return {}
+    }
+    string content = ""
+    try {
+        content = files.read(real)
+    } catch e {
+        ui.loadError = "读取 .ui 失败（" + real + "）：" + _str(e.msg)
+        print("[LenoSDL3] " + ui.loadError + "\n")
+        return {}
+    }
+    var d = null
+    try { d = jsons.decode(content) } catch e { d = null }
+    if not (d is Dict) {
+        ui.loadError = "解析 .ui JSON 失败（" + real + "）：不是合法 JSON 或根节点不是对象；"
+                       + "注意 .ui 是严格 JSON，不支持 // 注释或尾逗号"
+        print("[LenoSDL3] " + ui.loadError + "\n")
+        return {}
+    }
+    return d as Dict
+}
+
 export func load(string path): UiWindow {
     var ui = new UiWindow()
     // 相对路径按**入口脚本所在目录**解析（从 IDE 运行、或别的 cwd 启动都能找到 ui/main.ui）
     string real = _resolve_ui_path(path)
     ui.path = real
-    if not files.exists(real) { return ui }
-    var d = null
-    try { d = jsons.decode(files.read(real)) } catch e { return ui }
-    if not (d is Dict) { return ui }
-    Dict doc = d as Dict
+    Dict doc = _read_ui_doc(real, ui)
+    if ui.loadError != "" { return ui }
 
     string title = _str(doc.get("title", "窗口"))
     float w = _num(doc.get("w", null), 800.0)
@@ -1039,11 +1068,8 @@ export func load_overlay(Window host, string path): UiWindow {
     ui.win = host
     string real = _resolve_ui_path(path)
     ui.path = real
-    if not files.exists(real) { return ui }
-    var d = null
-    try { d = jsons.decode(files.read(real)) } catch e { return ui }
-    if not (d is Dict) { return ui }
-    Dict doc = d as Dict
+    Dict doc = _read_ui_doc(real, ui)
+    if ui.loadError != "" { return ui }
 
     string title = _str(doc.get("title", "浮层"))
     float w = _num(doc.get("w", null), 420.0)
@@ -1111,11 +1137,8 @@ func _dialog_build(UiWindow ui) {
     ui.applied = {}
     ui.reported = {}
     string real = ui.path
-    if not files.exists(real) { return }
-    var d = null
-    try { d = jsons.decode(files.read(real)) } catch e { return }
-    if not (d is Dict) { return }
-    Dict doc = d as Dict
+    Dict doc = _read_ui_doc(real, ui)
+    if ui.loadError != "" { return }
 
     string title = _str(doc.get("title", "对话框"))
     float w = _num(doc.get("w", null), 420.0)

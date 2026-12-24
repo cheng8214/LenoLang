@@ -1,0 +1,67 @@
+// test_ui_load_guard.leno —— .ui 加载失败可见 + 布局溢出预警（2026-12-24）
+//
+// 由来（CodeStats 从零开发时实测踩到）：
+//   ① 给 .ui 写了 // 注释 ⇒ load_ui 静默返回 win.ok=false，看不出 JSON 哪儿错 ✗
+//   ② HBox 子项写了 h 却没给 align:3 ⇒ 交叉轴按自然高度排，溢出父容器/压住页脚 ✗
+// 修法：sdl_ui 的 _read_ui_doc 记 loadError 并打印原因；sdl_layout 对交叉轴溢出做一次预警。
+// 本用例钉住两条路径（纯逻辑，不需要建窗口 ✓）。
+//
+// 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_ui_load_guard.leno
+import "SDL3" as SDL3
+import "sdl_opts.leno" as dochk
+import files
+import dirs
+import strings
+use SDL3.(HBox, Panel)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+func has(Array[string] arr, string needle): bool {
+    for arr to s { if strings.find(s, needle, 0) >= 0 { return true } }
+    return false
+}
+
+main() {
+    SDL3.ttfInit()
+    string tmpBase = _env("TEMP") ?? dirs.cwd()
+    string tmpDir = dirs.join(tmpBase, "leno_ui_guard_test")
+    try { dirs.mkdir(tmpDir) } catch e { print("[提示] 临时目录已存在或创建失败\n") }
+
+    // ① .ui 非法 JSON（含 // 注释）⇒ 不再静默
+    string bad = dirs.join(tmpDir, "bad.ui")
+    files.write(bad, "{\n  // 注释不是合法 JSON\n  \"title\": \"x\"\n}\n")
+    var w1 = SDL3.load_ui(bad)
+    check(not w1.win.ok, "非法 .ui 的 win.ok 为 false")
+    check(strings.find(w1.loadError, "解析 .ui JSON 失败", 0) >= 0
+          and strings.find(w1.loadError, "严格 JSON", 0) >= 0, "loadError 说明严格 JSON 原因")
+
+    // ② .ui 文件不存在 ⇒ 明确指出路径
+    var w2 = SDL3.load_ui(dirs.join(tmpDir, "missing.ui"))
+    check(strings.find(w2.loadError, "找不到 .ui 文件", 0) >= 0, "缺失文件给出 loadError")
+
+    // ③ HBox 子项自然高度超出内容区且没 align:3 ⇒ 预警
+    var _ = dochk.take_log()
+    HBox hb = SDL3.createHBox({x: 0, y: 0, w: 200, h: 100})
+    hb.add(SDL3.createPanel({x: 0, y: 0, w: 80, h: 160}), {grow: 0, shrink: 0})
+    hb.set_size(200.0, 100.0)
+    hb.relayout()
+    check(has(dochk.take_log(), "align:3"), "HBox 交叉轴溢出发出预警")
+
+    // ④ 补 align:3 后不再预警（不误报 ✓）
+    var _2 = dochk.take_log()
+    HBox hb2 = SDL3.createHBox({x: 0, y: 0, w: 200, h: 100})
+    hb2.add(SDL3.createPanel({x: 0, y: 0, w: 80, h: 160}), {align: 3, grow: 0, shrink: 0})
+    hb2.set_size(200.0, 100.0)
+    hb2.relayout()
+    check(dochk.take_log().len() == 0, "align:3 铺满交叉轴 ⇒ 零预警")
+
+    try { files.delete(bad) } catch e { print("[提示] 临时文件清理失败\n") }
+    try { dirs.rmdir(tmpDir) } catch e { print("[提示] 临时目录清理失败\n") }
+    print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+    SDL3.ttfQuit()
+}

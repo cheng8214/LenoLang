@@ -332,6 +332,14 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
             else if align == 1 { cy = y + pt + (innerH - ch) / 2.0 }
             else if align == 2 { cy = y + pt + innerH - ch }
             else { cy = y + pt }
+            // ★ 2026-12-24 反哺（CodeStats 实测）：HBox 子项交叉轴默认取自然高度 _natH（.ui 的 h）；
+            //   不写 align:3 且 h 大于内容区时，子项会溢出父容器、甚至压到下方页脚 ✗
+            //   ⇒ 只警告、不改布局语义（避免影响既有依赖自然高度的应用）✓
+            if align == 0 and g <= 0.0 and ch > innerH + 1.0 and _natH[i] > 0.0 {
+                dochk.warn_once("HBox 布局", "cross_h_overflow",
+                    "HBox 子项自然高度 " + _str(_natH[i]) + " 超出内容区 " + _str(innerH)
+                    + " ⇒ 会溢出父容器；请加 align:3（交叉轴铺满）或调小 h")
+            }
             float mn = o.get("minW", -1.0); if mn >= 0.0 and cw < mn { cw = mn }
             float mx = o.get("maxW", -1.0); if mx >= 0.0 and cw > mx { cw = mx }
             float mnh = o.get("minH", -1.0); if mnh >= 0.0 and ch < mnh { ch = mnh }
