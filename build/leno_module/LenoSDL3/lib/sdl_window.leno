@@ -14,6 +14,7 @@ import ffi
 import files          // 2026-11-18：LENO_FRAME_TRACE 的帧诊断写文件用（应用多关控制台 ⇒ print 看不见）
 import maths          // 控件透明度夹取 / 定时等待夹取（2026-11-01：maths.saturate / clampi）
 import "sdl_core.leno" as core
+import "sdl_font.leno" as fnt          // ★ 2026-12-25：窗口密度定下来后同步给字体层（按密度栅格化文字 ✓）
 import "sdl_clickthrough.leno" as ct      // 整窗鼠标穿透（2026-10-21；只依赖 core，无循环引用 ✓）
 use core.SDL_KeyboardEvent     // ★ 2026-10-13：testKeyDown 注入按键要用（Leno 要求"出现它的每一处都在 use 列表里" ✓）
 use core.(sdl3, SDL_Point, Size, SDL_Event, SDL_WindowEvent, SDL_MouseButtonEvent, SDL_MouseMotionEvent, Scancode)   // 后两个供自测注入点击/移动 ✓
@@ -392,32 +393,62 @@ export func isVirtual(int wid): bool {
     return i >= 0 and _virtOn(i)
 }
 
-// ★ 2026-11-21：**密度层** —— 逻辑像素 ↔ 物理像素的唯一换算点。
+// ★ 2026-11-21 / 2026-12-25 修订：**密度层** —— 逻辑像素 ↔ 物理像素的唯一换算点。
 //   为什么必须有：Android 上 SDL 给的窗口尺寸和事件坐标**都是物理像素**
 //   （`SDL_GetWindowDisplayScale` ≈ 2.75），而框架所有布局/字体/命中判断都按逻辑像素写。
 //   不换算的话：13px 字在 2.75x 屏上只有 4.7dp（小到看不清）、40px 按钮 = 14.5dp（远低于
 //   Material 的 48dp 最小触控尺寸）—— 界面"能用但手指点不中"。
-//   ⚠ **只在 Android 上除**：桌面 Windows/macOS 的 `SDL_GetWindowSize` 已经返回逻辑点
-//     （HiDPI 下 getSize < getSizeInPixels），再除一次界面会缩成 1/1.5 ✗（已验证：桌面 contentScale=1.5 时
-//     getSize 仍是逻辑值）。
+//   ★★ 2026-12-25（高分屏修复，用户反馈 4K 下界面字太小/没法放大）：
+//     **Win32 / X11 的 SDL 坐标同样是物理像素**（SDL3 官方 README-highdpi：
+//     "Windows and Android coordinate system always deals in physical device pixels,
+//      high DPI support is achieved by providing a content scale that tells the developer
+//      to draw objects larger. Ignoring this scale factor results in graphics appearing tiny."）
+//     ⇒ 之前在 Windows 上 `_dens` 恒 1.0，4K 屏开 150%/200% 显示缩放时窗口和字全是物理像素大小
+//     ⇒ 只有 1080p 的 2/3 大，改应用字号（最多 115%）也救不了（每行固定高度，超 1.2 还会裁字）。
+//     现在 Windows / X11 也走**同一条密度层**：密度 = `SDL_GetWindowDisplayScale`（150%⇒1.5、200%⇒2.0）
+//     ⇒ 窗口按 逻辑×密度 的物理像素创建、渲染器按密度放大（矢量清晰）、事件坐标除回逻辑、
+//     字体按密度栅格化（sdl_font.set_ui_density）⇒ 整窗等比例放大、布局不用改 ✓
+//     · macOS / Wayland：SDL 坐标本来就是逻辑点（macOS 式 High-DPI）⇒ 密度保持 1.0 不动 ✓
+//     · 测试/排障：`LENO_UI_DENSITY=<数>` 可强制模拟桌面显示缩放（100% 机器上验 150%/200% 效果）
 var _densForce = 0.0     // 0 = 按平台自动判断；>0 = 强制（测试用：桌面也能跑 Android 的代码路径 ✓）
 // 强制密度（0 恢复自动）。仅在测试/调试里用 —— 正常应用不要调。
 export func setDensityOverride(float v) { _densForce = if v > 0.0 then v else 0.0 }
 export func getDensityOverride(): float { return _densForce }
 
+// 是否走"物理像素坐标"的桌面平台（Windows / X11）—— SDL 的窗口/事件坐标是物理像素，
+//   必须靠密度层乘回逻辑像素。wayland/cocoa/android 返回 false（各自已有换算或本来就是逻辑点）。
+//   `LENO_UI_DENSITY` 设了也当 true（模拟测试用 ✓）
+func _isDesktopDpiPlatform(): bool {
+    var ov = _env("LENO_UI_DENSITY")
+    if ov != null and _str(ov).trim() != "" { return true }
+    string drv = core.currentVideoDriver()
+    return drv == "windows" or drv == "x11"
+}
+
 // 按平台/显示器算出密度（1.0 = 不需要换算）
-//   ⚠ 只用 `SDL_DisplayMode.pixel_density`：`SDL_GetWindowDisplayScale` 在 **Android 上恒为 1.0**
-//     （后端没实现）。实测 AVD 720x1280 / 420dpi 上它返回 1.0，照它算密度 = 什么都没做 ✗
-//     （这个是模拟器实测抓到的，桌面永远看不到 —— 桌面那个 API 是对的）
-func _resolveDensity(): float {
+//   · Android：`SDL_DisplayMode.pixel_density`（`SDL_GetWindowDisplayScale` 在 Android 恒 1.0 ✗）
+//   · Windows/X11：`SDL_GetWindowDisplayScale(window)`（显示缩放：150%⇒1.5、200%⇒2.0）
+//   · 其它桌面：1.0
+func _resolveDensity(Ptr[u8] hnd): float {
     if _densForce > 0.0 { return _densForce }
-    // ★ 桌面**一律不换算**：SDL 在 Windows/macOS 上的 getSize 已经是逻辑点，
-    //   即使显示器是 150% 也不该再除（否则界面缩成 2/3 ✗）
-    if _os() != "android" { return 1.0 }
-    float v = core.getPlatformDensity()
-    if v < 1.0 { return 1.0 }
-    if v > 6.0 { return 6.0 }      // 兜底：荒唐值别把界面缩没了
-    return v
+    if _os() == "android" {
+        float v = core.getPlatformDensity()
+        if v < 1.0 { return 1.0 }
+        if v > 6.0 { return 6.0 }      // 兜底：荒唐值别把界面缩没了
+        return v
+    }
+    if _isDesktopDpiPlatform() {
+        float v = 1.0
+        var ov = _env("LENO_UI_DENSITY")
+        if ov != null and _str(ov).trim() != "" {
+            v = _float(_str(ov).trim())
+        } eif hnd != null {
+            v = core.getWindowDisplayScale(hnd)
+        }
+        if v < 1.0 or v > 4.0 { return 1.0 }
+        return v
+    }
+    return 1.0
 }
 
 // 某窗口 ID 的密度（1.0 = 不做换算；窗口未注册/虚拟子窗口 ⇒ 1.0，子窗口活在父窗口的逻辑空间里 ✓）
@@ -1339,12 +1370,33 @@ export struct Window {
             ok = true
             return true
         }
-        handle = _lib.SDL_CreateWindow(title, w, h, flags)
+        // ★ 2026-12-25（高分屏修复）：Windows/X11 下窗口按 逻辑×密度 的**物理像素**创建
+        //   （SDL3 在这些平台用物理像素坐标，见 _resolveDensity 注释）。
+        //   先以 HIDDEN 建窗 ⇒ 查实际显示密度 → 把尺寸设成 w×dens / h×dens → 再 show，
+        //   避免先显示 1x 小窗再跳大（应用传的 w/h 始终是**逻辑尺寸** ✓）。
+        //   ⚠ `_densForce`（setDensityOverride）保留旧语义：窗口按传入尺寸建、再按密度折算
+        //     （test_density 用「物理 1100×825 ÷ 2.75 = 逻辑 400×300」这条路径 ✓ 别动）
+        bool deskDpi = _densForce <= 0.0 and _isDesktopDpiPlatform()
+        int crflags = flags
+        bool autoHide = deskDpi and (flags & 0x8) == 0        // SDL_WINDOW_HIDDEN = 0x8
+        if autoHide { crflags = flags | 0x8 }
+        handle = _lib.SDL_CreateWindow(title, w, h, crflags)
         ok = handle != null
-        // ★ 2026-11-21：窗口句柄有了才能问显示器密度（Android ≈2.75，桌面 100% ⇒ 1.0）
+        // ★ 窗口句柄有了才能问显示器密度（Android ≈2.75 / Windows 150%⇒1.5 / 桌面 100% ⇒ 1.0）
         //   放在这里而不是 registerOnly：`getSize()` 在 registerOnly 之前就会被调用（如下面的
         //   `SDL_SyncWindow` 之后取实际尺寸），那时 `_dens` 必须已经是对的 ✓
-        if ok { _dens = _resolveDensity(); _windowCount = _windowCount + 1 }
+        if ok {
+            _dens = _resolveDensity(handle)
+            core.setWindowDensity(handle, _dens)
+            fnt.set_ui_density(_dens)     // 文字按密度栅格化（清晰）+ 测量同口径 ✓
+            if deskDpi {
+                if _dens > 1.0001 {
+                    _lib.SDL_SetWindowSize(handle, maths.roundi(_float(w) * _dens), maths.roundi(_float(h) * _dens))
+                }
+                if autoHide { _lib.SDL_ShowWindow(handle) }
+            }
+            _windowCount = _windowCount + 1
+        }
         return ok
     }
     // 获取窗口 ID
@@ -1426,9 +1478,11 @@ export struct Window {
         return core.getWindowDisplayScale(handle)
     }
 
-    // 设置窗口位置
+    // 设置窗口位置（入参是**逻辑像素**，屏幕坐标；内部按密度换成物理像素 ✓）
     func setPosition(int x, int y): bool {
-        return _lib.SDL_SetWindowPosition(handle, x, y)
+        int px = x; int py = y
+        if _dens > 1.0001 { px = maths.roundi(_float(x) * _dens); py = maths.roundi(_float(y) * _dens) }
+        return _lib.SDL_SetWindowPosition(handle, px, py)
     }
 
     // 设置窗口是否可调整大小
@@ -1537,6 +1591,11 @@ export struct Window {
     //     会报假的「期望 [int,int]，实际 [int,int]」（2026-11-16 已在语言侧修好）✓
     func getPosition(): [int, int] {
         var[int, int](px, py) = core.getWindowPos(handle)
+        // ★ 2026-12-25：SDL 给的是物理像素（Windows 150% ⇒ ×1.5）⇒ 除回逻辑坐标，与 setPosition / getSize 同口径 ✓
+        if _dens > 1.0001 {
+            px = maths.roundi(_float(px) / _dens)
+            py = maths.roundi(_float(py) / _dens)
+        }
         return px, py
     }
 
@@ -1553,8 +1612,13 @@ export struct Window {
     func setRelativeMouse(bool v): bool          { return _lib.SDL_SetWindowRelativeMouseMode(handle, v) }
     func getRelativeMouse(): bool                { return _lib.SDL_GetWindowRelativeMouseMode(handle) }
 
-    // 限制窗口最小尺寸
-    func setMinSize(int w, int h): bool          { return _lib.SDL_SetWindowMinimumSize(handle, w, h) }
+    // 限制窗口最小尺寸（逻辑像素 ⇒ 按密度换成物理像素；Windows 高分屏下最小尺寸也跟着放大 ✓）
+    func setMinSize(int w, int h): bool {
+        if virt { return true }
+        int pw = w; int ph = h
+        if _dens > 1.0001 { pw = maths.roundi(_float(w) * _dens); ph = maths.roundi(_float(h) * _dens) }
+        return _lib.SDL_SetWindowMinimumSize(handle, pw, ph)
+    }
 
     // 窗口闪烁（FLASH_BRIEFLY=短暂, FLASH_UNTIL_FOCUSED=直到获得焦点, FLASH_CANCEL=取消）
     func flash(int op): bool                     { return _lib.SDL_FlashWindow(handle, op) }
@@ -1605,6 +1669,7 @@ export struct Window {
             // ★ 2026-12-24 统一弹层销毁契约 ⑤：兜底清掉本窗口残留弹层与捕获区
             lyr.purge_window_layers(handle)
             core.dropPopupCaptures(wid)
+            core.clearWindowDensity(handle)
             _lib.SDL_DestroyWindow(handle); handle = null; ok = false; _windowCount = _windowCount - 1
         }
     }
@@ -2609,9 +2674,9 @@ export struct Window {
         // ★ 2026-11-21：密度交给渲染器 —— 它把 setScale 乘进 dens（SSAA 时是 ssaaScale*dens）
         //   ⇒ 之后所有绘制调用继续用**逻辑坐标**，落到物理像素上自动放大 ✓（桌面 1.0 = 不变 ✓）
         ren.setDensity(_dens)
-        // ★ 密度 > 1 ⇒ 这是移动平台，指针就是手指 ⇒ 让控件放开"拖动内容滚动"这类手势
-        //   （桌面密度 1.0 ⇒ 保持 false ⇒ 鼠标左键拖动语义不变 ✓）
-        if _dens > 1.0 { event.setPointerIsTouch(true) }
+        // ★ 密度 > 1 且是移动平台 ⇒ 指针就是手指 ⇒ 让控件放开"拖动内容滚动"这类手势
+        //   ★ 2026-12-25：Windows/X11 高分屏密度也 > 1，但那是鼠标桌面 ⇒ 不能置触摸（否则左键拖动变手势 ✗）
+        if _os() == "android" and _dens > 1.0 { event.setPointerIsTouch(true) }
         if aaScale > 0.0 { ren.enableSSAA(actualSz.w, actualSz.h, aaScale) }
         // ★ 同步根布局到实际窗口尺寸（setRootAt 在 run() 前调用，此时窗口可能已被系统改变尺寸）
         if root != null {
@@ -3384,10 +3449,13 @@ pri func _tickDt(int wid): float {
                         var[int, int](_wx, _wy) = core.getWindowPos(_runHnds[_mi2])
                         var[float, float](_ex, _ey) = ev.mousePos()
                         var[int, int](_gx, _gy) = core.getGlobalMouse()
+                        // ★ 2026-12-25：窗口位置/全局鼠标是**物理像素**，事件坐标已除回逻辑 ⇒ 乘回 _pd 再比
+                        //   （Windows 高分屏 dens>1 时三条不一致会把正常点击误判成"挂错窗口"丢掉 ✗）
                         // 容差 16px：事件排队期间指针可能微动；而"挂错窗口"的偏差是
                         // 两个窗口之间的位移（通常上百 px），不会被误放 ✓
-                        if maths.abs(_float(_wx) + _ex - _float(_gx)) > 16.0
-                            or maths.abs(_float(_wy) + _ey - _float(_gy)) > 16.0 {
+                        float _tol = 16.0 * _pd
+                        if maths.abs(_float(_wx) + _ex * _pd - _float(_gx)) > _tol
+                            or maths.abs(_float(_wy) + _ey * _pd - _float(_gy)) > _tol {
                             // motion 被丢掉 ⇒ 之前被它点亮的 hover 需要清一次（否则卡住）
                             if ev.isMouseMotion() and not _modalHoverDirty {
                                 _pushHoverClear(wid)

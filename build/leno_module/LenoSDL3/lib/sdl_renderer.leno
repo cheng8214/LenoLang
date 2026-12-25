@@ -1146,22 +1146,28 @@ const BX_TEX    = 4   // 批处理文字纹理
         int b = color & 0xFF
         float alphaMod = 1.0
         if ((color >> 24) & 0xFF) < 255 { alphaMod = ((color >> 24) & 0xFF) / 255.0 }
-        if ssaa and ssaaScale > 0.0 {
+        // ★ 2026-12-25（高分屏修復）：栅格化倍率 = 渲染总倍率 `_renderFactor()`（SSAA × UI 密度；
+        //   Windows 显示缩放 150%⇒1.5 / 200%⇒2.0 由 setDensity 传入）。
+        //   按 pt×rf 出字形纹理、再以 tex.width/rf 画回逻辑坐标 ⇒ 物理像素 1:1、不发虚；
+        //   与 Font.measureString（按 pt×rf 测量再除回，见 sdl_font）对齐 ⇒ 居中/截断/点选不错位 ✓
+        //   （桌面没开 SSAA/密度 1.0 ⇒ rf=1.0 走下面 1x 分支，与改动前逐字一致 ✓）
+        float rf = _renderFactor()
+        if rf > 1.0001 {
             // ★ 2026-11-13：不再"每个标签两次 setFontSize"（setFontSize = SetFontSize + 三个
             //   getter，8 次 SDL 调用/标签/帧）—— 目标字号作为参数传下去，**只在真正
             //   创建纹理时**临时切一次（见 Font._getCachedTex 的 pt 参数）。
-            float rpt = f._pt * ssaaScale
+            float rpt = f._pt * rf
             // 图集命中 ⇒ 同一张纹理 + 一段 UV（整帧文字合成一次提交）；未命中走旧路径
             AtlasReg rg = _atlasLookup(f, text, r, g, b, rpt)
             if rg.w > 0.0 {
-                pushTexBatch(_atlasTex, x, y, rg.w / ssaaScale, rg.h / ssaaScale, alphaMod,
+                pushTexBatch(_atlasTex, x, y, rg.w / rf, rg.h / rf, alphaMod,
                              rg.u0, rg.v0, rg.u1, rg.v1)
                 return
             }
             TextTexture tex = f._getCachedTex(handle, text, r, g, b, rpt)
             if tex.ok {
-                float dw = tex.width  / ssaaScale
-                float dh = tex.height / ssaaScale
+                float dw = tex.width  / rf
+                float dh = tex.height / rf
                 pushTexBatch(tex.texture, x, y, dw, dh, alphaMod)
             }
             return

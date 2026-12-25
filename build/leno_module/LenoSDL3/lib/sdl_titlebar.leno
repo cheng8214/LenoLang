@@ -255,9 +255,24 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     pri int    dragStartWinX = 0, dragStartWinY = 0
     pri Ptr[u8] winHandle = null
     // ★ 窗口尺寸缓存：避免每帧调用 SDL_GetWindowSize（仅在拖拽/缩放后置脏）
+    //   ★ 2026-12-25（高分屏适配）：存的是**逻辑尺寸**（与事件坐标/控件布局同一坐标系）——
+    //     SDL 在 Windows/X11 上给的是物理像素，要按框架密度除回去（见 _syncWinLogicalSize）；
+    //     手动拖边缩放那条路（startResize/doResize）仍用物理像素（鼠标全局坐标也是物理）✓
     pri int cachedWinW = 0
     pri int cachedWinH = 0
     pri bool winSizeDirty = true
+
+    // 刷新窗口逻辑尺寸缓存（物理像素 ÷ 框架密度）
+    pri func _syncWinLogicalSize() {
+        var[int, int](_ww, _wh) = core.getWindowSize(winHandle)
+        float d = core.windowDensity(winHandle)
+        if d > 1.0001 {
+            _ww = maths.roundi(_float(_ww) / d)
+            _wh = maths.roundi(_float(_wh) / d)
+        }
+        cachedWinW = _ww; cachedWinH = _wh
+        winSizeDirty = false
+    }
     bool   _loaded = false
     pri bool   borderlessApplied = false
     // ★ 是否允许缩放（2026-10-09 加 ✓，默认 true = 历史行为不变）
@@ -416,8 +431,7 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
         if winHandle == null { return HITTEST_NORMAL }
         if allowResize and not maximized {
             if winSizeDirty {
-                var[int, int](ww, wh) = core.getWindowSize(winHandle)
-                cachedWinW = ww; cachedWinH = wh; winSizeDirty = false
+                _syncWinLogicalSize()
             }
             int e = detectEdge(_float(px), _float(py), cachedWinW, cachedWinH)
             if e != EDGE_NONE { return edge_to_hittest(e) }
@@ -648,10 +662,7 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
         //   原先这里**每个事件**都调一次 `SDL_GetWindowSize`（native 调用）✗ —— 而尺寸只在
         //   缩放结束(351) / 拖拽结束(389) / 窗口状态切换(458,462) / 尺寸变化(579) / resize 事件
         //   （上一行）时变 ⇒ 只在脏时查一次即可 ✓
-        if winSizeDirty {
-            var[int, int](_ww, _wh) = core.getWindowSize(winHandle)
-            cachedWinW = _ww; cachedWinH = _wh; winSizeDirty = false
-        }
+        if winSizeDirty { _syncWinLogicalSize() }
         w = _float(cachedWinW)
 
         // 跟踪最大化/还原状态（切换时清除按钮悬停，防止状态残留导致关闭按钮变红）
@@ -687,10 +698,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         if allowResize and not maximized and not _dragging
             and (ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp()) {
             // ★ 复用缓存，避免每帧 getWindowSize
-            if winSizeDirty and winHandle != null {
-                var[int, int](_ww, _wh) = core.getWindowSize(winHandle)
-                cachedWinW = _ww; cachedWinH = _wh; winSizeDirty = false
-            }
+            if winSizeDirty and winHandle != null { _syncWinLogicalSize() }
             int winH = cachedWinH
             int edge = detectEdge(mx, my, cachedWinW, winH)
             if edge != 0 {
@@ -914,8 +922,9 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         }
         if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
             var[float, float](mx, my) = ev.mousePos()
-            var[int, int](ww, hh) = core.getWindowSize(winHandle)
-            int edge = detectEdge(mx, my, ww, hh)
+            // 逻辑尺寸（与 mx/my 同坐标系）；缩放结果再按物理像素写回 SDL ✓
+            if winSizeDirty and winHandle != null { _syncWinLogicalSize() }
+            int edge = detectEdge(mx, my, cachedWinW, cachedWinH)
             if edge != 0 {
                 startResize(edge)
                 return true
@@ -976,9 +985,12 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             newH = resizeStartH + dy
         }
 
-        // 防止窗口尺寸过小
-        if newW < 100 { newW = 100; newX = resizeStartWinX + (resizeStartW - 100) }
-        if newH < 100 { newH = 100; newY = resizeStartWinY + (resizeStartH - 100) }
+        // 防止窗口尺寸过小（物理像素下限 = 100 逻辑 × 密度；桌面密度 1.0 时与旧值 100 一致 ✓）
+        float dens = core.windowDensity(winHandle)
+        if dens < 1.0 { dens = 1.0 }
+        int minPx = maths.roundi(100.0 * dens)
+        if newW < minPx { newW = minPx; newX = resizeStartWinX + (resizeStartW - minPx) }
+        if newH < minPx { newH = minPx; newY = resizeStartWinY + (resizeStartH - minPx) }
 
         core.lib().SDL_SetWindowSize(winHandle, newW, newH)
             winSizeDirty = true   // 尺寸变化后刷新缓存
@@ -1035,10 +1047,7 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
         // 同步窗口宽度
         // 缓存：仅在脏时查询 SDL，避免每帧 native call
         if winHandle != null {
-            if winSizeDirty {
-                var[int, int](_ww, _wh) = core.getWindowSize(winHandle)
-                cachedWinW = _ww; cachedWinH = _wh; winSizeDirty = false
-            }
+            if winSizeDirty { _syncWinLogicalSize() }
             w = _float(cachedWinW)
         }
 

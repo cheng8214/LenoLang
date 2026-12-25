@@ -87,6 +87,10 @@ export const WRAP_ALIGN_RIGHT  = 2
 
 export var _ttfInited = false
 
+// ★ 2026-12-25：UI 密度（逻辑→物理倍率）—— 声明必须放在 Font 之前（否则 Font.measureString
+//   引用它时编译器还没见到类型，会退化成 any）。赋值/说明见 set_ui_density ✓
+var _uiDensity = 1.0
+
 
 
 // ==================== Font ====================
@@ -265,9 +269,11 @@ export struct Font {
 
     func measureString(string text): [float, float] {
         if not ok { return 0.0, 0.0 }
-        // 实际测量字号：SSAA 下为 2x，否则 1x。作为缓存 key 维度，自动区分两种测量方式，
-        // 缓存命中时连 TTF_SetFontSize 都省掉（measure 在 Edit 中调用极密集）。
-        float mpt = if aaScale > 0.0 then _pt * aaScale else _pt
+        // 实际测量字号：SSAA 或 UI 密度下为 `_pt × 倍率`，再除回逻辑尺寸（见下）
+        // ★ 2026-12-25：显式 setSSAA 优先；否则跟随全局 UI 密度（Windows 高分屏 = 系统显示缩放）
+        //   ⇒ 没调 setSSAA 的控件（Label/Table/CheckBox…）测量与 drawText 的密度栅格化同口径 ✓
+        float eff = if aaScale > 0.0 then aaScale else _uiDensity
+        float mpt = _pt * eff
         // MRU 快路径：同一文字连续调用（渲染循环里极常见）—— 直接比文本与倍率，
         // 命中时连缓存 key 都不用拼（省一次字符串分配，见字段处实测）。
         if mpt == measLastMpt and text == measLastText {
@@ -284,19 +290,19 @@ export struct Font {
         }
         float mw = 0.0
         float mh = 0.0
-        if aaScale > 0.0 {
-            // SSAA 一致测量：临时放大到 pt*scale 测量，再除以 scale 得到逻辑宽度。
-            // 必须与 drawText 在 SSAA 下「渲染 2x 纹理、按 tex.width/scale 绘制」的
+        if eff > 1.0001 {
+            // 密度/SSAA 一致测量：临时放大到 pt*eff 测量，再除以 eff 得到逻辑宽度。
+            // 必须与 drawText 在密度倍率下「渲染 pt*eff 纹理、按 tex.width/eff 绘制」的
             // 精确（非取整）宽度完全一致，否则命中测试/光标/选区边界会和真实文字错位
             // （最坏每字符边界差 0.5px，点击字符间隙时光标会落到前一格）。
             float origPt = _pt
-            ttfLib().TTF_SetFontSize(handle, origPt * aaScale)
+            ttfLib().TTF_SetFontSize(handle, origPt * eff)
             SDL_Point pt = SDL_Point.malloc()
             ttfLib().TTF_GetStringSize(handle, text, 0, &pt.x, &pt.y)
             ttfLib().TTF_SetFontSize(handle, origPt)
-            // 注意：不取整。tex.width(2x) == TTF_GetStringSize(2x)，故 tex.width/scale == pt.x/scale
-            mw = pt.x / aaScale
-            mh = pt.y / aaScale
+            // 注意：不取整。tex.width(eff) == TTF_GetStringSize(eff)，故 tex.width/eff == pt.x/eff
+            mw = pt.x / eff
+            mh = pt.y / eff
             pt.free()
         } else {
             SDL_Point pt = SDL_Point.malloc()
@@ -322,15 +328,19 @@ export struct Font {
         return mw, mh
     }
 
+    // 清掉逐码点宽度缓存（倍率变化时用：SSAA 或 UI 密度变了 ⇒ 旧宽度作废）
+    // ★ 2026-12-25：从 setSSAA 抽出来，供全局 set_ui_density 复用 ✓
+    func _dropWidthCache() {
+        chWAscii = []
+        _resetAsciiBuf()
+        if cpW != null { nat.cpw_free(cpW); cpW = null }
+    }
+
     // 设置 SSAA 倍数（与所用 Renderer 的 getSSAA() 一致）；传 0 关闭。
     // 仅影响 measureString 的测量方式，使其与 drawText 的 2x 渲染对齐。
     func setSSAA(float scale) {
         // ★ 2026-11-13：逐码点宽度缓存依赖测量倍率（SSAA 下宽度不同）⇒ 倍率一变就清空
-        if scale != aaScale {
-            chWAscii = []
-            _resetAsciiBuf()
-            if cpW != null { nat.cpw_free(cpW); cpW = null }
-        }
+        if scale != aaScale { _dropWidthCache() }
         aaScale = scale
     }
 
@@ -837,17 +847,36 @@ export func set_ui_font_scale(float s) {
     UI_FONT_SCALE = s
 }
 
-// ★ 2026-12-07：**跟随系统字体缩放**（用户反馈：框架不跟系统缩放 ⇒ 高分辨率屏字体太小）
-//   之前字体恒按 96dpi 换算（13px 就是 13 物理像素）⇒ 4K / 150% 缩放的屏幕上字只有
-//   应有大小的 2/3。现在 `createFontAuto` 把**系统缩放**乘进来：
-//     · 显示缩放：SDL_DisplayMode.pixel_density（Windows 100%⇒1.0、150%⇒1.5 ✓）
-//     · 「设置 → 辅助功能 → 文本大小」：HKCU\Software\Microsoft\Accessibility\TextScaleFactor
-//       （DWORD 百分数，100 = 1.0、125 = 1.25；老系统没这个值 ⇒ 1.0）
-//     · 二者相乘后封顶 2.0（布局行高是固定像素，再大必裁）
-//   应用自己调的 `setUIFontScale` 仍是**相对系统**的倍数（不是绝对值 ✓）：
-//     系统 150% + 应用选「大 115%」⇒ 实际 1.725；选「小 90%」⇒ 1.35（可用来在小屏降一点）
-//   · 其它平台保持 1.0（Android 已由整个窗口的密度层缩放；macOS/Linux 暂不动）
-//   · `LENO_UI_SYSTEM_SCALE=<数>` 可强制（自检/排障；设 1 即退回旧行为）
+// ★ 2026-12-25（高分屏修复，反哺框架）：**UI 密度**（逻辑→物理倍率，来自窗口层按系统显示缩放算的 `_dens`：
+//   Windows 150% ⇒ 1.5、200% ⇒ 2.0；Android 仍是屏幕密度）。窗口层建窗后调 `set_ui_density` 登记。
+//   它和 `UI_FONT_SCALE`（应用字号倍数）不是一回事：
+//     · 布局与字号逻辑尺寸**不变**（仍按 13 = 13 逻辑像素排版，不会被固定行高裁字）
+//     · 只是文字**栅格化到物理分辨率**：drawText 按 `pt×密度` 出图、再按 `tex宽/密度` 画回逻辑坐标
+//       （1:1 物理像素，不发虚）；measureString 用同样倍率测量再除回来 ⇒ 点选/截断/居中仍对齐 ✓
+//   必须在创建控件/字体之前设好（窗口 init 里就会设）；变值时清掉逐码点宽度缓存 ✓
+//   （变量声明在文件前部 Font 定义之前，类型推断需要 ✓）
+export func set_ui_density(float d) {
+    if d < 1.0 { d = 1.0 }
+    if d > 4.0 { d = 4.0 }
+    if d == _uiDensity { return }
+    _uiDensity = d
+    for _fontPool.len() to i {
+        Font f = _fontPool[i]
+        if f.ok { f._dropWidthCache() }
+    }
+}
+export func get_ui_density(): float { return _uiDensity }
+
+// ★ 2026-12-07 / 2026-12-25 修订：**跟随系统字体缩放**（用户反馈：框架不跟系统缩放 ⇒ 高分辨率屏字体太小）
+//   2026-12-25 高分屏修复后职责拆开：
+//     · **显示缩放**（Windows 显示设置 100%/125%/150%/200%）改由窗口层的**密度层**统一放大整窗
+//       （窗口物理尺寸、布局、渲染、事件坐标全按倍率走，见 sdl_window 的 `_resolveDensity`）；
+//       此前这里把显示缩放乘进字号而布局不动 ⇒ 200% 时按钮文字被固定行高裁掉（实测截图 ✗）。
+//     · 这里只保留「设置 → 辅助功能 → 文本大小」：HKCU\Software\Microsoft\Accessibility\TextScaleFactor
+//       （DWORD 百分数，100 = 1.0、125 = 1.25；老系统没这个值 ⇒ 1.0）—— 它本来就只放大文字 ✓
+//     · 封顶 1.5（布局行高是固定像素，再大必裁）
+//   应用自己调的 `setUIFontScale` 仍是**相对系统**的倍数（不是绝对值 ✓）；
+//   `LENO_UI_SYSTEM_SCALE=<数>` 可强制（自检/排障；设 1 即退回旧行为）
 clib advapi32_font {
     i32 RegGetValueW(Ptr hkey, Ptr subkey, Ptr value, u32 flags, Ptr type, Ptr data, Ptr size)
 }
@@ -893,13 +922,12 @@ export func get_system_font_scale(): float {
     if ov != null and _str(ov).trim() != "" {
         s = _float(_str(ov).trim())
     } eif _os() == "windows" {
-        float dpi = core.getPlatformDensity()        // SDL 的显示缩放（150% ⇒ 1.5）
-        if dpi >= 1.0 and dpi <= 4.0 { s = dpi }
+        // ★ 2026-12-25：显示缩放（DPI）已由窗口层密度层承担；这里只跟「文本大小」辅助功能 ✓
         float ts = win_text_scale()
-        if ts > 1.0 { s = s * ts }
+        if ts > 1.0 { s = ts }
     }
     if s < 1.0 { s = 1.0 }
-    if s > 2.0 { s = 2.0 }
+    if s > 1.5 { s = 1.5 }
     _sysFontScale = s
     return s
 }

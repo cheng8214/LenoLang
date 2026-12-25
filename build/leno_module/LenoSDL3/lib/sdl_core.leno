@@ -817,6 +817,38 @@ export func getPlatformDensity(): float {
 //   （原本只查 SDL_DisplayMode，实测 Android 上拿不到 ⇒ 统一收敛到 getPlatformDensity ✓）
 export func getDisplayPixelDensity(): float { return getPlatformDensity() }
 
+// ★ 2026-12-25（高分屏修复）：**窗口句柄 → 框架密度**登记表（逻辑→物理倍率）。
+//   由 sdl_window 建窗后登记（Windows 高分屏 = 系统显示缩放 1.25/1.5/2.0；Android = 屏幕密度；
+//   其它桌面/未知 = 1.0）；标题栏 / 菜单 / 弹出菜单这类只拿得到 SDL 窗口句柄、
+//   又要把 SDL 原始物理尺寸/坐标换算回逻辑坐标的地方统一查这里 ✓
+//   （不用 SDL_GetWindowDisplayScale：Android 上它恒 1.0，macOS/Wayland 上它是 2.0 而框架并不缩放）
+Array[Ptr[u8]] _winDensH = []
+Array[float] _winDensV = []
+export func setWindowDensity(Ptr[u8] window, float dens) {
+    if window == null { return }
+    for _winDensH.len() to i {
+        if _winDensH[i] == window { _winDensV[i] = dens; return }
+    }
+    _winDensH.add(window); _winDensV.add(dens)
+}
+export func clearWindowDensity(Ptr[u8] window) {
+    if window == null { return }
+    for _winDensH.len() to i {
+        if _winDensH[i] == window {
+            _winDensH.remove(i); _winDensV.remove(i)
+            return
+        }
+    }
+}
+export func windowDensity(Ptr[u8] window): float {
+    if window != null {
+        for _winDensH.len() to i {
+            if _winDensH[i] == window { return _winDensV[i] }
+        }
+    }
+    return 1.0
+}
+
 // ★ 2026-11-16：**某块显示器的可用区**（已扣任务栏；任务栏在上下左右都算对 ✓）
 //   返回 x, y, w, h（**虚拟桌面**坐标：副屏在主屏左边/上边时是负值 ⇒ 别假设 ≥ 0 ✓）
 //   取不到（dummy 视频驱动 / 显示器刚拔掉）⇒ w/h 返回 0，调用方自己兜底 ✓

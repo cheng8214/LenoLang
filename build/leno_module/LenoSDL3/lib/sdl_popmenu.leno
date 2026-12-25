@@ -163,13 +163,29 @@ export struct PopMenu {
         if _font.ok { _font.close() }
     }
 
+    // 当前窗口的逻辑↔物理密度（Windows 显示缩放；其他平台 1.0）
+    // ★ 2026-12-25（高分屏适配）：showAt 的屏幕坐标 / SDL 显示器可用区 / 全局鼠标都是**物理像素**，
+    //   而菜单面板尺寸/坐标（字体测量、_colW）是**逻辑像素**，混算会错位 ⇒ 统一经 _rndDiv 换算 ✓
+    pri func _ds(): float {
+        float d = core.windowDensity(win.getHandle())
+        if d < 1.0 { d = 1.0 }
+        return d
+    }
+    pri func _rndDiv(float v, float d): int {
+        float q = v / d
+        if q < 0.0 { return _int(q - 0.5) }
+        return _int(q + 0.5)
+    }
+
     // ===== 弹出 / 收起 =====
     // 在屏幕坐标 (x, y) 弹出：菜单**底边**贴光标（系统菜单就这么摆 ✓），并夹进屏幕可用区 ✓
     // 之后展开子菜单会**重新排版**（窗口变宽变高）⇒ 仍以这个锚点为准重新定位 ✓
+    // ⚠ (x, y) 是 SDL 屏幕坐标（物理像素；托盘点击/全局鼠标给的就是它）
     func showAt(int x, int y) {
         if not made { return }
-        anchorX = x
-        anchorY = y
+        float ds = _ds()
+        anchorX = _rndDiv(_float(x), ds)
+        anchorY = _rndDiv(_float(y), ds)
         for exp.len() to i { exp[i] = false }      // 每次弹出都从"只显示顶级"开始 ✓
         hover = -1
         armed = false
@@ -197,7 +213,8 @@ export struct PopMenu {
         // ⚠ getGlobalMouse() 是**多返回值**（[int, int]）⇒ 只能解构，**不能下标** ✗
         //   写 gm[0] 会抛「下标访问: 对象不支持索引」（本模块踩过一次 ✓）
         var[int, int](gx, gy) = core.getGlobalMouse()
-        if _insidePanels(_float(gx - x), _float(gy - y)) { return }
+        float ds = _ds()
+        if _insidePanels(_float(gx) / ds - _float(x), _float(gy) / ds - _float(y)) { return }
         hide()                                        // 落在所有面板之外 ⇒ 收起（面板间隙也算外面 ✓）
     }
 
@@ -261,10 +278,12 @@ export struct PopMenu {
         colY = []; _colTop = []; colBot = []
         for maxLv + 1 to l { colY.add(_PAD_Y); _colTop.add(-1.0); colBot.add(0.0) }
         collect(0, _level.len(), 0)
-        // 屏幕可用区
+        // 屏幕可用区（SDL 给物理像素 ⇒ 按密度换成逻辑坐标，与 _colW / anchor 同坐标系 ✓）
         SDL_Rect rc = SDL_Rect.malloc()
         _lib.SDL_GetDisplayUsableBounds(_lib.SDL_GetPrimaryDisplay(), &rc.x)
-        int sx = rc.x; int sy = rc.y; int sw = rc.w; int sh = rc.h
+        float bds = _ds()
+        int sx = _rndDiv(_float(rc.x), bds); int sy = _rndDiv(_float(rc.y), bds)
+        int sw = _rndDiv(_float(rc.w), bds); int sh = _rndDiv(_float(rc.h), bds)
         rc.free()
         // ★ 主列（0 层）的位置**只由自己决定**（底边贴锚点 + 按自身尺寸夹紧 ✓）
         //   ⇒ 子菜单是右飞还是左飞，主菜单都**纹丝不动** ✓（这正是之前被挤走的原因 ✗）

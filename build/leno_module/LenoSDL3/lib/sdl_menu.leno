@@ -645,7 +645,10 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         if winHnd != null {
             SDL_Point pt = SDL_Point.malloc()
             core.lib().SDL_GetWindowSize(winHnd, &pt.x, &pt.y)
-            if pt.x > 0 { _winW = pt.x; _winH = pt.y }
+            // ★ 2026-12-25（高分屏适配）：SDL 给的是物理像素 ⇒ 除回逻辑尺寸（窗口夹紧按逻辑坐标算）
+            float mds = core.windowDensity(winHnd)
+            if mds < 1.0 { mds = 1.0 }
+            if pt.x > 0 { _winW = _int(_float(pt.x) / mds + 0.5); _winH = _int(_float(pt.y) / mds + 0.5) }
             pt.free()
         }
         // 统一经 _panelRect 做窗口边界夹紧（主面板与子菜单共用同一逻辑）
@@ -695,7 +698,10 @@ export struct MenuBar impl Widget, HitTest, Themeable, Tickable, Visible, PopupL
         if _winW <= 0 and winHnd != null {
             SDL_Point pt = SDL_Point.malloc()
             core.lib().SDL_GetWindowSize(winHnd, &pt.x, &pt.y)
-            _winW = pt.x; _winH = pt.y
+            // ★ 2026-12-25：物理像素 → 逻辑尺寸（同弹出前刷新处 ✓）
+            float mds2 = core.windowDensity(winHnd)
+            if mds2 < 1.0 { mds2 = 1.0 }
+            _winW = _int(_float(pt.x) / mds2 + 0.5); _winH = _int(_float(pt.y) / mds2 + 0.5)
             pt.free()
         }
         // 使用实际窗口尺寸或保守估计（1080p 屏幕）
