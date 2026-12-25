@@ -12,3 +12,4 @@ root = "lib"
 # 源码：LenoMoudleSrc/LenoImage/src；缺失时模块直接抛错（无纯 Leno 回退）
 [native-libs.image_native]
 win   = "lib/win/image_native.dll"
+linux = "lib/linux/image_native.so"

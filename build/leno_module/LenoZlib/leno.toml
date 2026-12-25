@@ -10,3 +10,4 @@ root = "lib"
 
 [native-libs.zlib_native]
 win   = "lib/win/zlib_native.dll"
+linux = "lib/linux/zlib_native.so"

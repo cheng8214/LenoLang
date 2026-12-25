@@ -46,7 +46,8 @@ linux = "lib/linux/SDL3_ttf.so"
 # 源码：LenoMoudleSrc/LenoSDL3/src/sdl3_native/sdl3_native.c
 #   · Windows：src/sdl3_native/build_dll.bat → lib/win/sdl3_native.dll
 #   · Linux  ：src/sdl3_native/build_so.sh   → lib/linux/sdl3_native.so
-# 只列已构建的平台产物（列了而文件不存在 ⇒ 打包报错）：目前只构建了 win64，Linux 待补。
+# 只列已构建的平台产物（列了而文件不存在 ⇒ 打包报错）。
 [native-libs.sdl3_native]
 win   = "lib/win/sdl3_native.dll"
+linux = "lib/linux/sdl3_native.so"
 
