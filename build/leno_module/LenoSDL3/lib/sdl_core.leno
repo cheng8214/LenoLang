@@ -203,6 +203,12 @@ clib sdl3 {
     u32  SDL_GetDisplayForPoint(Ptr[u8] point)   // const SDL_Point*
     bool SDL_SetWindowResizable(Ptr[u8] window, bool resizable)
     bool SDL_SetWindowBordered(Ptr[u8] window, bool bordered)
+    // 命中测试：让 WM/合成器处理无边框窗口的拖动与缩放（Windows WM_NCHITTEST /
+    //   X11 _NET_WM_MOVERESIZE / Wayland xdg_toplevel_move|resize）。
+    //   callback = SDL_HitTest（int(*)(SDL_Window*, const SDL_Point*, void*)）；传 null 取消。
+    bool SDL_SetWindowHitTest(Ptr[u8] window, Ptr[u8] callback, Ptr[u8] data)
+    // 当前视频后端名（"x11" / "wayland" / "windows" / …）—— 判断是否 Wayland
+    str8 SDL_GetCurrentVideoDriver()
     bool SDL_GetWindowSize(Ptr[u8] window, Ptr[i32] w, Ptr[i32] h)
     bool SDL_GetWindowDisplayScale(Ptr[u8] window, Ptr[f32] scale)
     // ★ 2026-11-21：桌面模式（含 pixel_density）—— Android 上拿屏幕密度的唯一可靠来源 ✓
@@ -740,6 +746,13 @@ export func getGlobalMouse(): [int, int] {
     lib().SDL_GetGlobalMouseState(&pt.x, &pt.y)
     var x = _int(pt.x); var y = _int(pt.y); pt.free()
     return x, y
+}
+// 当前视频后端名（"wayland" / "x11" / "windows" …）；取不到返回 ""。
+//   Wayland 下客户端不能移动顶层窗口 ⇒ 无边框拖动/缩放必须走 SDL_SetWindowHitTest。
+export func currentVideoDriver(): string {
+    var d = lib().SDL_GetCurrentVideoDriver()
+    if d == null { return "" }
+    return _str(d)
 }
 // 一次 FFI 调用获取窗口位置 x, y
 export func getWindowPos(Ptr[u8] window): [int, int] {

@@ -64,6 +64,31 @@ import "sdl_menu.leno" as mnu; use mnu.MenuBar
 //   `{tip: "设置"}` 的那个 ✓ 不能改名 ✗）⇒ 别名与字段同名会让模块在该作用域不可达
 //   （新警告 [模块别名被遮蔽] ✓ 见 M4）⇒ 别名用 `tooltip` ✓
 import "sdl_tooltip.leno" as tooltip    // 悬停提示复用框架那一套（与 Button/CheckBox 同一手感 ✓）
+import ffi
+
+// ==================== 命中测试（SDL_SetWindowHitTest）====================
+// 为什么用 hit-test 而不是"自己搬窗口"：
+//   旧实现靠 `SDL_SetWindowPosition` 在鼠标移动里搬窗口来实现拖动/左·上缩放。这在 **Wayland**
+//   下无效——客户端不允许程序移动顶层窗口、也拿不到可靠全局坐标 ⇒ 拖不动、左/上缩放变成从
+//   对面长大（2026-12 用户实测）。改用 SDL_SetWindowHitTest 把"开始拖动/缩放"交给 WM/合成器：
+//     Windows → WM_NCHITTEST；X11 → _NET_WM_MOVERESIZE；Wayland → xdg_toplevel_move/resize。
+//   三平台都支持（SDL3 3.4 实测源码里均有实现），且拖动/缩放由系统接管，行为更标准。
+
+// SDL_HitTestResult 取值（与 SDL3 同名枚举一致）
+const HITTEST_NORMAL            = 0
+const HITTEST_DRAGGABLE         = 1
+const HITTEST_RESIZE_TOPLEFT    = 2
+const HITTEST_RESIZE_TOP        = 3
+const HITTEST_RESIZE_TOPRIGHT   = 4
+const HITTEST_RESIZE_RIGHT      = 5
+const HITTEST_RESIZE_BOTTOMRIGHT = 6
+const HITTEST_RESIZE_BOTTOM     = 7
+const HITTEST_RESIZE_BOTTOMLEFT = 8
+const HITTEST_RESIZE_LEFT       = 9
+
+// SDL_HitTest 的 C 签名：int (*)(SDL_Window*, const SDL_Point*, void*)
+cfunc _HitTestCb(Ptr[u8] win, Ptr[u8] area, Ptr[u8] data):i32
+
 
 
 
@@ -250,6 +275,10 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
     pri int    resizeStartW = 0, resizeStartH = 0
     pri float  resizeEdgeThreshold = 6.0   // 边缘检测阈值（像素）
 
+    // ==================== 命中测试（每窗一个回调，捕获 self）====================
+    pri Ptr[u8] _hitCb = null        // ffi.callback 句柄（必须保活）
+    pri bool hitTestActive = false   // 已注册 SDL_SetWindowHitTest ⇒ 停止手动拖动/缩放
+
     // ==================== 回调 ====================
     pri func():void onClose = null
     pri func():void onMinimize = null
@@ -352,6 +381,73 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
             }
             borderlessApplied = true
         }
+        // 命中测试：**仅 Wayland** 需要（Wayland 下客户端不能移动顶层窗口）。
+        //   X11 / Windows 的原手动拖动·缩放本来正常 ⇒ 保持原样，零回归。
+        //   `LENO_HITTEST=1` 可强制启用（本机验证 / 反馈者 A/B）。
+        if handle != null and not hitTestActive {
+            string drv = core.currentVideoDriver()
+            var ov = _env("LENO_HITTEST")
+            bool force = (ov != null and _str(ov) == "1")
+            if drv == "wayland" or force {
+                hitTestActive = apply_hittest(handle)
+            }
+        }
+    }
+
+    // 注册 SDL_SetWindowHitTest（每窗一个回调，捕获非空局部别名读实时几何）。失败 ⇒ false。
+    pri func apply_hittest(Ptr[u8] handle): bool {
+        if _hitCb == null {
+            // ★ 与 web_net 同款：用**非空局部别名**捕获，避免依赖"闭包捕获 self"的语义
+            TitleBar me = self
+            _hitCb = ffi.callback(func(Ptr[u8] win, Ptr[u8] area, Ptr[u8] data): int {
+                return me.hitTestAt(ffi.read_int(area, 0), ffi.read_int(area, 4))
+            }, _HitTestCb)
+        }
+        try {
+            return core.lib().SDL_SetWindowHitTest(handle, _hitCb, null)
+        } catch e {
+            return false
+        }
+    }
+
+    // SDL_HitTest 回调体：窗口内坐标 → NORMAL / DRAGGABLE / RESIZE_*
+    //   优先级：边缘缩放 > 标题栏可拖拽区（排除中间控件 / 动作按钮 / 系统按钮）> 其余 NORMAL。
+    pri func hitTestAt(int px, int py): int {
+        if winHandle == null { return HITTEST_NORMAL }
+        if allowResize and not maximized {
+            if winSizeDirty {
+                var[int, int](ww, wh) = core.getWindowSize(winHandle)
+                cachedWinW = ww; cachedWinH = wh; winSizeDirty = false
+            }
+            int e = detectEdge(_float(px), _float(py), cachedWinW, cachedWinH)
+            if e != EDGE_NONE { return edge_to_hittest(e) }
+        }
+        float fpx = _float(px)
+        float fpy = _float(py)
+        if fpy >= y and fpy < y + h and fpx >= x {
+            if centerWidget != null and centerWCache > 0.0 {
+                if fpx >= centerX and fpx <= centerX + centerWCache
+                   and fpy >= centerY and fpy <= centerY + centerHCache {
+                    return HITTEST_NORMAL
+                }
+            }
+            if hitTestAction(fpx) != "" { return HITTEST_NORMAL }
+            if hitTestBtn(fpx) != BTN_NONE { return HITTEST_NORMAL }
+            return HITTEST_DRAGGABLE
+        }
+        return HITTEST_NORMAL
+    }
+
+    pri func edge_to_hittest(int e): int {
+        if e == EDGE_LEFT         { return HITTEST_RESIZE_LEFT }
+        if e == EDGE_RIGHT        { return HITTEST_RESIZE_RIGHT }
+        if e == EDGE_TOP          { return HITTEST_RESIZE_TOP }
+        if e == EDGE_BOTTOM       { return HITTEST_RESIZE_BOTTOM }
+        if e == EDGE_TOP_LEFT     { return HITTEST_RESIZE_TOPLEFT }
+        if e == EDGE_TOP_RIGHT    { return HITTEST_RESIZE_TOPRIGHT }
+        if e == EDGE_BOTTOM_LEFT  { return HITTEST_RESIZE_BOTTOMLEFT }
+        if e == EDGE_BOTTOM_RIGHT { return HITTEST_RESIZE_BOTTOMRIGHT }
+        return HITTEST_NORMAL
     }
 
     // 手动设置窗口句柄（兼容旧式调用）
@@ -598,10 +694,10 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             int winH = cachedWinH
             int edge = detectEdge(mx, my, cachedWinW, winH)
             if edge != 0 {
-                // 请求对应的缩放光标
+                // 请求对应的缩放光标（悬停手感；缩放动作本身交给 hit-test 时不再手动 startResize）
                 requestResizeCursor(edge)
-                // 鼠标按下时开始缩放
-                if ev.isMouseButtonDown() and ev.mouseButton() == 1 {
+                // 手动缩放仅在 hit-test 不可用时启用（Wayland 下必须靠 WM/合成器）
+                if ev.isMouseButtonDown() and ev.mouseButton() == 1 and not hitTestActive {
                     startResize(edge)
                     return
                 }
@@ -711,10 +807,10 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
             } else if btn == 1 and showMinimize {
                 doMinimize()
             } else {
-                // 标题栏非按钮区域：双击切换最大化，单击开始拖拽
+                // 标题栏非按钮区域：双击切换最大化；单击开始拖拽（hit-test 可用时由系统接管拖动）
                 if ev.mouseClicks() >= 2 {
                     if showMaximize { doToggleMaximize() }
-                } else {
+                } else if not hitTestActive {
                     _dragging = true
                     _dragMoved = false   // ★ 阈值标记复位：动够了才真搬窗口（见拖拽分支的注释 ✓）
                     var[int, int](_dgx, _dgy) = core.getGlobalMouse(); dragStartGX = _dgx; dragStartGY = _dgy
@@ -802,6 +898,8 @@ if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCou
     //   ⇒ 标题栏收不到"按下"，结果只能悬停变光标、拖不动边（用户实测）。
     //   返回 true = 这条事件已被缩放消费，窗口不要再往下派发。
     func handle_edge_event(Event ev): bool {
+        // hit-test 可用时边缘缩放由 WM/合成器接管，不再消费事件（否则会与系统缩放打架）
+        if hitTestActive { return false }
         if not allowResize or maximized or winHandle == null { return false }
         if resizeEdge != EDGE_NONE {
             if ev.isMouseMotion() { doResize(); return true }
