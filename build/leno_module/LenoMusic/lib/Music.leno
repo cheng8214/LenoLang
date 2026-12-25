@@ -68,8 +68,9 @@ export func getInfo(string p) { decoder.getInfo(p) }
 //   · FLAC 有 padding 时**原地只改头部**（55MB 文件 0ms）；没有则整文件重写并顺手留 16KB padding
 export func readTag(string p): TagInfo { return tagger.read_tag(p) }
 // 写标签：返回 "" = 成功，否则是给用户看的原因
-export func writeTag(string p, string title, string artist, string coverPath, string lyricText): string {
-    return tagger.write_tag(p, title, artist, coverPath, lyricText)
+//   ★ 2026-12-25（issue #18）：新增 album（默认 "" = 沿用原标签里的专辑；不会再把专辑弄丢）
+export func writeTag(string p, string title, string artist, string coverPath, string lyricText, string album = ""): string {
+    return tagger.write_tag(p, title, artist, coverPath, lyricText, album)
 }
 
 // ==================== Generator ====================

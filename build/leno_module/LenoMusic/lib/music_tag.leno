@@ -1,8 +1,11 @@
-// music_tag.leno — 音频文件标签：**读 + 写**封面/歌词/标题/歌手（2026-10-28）
+// music_tag.leno — 音频文件标签：**读 + 写**封面/歌词/标题/歌手/专辑（2026-10-28）
 // ----------------------------------------------------------------------------
 // 支持格式：
-//   · MP3 → ID3v2.3（TIT2 / TPE1 / APIC / USLT）
-//   · FLAC → Vorbis Comment（TITLE / ARTIST / LYRICS）+ PICTURE（type=3 封面）
+//   · MP3 → ID3v2.3（TIT2 / TPE1 / TALB / APIC / USLT）
+//   · FLAC → Vorbis Comment（TITLE / ARTIST / ALBUM / LYRICS）+ PICTURE（type=3 封面）
+//   ★ 2026-12-25（issue #18）：重写标签原先只写 TITLE/ARTIST/封面/歌词 ⇒ 把原文件里的
+//     专辑丢掉了。现在写 TALB / ALBUM；且 album 传空串时**沿用原标签里的专辑**（调用方
+//     没传专辑也不丢）。
 //   其它（m4a/aac/ogg/wav…）→ 不支持：读回空、写返回原因，**不动文件** ✓
 //
 // 写法的两条路径（关键设计）：
@@ -176,10 +179,11 @@ func id3_uslt(string lyricText): string {
     return id3_frame("USLT", body)
 }
 
-func id3_tag(string title, string artist, string coverPath, string lyricText): string {
+func id3_tag(string title, string artist, string album, string coverPath, string lyricText): string {
     string body = ""
     if title != "" { body = body + id3_frame("TIT2", id3_text(title)) }
     if artist != "" { body = body + id3_frame("TPE1", id3_text(artist)) }
+    if album != "" { body = body + id3_frame("TALB", id3_text(album)) }
     string apic = id3_apic(coverPath)
     if apic != "" { body = body + apic }
     string uslt = id3_uslt(lyricText)
@@ -200,13 +204,13 @@ func id3_old_size(File f): int {
     return total
 }
 
-func embed_mp3(string path, string title, string artist, string coverPath, string lyricText): string {
+func embed_mp3(string path, string title, string artist, string album, string coverPath, string lyricText): string {
     string tmp = path + ".tmp"
     try {
         File r = files.open(path, "rb")
         int skip = id3_old_size(r)
         int total = r.len()
-        string tag = id3_tag(title, artist, coverPath, lyricText)
+        string tag = id3_tag(title, artist, album, coverPath, lyricText)
         File w = files.open(tmp, "wb")
         w.write(tag)
         bool ok = copy_range(r, skip, total, w)
@@ -285,11 +289,12 @@ func vc_entry(string k, string v): string {
     return le32(s.byte_len()) + s
 }
 
-func flac_vorbis(string title, string artist, string lyricText): string {
+func flac_vorbis(string title, string artist, string album, string lyricText): string {
     string items = ""
     int cnt = 0
     if title != "" { items = items + vc_entry("TITLE", title); cnt = cnt + 1 }
     if artist != "" { items = items + vc_entry("ARTIST", artist); cnt = cnt + 1 }
+    if album != "" { items = items + vc_entry("ALBUM", album); cnt = cnt + 1 }
     if lyricText != "" { items = items + vc_entry("LYRICS", lyricText); cnt = cnt + 1 }
     return le32(OWNER.byte_len()) + OWNER + le32(cnt) + items
 }
@@ -376,7 +381,7 @@ func flac_map(File r): FlacMap {
     return m
 }
 
-func embed_flac(string path, string title, string artist, string coverPath, string lyricText): string {
+func embed_flac(string path, string title, string artist, string album, string coverPath, string lyricText): string {
     string tmp = path + ".tmp"
     bool hasPic = false
     try {
@@ -391,7 +396,7 @@ func embed_flac(string path, string title, string artist, string coverPath, stri
             r.close()
             return "FLAC 头解析失败"
         }
-        string vc = flac_vorbis(title, artist, lyricText)
+        string vc = flac_vorbis(title, artist, album, lyricText)
         string pic = flac_picture(coverPath)
         hasPic = pic != ""
         int newInner = 4 + vc.byte_len() + (if hasPic then 4 + pic.byte_len() else 0)
@@ -625,11 +630,17 @@ func replace_file(string tmp, string path): string {
 
 // ==================== 对外入口 ====================
 // 写标签：返回 "" = 成功；否则是给用户看的原因
-export func write_tag(string path, string title, string artist, string coverPath, string lyricText): string {
+//   ★ 2026-12-25（issue #18）：新增 album（第 6 参，默认 ""）；传空串 ⇒ 沿用原标签里的专辑
+export func write_tag(string path, string title, string artist, string coverPath, string lyricText, string album = ""): string {
     if path == "" or not files.exists(path) { return "文件不存在" }
     string ext = dirs.extname(path).to_lower()
-    if ext == ".mp3" { return embed_mp3(path, title, artist, coverPath, lyricText) }
-    if ext == ".flac" { return embed_flac(path, title, artist, coverPath, lyricText) }
+    // 没传专辑 ⇒ 从旧标签里捞回来（重写不能把原专辑弄丢）
+    if album == "" {
+        TagInfo old = read_tag(path)
+        if old.ok { album = old.album }
+    }
+    if ext == ".mp3" { return embed_mp3(path, title, artist, album, coverPath, lyricText) }
+    if ext == ".flac" { return embed_flac(path, title, artist, album, coverPath, lyricText) }
     return "暂不支持 " + ext + " 内嵌（先只做 MP3 / FLAC）"
 }
 

@@ -57,6 +57,22 @@ main() {
     eqStr(t3.title, "带词", "带歌词时标题仍正确")
     eqInt(if strings.has(t3.lyric, "第一句") then 1 else 0, 1, "歌词读回包含正文")
 
+    // ==================== ③.5 专辑（★ 2026-12-25 issue #18）====================
+    var errA = mt.write_tag(mp3, "带专辑", "演唱", "", "", "专辑甲")
+    eqStr(errA, "", "带专辑写入成功")
+    var tA = mt.read_tag(mp3)
+    eqStr(tA.album, "专辑甲", "专辑写入后读回一致")
+    // 不传专辑再重写（模拟旧调用方）：不能把原专辑弄丢
+    var errB = mt.write_tag(mp3, "改了标题", "演唱", "", "")
+    eqStr(errB, "", "不传专辑重写成功")
+    var tB = mt.read_tag(mp3)
+    eqStr(tB.title, "改了标题", "重写后标题变成新值")
+    eqStr(tB.album, "专辑甲", "不传专辑重写：原专辑保留")
+    // 显式传新专辑 ⇒ 覆盖
+    var errC = mt.write_tag(mp3, "带专辑", "演唱", "", "", "专辑乙")
+    eqStr(errC, "", "改专辑写入成功")
+    eqStr(mt.read_tag(mp3).album, "专辑乙", "显式新专辑覆盖旧值")
+
     // ==================== ④ 空标题 / 空歌手（应能写、读回空串）====================
     var err4 = mt.write_tag(mp3, "", "", "", "")
     eqStr(err4, "", "全空也能写（不报错）")
@@ -89,6 +105,23 @@ main() {
     eqStr(ferr, "不是 FLAC 文件", "空 flac ⇒ 明确提示「不是 FLAC 文件」")
     var ft = mt.read_tag(flac)
     eqInt(if ft.ok then 1 else 0, 0, "非法 flac ⇒ read_tag ok=false")
+
+    // ==================== ⑧ flac 合法最小容器：专辑往返 + 重写保留 ====================
+    // fLaC + 最后一块 STREAMINFO(34 字节，内容全 0 即可) —— 无音频数据也能走标签路径
+    var z = ""
+    for 0 : 33 to zi { z = z + strings.from_bytes([0]) }
+    files.write(flac, "fLaC" + strings.from_bytes([128, 0, 0, 34]) + z)
+    var ferr2 = mt.write_tag(flac, "FLAC标题", "FLAC歌手", "", "", "FLAC专辑")
+    eqStr(ferr2, "", "flac 带专辑写入成功")
+    var f1 = mt.read_tag(flac)
+    eqInt(if f1.ok then 1 else 0, 1, "flac 写后 read_tag ok=true")
+    eqStr(f1.title, "FLAC标题", "flac 标题往返一致")
+    eqStr(f1.album, "FLAC专辑", "flac 专辑往返一致")
+    // 不传专辑重写 ⇒ 沿用原 FLAC 专辑
+    eqStr(mt.write_tag(flac, "FLAC新标题", "FLAC歌手", "", ""), "", "flac 不传专辑重写成功")
+    var f2 = mt.read_tag(flac)
+    eqStr(f2.title, "FLAC新标题", "flac 重写后标题是新值")
+    eqStr(f2.album, "FLAC专辑", "flac 不传专辑重写：原专辑保留")
 
     dirs.delete(work)
     print("[PASS] music_tag\n")
