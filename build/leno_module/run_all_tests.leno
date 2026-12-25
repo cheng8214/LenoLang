@@ -11,7 +11,7 @@
 //
 // 行为：
 //   · 扫 `*/test/test_*.leno`，逐个用**当前 exe** 跑，收集 passed / failed / skipped
-//   · 缺原生库（leno.toml 里当前平台声明的 .dll/.so 不存在）⇒ 标 SKIP，不算失败
+//   · 缺原生库（leno.toml 里当前平台声明的 .dll/.so 不存在）⇒ 判 **失败**（不再 SKIP，避免掩盖漏库/漏键）
 //   · 单个用例 120s 超时（防止网络/死循环把总入口挂住）
 //   · 失败时打印该用例输出的最后几行，便于一眼定位
 import dirs
@@ -188,8 +188,11 @@ main() {
         string rel = testMods[k] + "/test/" + dirs.basename(path)
         string miss = missing_lib(modDir)
         if miss != "" {
-            skipped = skipped + 1
-            print("[SKIP] " + rel + "（缺原生库 " + miss + "）")
+            // ★ 2026-12：leno.toml 声明了当前平台的原生库、但文件不存在 ⇒ **判失败**（不再 SKIP）。
+            //   SKIP 会把"键写错 / 产物没编"藏起来（本轮 image_native.so 差点被当 SKIP 放过）。
+            failed = failed + 1
+            failures.add(rel + "（缺原生库 " + miss + "）")
+            print("[FAIL] " + rel + "（leno.toml 声明了原生库 " + miss + " 但文件不存在）")
             continue
         }
         var t0 = times.ms()

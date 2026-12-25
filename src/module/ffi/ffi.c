@@ -560,6 +560,13 @@ static Value ffi_load_func(int argc, Value* args) {
     /* 打包模式：先把资源释放目录挂进 DLL 搜索路径（否则兄弟依赖 SDL3_image→SDL3 会断） */
     ensure_res_dll_dir();
 
+    /* 是否单文件打包态：vm_res_dir() 非空即打包。打包包里只有"资源释放目录"，
+     * 源码模块目录（构建机上的 /home/.../build/leno_module/... 绝对路径）**不该再参与搜索**
+     * —— 否则"漏内嵌某库"会被构建机上恰好存在的源码目录兜底掩盖，换到用户机器才暴露。
+     * 见 2026-12 的 image_native.so 漏带事故。 */
+    const char* ffi_res_probe = vm_res_dir();
+    int ffi_packaged = (ffi_res_probe && ffi_res_probe[0] != '\0');
+
     /* 1) 直接尝试加载给定路径 */
     void* handle = load_library_utf8(path);
 
@@ -574,6 +581,9 @@ static Value ffi_load_func(int argc, Value* args) {
 
         char search_path[MAX_PATH_LEN];
 
+        /* 打包态：跳过下面 2a/2a-2/2b/2c 这几条"源码模块目录"搜索（构建机绝对路径），
+         * 只认 2d 资源释放目录 / 2e exe 目录 / 2f 系统 PATH —— 与用户机器完全一致。 */
+        if (!ffi_packaged) {
         /* 2a) 当前模块目录/bin/<文件名> */
         char mod_dir[MAX_PATH_LEN];
         get_current_module_dir(mod_dir, sizeof(mod_dir));
@@ -657,6 +667,7 @@ static Value ffi_load_func(int argc, Value* args) {
                 }
             }
         }
+        }  /* end if (!ffi_packaged) —— 打包态不搜索源码模块目录 */
 
         /* 2d) 单文件打包的资源释放目录/<文件名>（vm_res_dir() 未打包时为空串 ⇒ 自动跳过） */
         if (!handle) {

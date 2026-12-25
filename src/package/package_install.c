@@ -376,6 +376,70 @@ static int wildcard_match(const char* pat, const char* str) {
     return *str == '\0';
 }
 
+/* 文件名是否就是某原生库的产物：去掉扩展名后与 lib_name 比较，允许 "lib" 前缀。
+ * 例：image_native.so ↔ image_native；libhwcore.so ↔ hwcore；libcurl.so ↔ curl。 */
+static int pack_lib_name_matches(const char* fname, const char* lib_name) {
+    if (!fname || !fname[0] || !lib_name || !lib_name[0]) return 0;
+    char stem[MAX_PATH_LEN];
+    strncpy(stem, fname, sizeof(stem) - 1);
+    stem[sizeof(stem) - 1] = '\0';
+    char* dot = strrchr(stem, '.');
+    if (dot) *dot = '\0';
+    if (strcmp(stem, lib_name) == 0) return 1;
+    if (strncmp(stem, "lib", 3) == 0 && strcmp(stem + 3, lib_name) == 0) return 1;
+    return 0;
+}
+
+/* 在 <root>/lib/<key>/ 下找与 lib_name 同名的产物。找到返回 1 并写 out_name（文件名）。
+ * 用途：某库只写了别的平台键、却在 lib/<当前平台>/ 里明明有产物 —— 这是"漏写键"，
+ * 会让单文件包静默漏带该库（用户换机启动才报「未加载」）。调用方据此报错。 */
+static int pack_find_platform_lib(const char* root, const char* key,
+                                  const char* lib_name, char* out_name, size_t out_size) {
+    char lib_dir[MAX_PATH_LEN];
+    char plat_dir[MAX_PATH_LEN];
+    path_join(lib_dir, sizeof(lib_dir), root, "lib");
+    path_join(plat_dir, sizeof(plat_dir), lib_dir, key);
+#ifdef _WIN32
+    char spec[MAX_PATH_LEN];
+    path_join(spec, sizeof(spec), plat_dir, "*");
+    wchar_t* wspec = utf8_to_utf16(spec);
+    if (!wspec) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wspec, &fd);
+    free(wspec);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char name[MAX_PATH_LEN];
+        if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof(name), NULL, NULL) <= 0)
+            continue;
+        if (pack_lib_name_matches(name, lib_name)) {
+            snprintf(out_name, out_size, "%s", name);
+            found = 1;
+            break;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+#else
+    DIR* d = opendir(plat_dir);
+    if (!d) return 0;
+    struct dirent* ent;
+    int found = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (pack_lib_name_matches(ent->d_name, lib_name)) {
+            snprintf(out_name, out_size, "%s", ent->d_name);
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+#endif
+}
+
 typedef struct {
     PackLib* items;
     int count;
@@ -533,7 +597,22 @@ int package_collect_pack_libs(const char* entry_file,
             }
 
             const char* rel = native_lib_path_for(nl, key);
-            if (!rel || !rel[0]) continue;   /* 该平台未声明这条 */
+            if (!rel || !rel[0]) {
+                /* 该平台没写这个键。如果 lib/<key>/ 里其实有同名产物 ⇒ 是"漏写键"：
+                 * 单文件包会把该库静默漏带，用户换机启动才报「未加载」（2026-12 实测：
+                 * LenoImage / LenoSDL3(sdl3_native) / LenoZlib 都漏了 linux 键）。
+                 * 这里直接报错，逼作者补键；确实只有单平台产物的库不会命中，不受影响。 */
+                char hit[MAX_PATH_LEN];
+                if (pack_find_platform_lib(c.roots[r], key, nl->lib_name, hit, sizeof(hit))) {
+                    fprintf(stderr,
+                            "[pack] 错误: 包 '%s' 的 [native-libs.%s] 缺少 %s 键，"
+                            "但 lib/%s/%s 存在 ⇒ 单文件包会漏带该库"
+                            "（请在 leno.toml 补：%s = \"lib/%s/%s\"）\n",
+                            pkg, nl->lib_name, key, key, hit, key, key, hit);
+                    rc = -1;
+                }
+                continue;
+            }
 
             /* 拆成 目录 + 末段（末段可能含通配） */
             char rel_buf[MAX_PATH_LEN];
