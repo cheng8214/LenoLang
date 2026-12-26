@@ -277,7 +277,11 @@ Array[float]            _runVX      = []   // 合成左上角（父窗口客户�
 Array[float]            _runVY      = []
 Array[float]            _runVS      = []   // 合成缩放（1.0 = 原尺寸）
 Array[int]              _runVDrawn  = []   // 已合成帧数（诊断用 ✓）
-Array[float]            _runDens    = []   // ★ 每窗口的**密度**（物理像素/逻辑像素；桌面恒 1.0）
+Array[float]            _runDens    = []   // ★ 每窗口的**坐标密度**（物理像素/逻辑像素；桌面恒 1.0）
+// ★ Wayland 高像素密度：窗口逻辑坐标仍为逻辑像素（坐标密度 1.0），但 SDL 缓冲按显示缩放分配物理像素。
+//   `_runRDens` 记录**渲染密度**（物理像素/逻辑像素），只给 Renderer/font/虚拟纹理用，不参与坐标换算；
+//   Windows/X11/Android 的渲染密度与坐标密度相同，行为不变。
+Array[float]            _runRDens   = []
 var _runLoopActive = false    // 主循环是否已在运行
 
 // ---- 虚拟子窗口的取用助手（下标必须有界：并行数组在关闭路径上是逐条 remove 的）----
@@ -370,7 +374,7 @@ func _resetOffscreen() {
         if not _virtOn(i) { continue }
         int pi = _virtIndex(_virtParentOf(i))
         if pi < 0 { continue }
-        float td = _densOfWid(_virtParentOf(i))
+        float td = _rdensOfWid(_virtParentOf(i))
         if td < 1.0 { td = 1.0 }
         int tw = maths.roundi(_float(_runW[i]) * td)
         int th = maths.roundi(_float(_runH[i]) * td)
@@ -408,7 +412,10 @@ export func isVirtual(int wid): bool {
 //     现在 Windows / X11 也走**同一条密度层**：密度 = `SDL_GetWindowDisplayScale`（150%⇒1.5、200%⇒2.0）
 //     ⇒ 窗口按 逻辑×密度 的物理像素创建、渲染器按密度放大（矢量清晰）、事件坐标除回逻辑、
 //     字体按密度栅格化（sdl_font.set_ui_density）⇒ 整窗等比例放大、布局不用改 ✓
-//     · macOS / Wayland：SDL 坐标本来就是逻辑点（macOS 式 High-DPI）⇒ 密度保持 1.0 不动 ✓
+//     · macOS：SDL 坐标本来就是逻辑点 ⇒ 坐标/渲染密度都保持 1.0 不动 ✓
+//     · Wayland：坐标同样是逻辑像素（`_dens` = 1.0），但高 DPI 下要开
+//       `SDL_WINDOW_HIGH_PIXEL_DENSITY` 并把**渲染密度** `_rdens` 设为显示缩放（如 Plasma 1.7x）
+//       ⇒ 缓冲按物理像素分配、合成器 1:1 显示；详见下方 `_isWaylandHidpiPlatform` / `_runRDens` ✓
 //     · 测试/排障：`LENO_UI_DENSITY=<数>` 可强制模拟桌面显示缩放（100% 机器上验 150%/200% 效果）
 var _densForce = 0.0     // 0 = 按平台自动判断；>0 = 强制（测试用：桌面也能跑 Android 的代码路径 ✓）
 // 强制密度（0 恢复自动）。仅在测试/调试里用 —— 正常应用不要调。
@@ -416,8 +423,8 @@ export func setDensityOverride(float v) { _densForce = if v > 0.0 then v else 0.
 export func getDensityOverride(): float { return _densForce }
 
 // 是否走"物理像素坐标"的桌面平台（Windows / X11）—— SDL 的窗口/事件坐标是物理像素，
-//   必须靠密度层乘回逻辑像素。wayland/cocoa/android 返回 false（各自已有换算或本来就是逻辑点）。
-//   `LENO_UI_DENSITY` 设了也当 true（模拟测试用 ✓）
+//   必须靠密度层乘回逻辑像素。wayland/cocoa/android 返回 false（各有换算或本来就是逻辑点）。
+//   `LENO_UI_DENSITY` 设了也当 true（模拟测试用 ✓；此时 Wayland 也走旧的坐标密度覆盖路径）
 func _isDesktopDpiPlatform(): bool {
     var ov = _env("LENO_UI_DENSITY")
     if ov != null and _str(ov).trim() != "" { return true }
@@ -456,6 +463,29 @@ func _densOfWid(int wid): float {
     int i = _virtIndex(wid)
     if i < 0 or i >= _runDens.len() { return 1.0 }
     return _runDens[i]
+}
+
+// Wayland 高像素密度：启用 SDL_WINDOW_HIGH_PIXEL_DENSITY 后，SDL 客户端缓冲按显示缩放
+//   （如 Plasma 1.7x ⇒ 1060×680 逻辑窗口分配 1802×1156 物理像素）分配，合成器 1:1 显示；
+//   同时 Wayland 的窗口尺寸/事件坐标**仍是逻辑像素** ⇒ 坐标密度保持 1.0，只把渲染密度设成显示缩放。
+func _isWaylandHidpiPlatform(): bool {
+    if _densForce > 0.0 { return false }
+    if _isDesktopDpiPlatform() { return false }   // LENO_UI_DENSITY 调试覆盖仍走原路径
+    return core.currentVideoDriver() == "wayland"
+}
+
+func _resolveWaylandDensity(Ptr[u8] hnd): float {
+    if hnd == null { return 1.0 }
+    float v = core.getWindowDisplayScale(hnd)
+    if v < 1.0 or v > 4.0 { return 1.0 }
+    return v
+}
+
+// 某窗口 ID 的渲染密度（物理像素/逻辑像素；Renderer.setDensity / font.set_ui_density 用）
+func _rdensOfWid(int wid): float {
+    int i = _virtIndex(wid)
+    if i < 0 or i >= _runRDens.len() { return 1.0 }
+    return _runRDens[i]
 }
 
 // ★ 2026-11-21：这个 SDL 事件该投给哪个虚拟子窗口（返回子窗口的合成 ID；0 = 不投）
@@ -1216,6 +1246,9 @@ export struct Window {
     // ★ 2026-11-21：本窗口的**密度**（物理像素 / 逻辑像素）。桌面恒 1.0，Android ≈ 2.75
     //   作用：`getSize()` 除、`setSize()` 乘、Renderer 的 setScale 乘 ⇒ 应用永远只见逻辑像素 ✓
     pri float _dens = 1.0
+    // ★ 渲染密度：通常等于 `_dens`；Wayland 高像素密度下 `_dens=1.0`（逻辑坐标）而 `_rdens=显示缩放`
+    //   （Renderer / 字体栅格化按物理缓冲分辨率绘制）
+    pri float _rdens = 1.0
     int _w = 0; int _h = 0; pri float aaScale = 0.0
     // 最大渲染帧率（0 = 不限制）。2026-09-25 由 **30 调到 60**：
     //   实测（dummy 驱动、每帧主动请求重绘 ⇒ 完全由上限决定）：
@@ -1377,18 +1410,26 @@ export struct Window {
         //   ⚠ `_densForce`（setDensityOverride）保留旧语义：窗口按传入尺寸建、再按密度折算
         //     （test_density 用「物理 1100×825 ÷ 2.75 = 逻辑 400×300」这条路径 ✓ 别动）
         bool deskDpi = _densForce <= 0.0 and _isDesktopDpiPlatform()
+        bool waylandHd = _isWaylandHidpiPlatform()
         int crflags = flags
+        if waylandHd { crflags = crflags | core.WindowFlag.HIGH_PIXEL_DENSITY }   // Wayland 原生物理缓冲
         bool autoHide = deskDpi and (flags & 0x8) == 0        // SDL_WINDOW_HIDDEN = 0x8
-        if autoHide { crflags = flags | 0x8 }
+        if autoHide { crflags = crflags | 0x8 }
         handle = _lib.SDL_CreateWindow(title, w, h, crflags)
         ok = handle != null
         // ★ 窗口句柄有了才能问显示器密度（Android ≈2.75 / Windows 150%⇒1.5 / 桌面 100% ⇒ 1.0）
         //   放在这里而不是 registerOnly：`getSize()` 在 registerOnly 之前就会被调用（如下面的
         //   `SDL_SyncWindow` 之后取实际尺寸），那时 `_dens` 必须已经是对的 ✓
         if ok {
-            _dens = _resolveDensity(handle)
+            if waylandHd {
+                _dens = 1.0                                  // Wayland 坐标始终是逻辑像素
+                _rdens = _resolveWaylandDensity(handle)      // 物理缓冲倍率（fractional scale 1.7 ⇒ 1.7）
+            } else {
+                _dens = _resolveDensity(handle)
+                _rdens = _dens
+            }
             core.setWindowDensity(handle, _dens)
-            fnt.set_ui_density(_dens)     // 文字按密度栅格化（清晰）+ 测量同口径 ✓
+            fnt.set_ui_density(_rdens)     // 文字按渲染密度栅格化（清晰）+ 测量同口径 ✓
             if deskDpi {
                 if _dens > 1.0001 {
                     _lib.SDL_SetWindowSize(handle, maths.roundi(_float(w) * _dens), maths.roundi(_float(h) * _dens))
@@ -2673,7 +2714,8 @@ export struct Window {
         Renderer ren = renderer.createRenderer(handle)
         // ★ 2026-11-21：密度交给渲染器 —— 它把 setScale 乘进 dens（SSAA 时是 ssaaScale*dens）
         //   ⇒ 之后所有绘制调用继续用**逻辑坐标**，落到物理像素上自动放大 ✓（桌面 1.0 = 不变 ✓）
-        ren.setDensity(_dens)
+        // ★ Wayland 高像素密度：渲染密度可为 1.7，而 `_dens` 坐标密度仍为 1.0 ✓
+        ren.setDensity(_rdens)
         // ★ 密度 > 1 且是移动平台 ⇒ 指针就是手指 ⇒ 让控件放开"拖动内容滚动"这类手势
         //   ★ 2026-12-25：Windows/X11 高分屏密度也 > 1，但那是鼠标桌面 ⇒ 不能置触摸（否则左键拖动变手势 ✗）
         if _os() == "android" and _dens > 1.0 { event.setPointerIsTouch(true) }
@@ -2703,7 +2745,8 @@ export struct Window {
         _runWids.add(getID())
         _runHnds.add(handle)
         _runRens.add(ren)
-        _runDens.add(_dens)          // ★ 密度（事件坐标换算要用；桌面 1.0）
+        _runDens.add(_dens)          // ★ 坐标密度（事件坐标换算要用；Wayland 恒 1.0）
+        _runRDens.add(_rdens)        // ★ 渲染密度（虚拟子窗口纹理按它分配物理像素）
         _runEvts.add(onEvent)
         _runRends.add(onRender)
         _runWidgets.add(widgets)    // 统一关联控件列表
@@ -2757,9 +2800,12 @@ export struct Window {
         _runShortcuts.add(_shortcuts); _runShortcutGuards.add(shortcutGuard)
         _runVOn.add(true); _runVParent.add(pwid); _runVTexD.add({})
         _runVX.add(0.0); _runVY.add(0.0); _runVS.add(1.0); _runVDrawn.add(0)
-        // ★ 密度：虚拟子窗口活在**父窗口的逻辑空间**里 ⇒ 自己不再做换算（1.0）；
-        //   物理分辨率只在建离屏纹理时用父窗口的密度（见 `_virtTexDens`）✓
+        // ★ 密度：虚拟子窗口活在**父窗口的逻辑空间**里 ⇒ 自己不再做坐标换算（1.0）；
+        //   物理分辨率只在建离屏纹理时用父窗口的渲染密度（见 `_virtTexDens`）✓
         _runDens.add(1.0)
+        float _prd = if pj < _runRDens.len() then _runRDens[pj] else 1.0
+        _rdens = _prd
+        _runRDens.add(_prd)
         _virtEnsureTex(pren)
         // 根布局：**按自己的逻辑尺寸**铺（父窗口大小与它无关 ⇒ 桌面布局原样可用 ✓）
         if root != null {
@@ -2771,11 +2817,12 @@ export struct Window {
     // 虚拟子窗口：确保离屏纹理存在、尺寸与逻辑尺寸一致
     // ★ 2026-11-21：虚拟子窗口离屏纹理的**物理**倍率 = 父窗口密度
     //   （纹理按逻辑尺寸建会在大屏上被放大 ⇒ 文字糊；按物理像素建 + 按 density 缩放绘制 ⇒ 清晰 ✓）
+    // ★ 2026-12-26：用父窗口的**渲染密度**（Wayland 高像素密度下坐标密度 1.0、渲染密度 1.7）
     pri func _virtTexDens(): float {
         int i = _virtIndex(getID())
         if i < 0 { return 1.0 }
-        float d = _densOfWid(_virtParentOf(i))
-        if d < 1.0 { return 1.0 }
+        float d = _rdensOfWid(_virtParentOf(i))
+        if d < 1.0 { d = 1.0 }
         return d
     }
 
@@ -3005,7 +3052,7 @@ pri func _tickDt(int wid): float {
             // ① 画进自己的离屏纹理：坐标是**子窗口自己的 0,0**（控件树零改动 ⇒ 桌面布局原样可用）
             //   ★ 密度：纹理按物理像素建（见 `_virtEnsureTex`）⇒ 这里必须按同一个倍率缩放，
             //     否则子窗口只会画到纹理左上角 1/d 的区域（实测：Android 上弹窗内容缩在一角）
-            float _td = _densOfWid(_virtParentOf(j))
+            float _td = _rdensOfWid(_virtParentOf(j))
             if _td < 1.0 { _td = 1.0 }
             ren.setRenderTarget(tex)
             // 注：`setRenderTarget` 已把缩放缓存同步成 SDL 的实际值（1.0）⇒ 这一行会真正下发 ✓
@@ -3555,6 +3602,7 @@ pri func _tickDt(int wid): float {
                             _runVOn.remove(i); _runVParent.remove(i); _runVTexD.remove(i)
                             _runVX.remove(i); _runVY.remove(i); _runVS.remove(i); _runVDrawn.remove(i)
                             _runDens.remove(i)          // ★ 密度表必须同步移除（否则下标整体错位 ✗）
+                            _runRDens.remove(i)         // ★ 渲染密度表同样对齐
                             _runShortcuts.remove(i); _runShortcutGuards.remove(i)
                             // ★ 2026-11-18：窗口级动画限速的两张表也要跟着删（下标必须对齐）
                             if i < _winGap.len() { _winGap.remove(i) }
@@ -3872,6 +3920,7 @@ pri func _tickDt(int wid): float {
                 _runVOn = []; _runVParent = []; _runVTexD = []          // ★ 虚拟子窗口状态
                 _runVX = []; _runVY = []; _runVS = []; _runVDrawn = []   //（与 _runWids 同生共死 ✓）
                 _runDens = []                                              // ★ 密度表（同上 ✓）
+                _runRDens = []                                             // ★ 渲染密度表（同上 ✓）
                 _runShortcuts = []; _runShortcutGuards = []
                 _winGap = []; _lastDrawAt = []     // ★ 窗口级动画限速表（2026-11-18）
                 // 浮层/点外部状态也归零（否则下次 run() 会带着上一次窗口的矩形 ✓）

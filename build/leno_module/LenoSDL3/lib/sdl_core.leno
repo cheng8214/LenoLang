@@ -210,7 +210,10 @@ clib sdl3 {
     // 当前视频后端名（"x11" / "wayland" / "windows" / …）—— 判断是否 Wayland
     str8 SDL_GetCurrentVideoDriver()
     bool SDL_GetWindowSize(Ptr[u8] window, Ptr[i32] w, Ptr[i32] h)
-    bool SDL_GetWindowDisplayScale(Ptr[u8] window, Ptr[f32] scale)
+    // ★ SDL3 的返回签名是 `float SDL_GetWindowDisplayScale(SDL_Window*)`（不是 SDL2 时代的
+    //   `bool (window, float*)` 出参式）。旧声明把返回值当真值读、出参恒 0 ⇒ 桌面/Wayland
+    //   的显示缩放永远回退 1.0（Windows/X11 密度层与 Wayland HiDPI 都因此失效）。
+    f32 SDL_GetWindowDisplayScale(Ptr[u8] window)
     // ★ 2026-11-21：桌面模式（含 pixel_density）—— Android 上拿屏幕密度的唯一可靠来源 ✓
     bool SDL_GetDesktopDisplayMode(u32 displayID, Ptr[u8] mode)
     bool SDL_GetCurrentDisplayMode(u32 displayID, Ptr[u8] mode)
@@ -774,12 +777,9 @@ export func getWindowSize(Ptr[u8] window): [int, int] {
 //   Android 上恒 > 0（3.0 左右）；桌面上开了系统缩放也会 > 0，取不到时返回 1.0 ✓
 export func getWindowDisplayScale(Ptr[u8] window): float {
     if window == null { return 1.0 }
-    SDL_F32Box box = SDL_F32Box.malloc()
-    box.v = 0.0
-    bool ok = lib().SDL_GetWindowDisplayScale(window, &box.v)
-    float v = box.v
-    box.free()
-    if not ok or v <= 0.0 { return 1.0 }
+    float v = lib().SDL_GetWindowDisplayScale(window)
+    // SDL3 的签名是 `float SDL_GetWindowDisplayScale(SDL_Window*)`；取不到/非法值回退 1.0
+    if v <= 0.0 { return 1.0 }
     return v
 }
 // ★ 2026-11-21：**平台真实密度** —— Android 适配唯一该用的那个值。
@@ -821,7 +821,8 @@ export func getDisplayPixelDensity(): float { return getPlatformDensity() }
 //   由 sdl_window 建窗后登记（Windows 高分屏 = 系统显示缩放 1.25/1.5/2.0；Android = 屏幕密度；
 //   其它桌面/未知 = 1.0）；标题栏 / 菜单 / 弹出菜单这类只拿得到 SDL 窗口句柄、
 //   又要把 SDL 原始物理尺寸/坐标换算回逻辑坐标的地方统一查这里 ✓
-//   （不用 SDL_GetWindowDisplayScale：Android 上它恒 1.0，macOS/Wayland 上它是 2.0 而框架并不缩放）
+//   （不用 SDL_GetWindowDisplayScale：Android 上它恒 1.0；Wayland 下这是显示缩放（如 1.7），
+//     但 Wayland 坐标是逻辑像素（坐标密度 1.0，见 sdl_window 的 `_rdens` 渲染密度））
 Array[Ptr[u8]] _winDensH = []
 Array[float] _winDensV = []
 export func setWindowDensity(Ptr[u8] window, float dens) {
