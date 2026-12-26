@@ -37,7 +37,7 @@ Four differences you can verify yourself:
 
 | | |
 | --- | --- |
-| Version | 0.5.1 |
+| Version | 0.5.2 |
 | Website · docs | <https://s4.v100.vip:19416/> (downloads: <https://s4.v100.vip:19416/download.html>) |
 | License | Apache 2.0 |
 | Build script | Windows `build.bat` / Linux · macOS `build.sh` |

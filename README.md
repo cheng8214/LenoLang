@@ -37,7 +37,7 @@ Leno 诞生于对编程语言设计的热爱与探索，虽非完美，但乐在
 
 | | |
 | --- | --- |
-| 版本 | 0.5.1 |
+| 版本 | 0.5.2 |
 | 官网 · 文档 | <https://s4.v100.vip:19416/> （下载页 <https://s4.v100.vip:19416/download.html>） |
 | 许可 | Apache 2.0 |
 | 构建脚本 | Windows `build.bat` / Linux · macOS `build.sh` |
