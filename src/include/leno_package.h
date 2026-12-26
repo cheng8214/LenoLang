@@ -151,6 +151,27 @@ const char* package_platform_name(PlatformType platform);
 const char* package_platform_dylib_ext(void);
 
 /* ============================================================================
+ * ★ 2026-12-26：交叉打包目标平台抽象（`leno -p --pack-target=<平台>`）
+ * ----------------------------------------------------------------------------
+ * 打包本质上只是「把目标平台的 VM 基底 + 资源段 + 字节码按固定格式追加到文件尾」，
+ * 与宿主平台无关。这里把「目标平台」从「编译期宿主平台」里拆出来：
+ *   · Windows / Linux 现在即可互打（只要编译器旁有目标 VM 文件）；
+ *   · macOS 等其它平台**预留同一套接口**：提供对应 VM 文件名即可接入，不用再改调用点。
+ * ============================================================================ */
+
+/** 解析打包目标描述：windows / linux / macos，可带 -x64 / -arm64（默认 x64）。
+ *  返回 0 成功，-1 不认识的写法。 */
+int package_parse_platform(const char* spec, PlatformType* out);
+/** 平台在 leno.toml [native-libs] 中的键："win" / "linux" / "mac"；未知返回 NULL */
+const char* package_platform_lib_key(PlatformType platform);
+/** 平台 OS 家族名："windows" / "linux" / "macos"；未知返回 "" */
+const char* package_platform_os_name(PlatformType platform);
+/** 打包产物扩展名：Windows=".exe"，其它=""（Linux/macOS 可执行文件无扩展名） */
+const char* package_pack_target_ext(PlatformType platform);
+/** 目标是否是 Windows（PE 图标替换等 Windows 专属步骤用） */
+int package_platform_is_windows(PlatformType platform);
+
+/* ============================================================================
  * TOML 解析
  * ============================================================================ */
 
@@ -404,13 +425,15 @@ typedef struct {
  *   `[pack] native = [...]`。点了名但没有任何模块提供 ⇒ 报错（拼写错误要能发现）。
  *
  * @param entry_file  入口 .leno 的**绝对路径**（用于定位应用自身的包根）
+ * @param target      打包目标平台（决定取 [native-libs] 的 win/linux/mac 键；
+ *                    交叉打包时与宿主不同，不传宿主）
  * @param want_native 应用要启用的 optional 库别名数组（可为 NULL）
  * @param want_count  want_native 的条数
  * @param out         成功时写回收集结果数组（需用 package_pack_libs_free 释放）
  * @param out_count   结果条数
  * @return 0 成功；-1 有声明落空（错误已打印到 stderr）
  */
-int package_collect_pack_libs(const char* entry_file,
+int package_collect_pack_libs(const char* entry_file, PlatformType target,
                               const char** want_native, int want_count,
                               PackLib** out, int* out_count);
 

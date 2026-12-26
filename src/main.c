@@ -219,6 +219,11 @@ int g_use_gui_vm = 0;  // 语义分析阶段检测到 _console(false) 时置为 
 #define PACK_CONSOLE_NONE  2   // --no-console：强制无控制台版（-mwindows）
 static int packConsoleMode = PACK_CONSOLE_AUTO;
 
+// ★ 2026-12-26：交叉打包目标平台（`--pack-target=linux-x64` 等）
+//   PLATFORM_UNKNOWN（默认）⇒ 宿主平台（保持原行为）；指定后可选对应 VM 基底/平台原生库。
+static PlatformType packTargetPlatform = PLATFORM_UNKNOWN;
+static int packTargetSpecified = 0;
+
 // 字节码输出重定向辅助（Windows 用 _dup/_dup2 保存/恢复 stdout 句柄）
 #ifdef _WIN32
 #include <io.h>
@@ -352,6 +357,11 @@ static void printHelp(const char* program) {
     printf("                    macos，可带架构 -x64 / -arm64（如 --target=linux-arm64）。\n");
     printf("                    只影响 `if target.* == …` 条件分支的选取；用于交叉检查\n");
     printf("                    各平台分支。指定后会关闭编译缓存（产物按目标不同）\n");
+    printf("  --pack-target=<目标>  交叉打包目标平台（仅与 -p 一起用）：windows / linux /\n");
+    printf("                    macos，可带 -x64 / -arm64（默认 x64）。例如在 Windows 上\n");
+    printf("                    用 `-p --pack-target=linux-x64` 产出 Linux ELF 可执行文件；\n");
+    printf("                    需要编译器同目录提供对应 VM（Linux x64 为 leno_vm）\n");
+    printf("                    未显式给 --target 时会自动按打包目标裁剪 target.* 条件\n");
     printf("  --init [路径]     在当前目录创建新 Leno 包项目\n");
     printf("  --                终止解释器选项解析：其后的参数都按位置参数处理\n");
     printf("\n");
@@ -1405,6 +1415,95 @@ static int pack_file_exists_utf8(const char* path) {
 }
 
 // ============================================================================
+// ★ 2026-12-26：交叉打包——按**目标平台**找 VM 基底
+// ----------------------------------------------------------------------------
+// 以前这段写死宿主平台：Windows 找 leno_vm.exe / leno_vm_gui.exe，其它找 leno_vm。
+// 交叉打包时（Windows 上打 Linux 包）必须能选另一个平台的 VM 文件：
+//   · linux-x64  → <编译器目录>/leno_vm（仓库 build/leno_vm 即 Linux ELF）
+//                  → 再试 leno_vm_linux_x64（显式命名，预留多架构共存）
+//   · linux-arm64→ leno_vm_linux_arm64
+//   · macos-x64  → leno_vm_macos_x64   / macos-arm64 → leno_vm_macos_arm64
+//                  （★ 预留接口：放好对应 Mach-O 的 VM 文件即可走同一打包路径）
+//   · windows    → leno_vm.exe / leno_vm_gui.exe（按控制台选择）
+// 找不到 ⇒ 返回 0，由调用方报错并列出尝试过的路径。
+// ============================================================================
+static int pack_compiler_dir(char* out, size_t out_size) {
+    if (!out || out_size == 0) return 0;
+    out[0] = '\0';
+#ifdef _WIN32
+    wchar_t wexe_dir[MAX_PATH_LEN];
+    DWORD wn = GetModuleFileNameW(NULL, wexe_dir, MAX_PATH_LEN);
+    if (wn == 0 || wn >= MAX_PATH_LEN) return 0;
+    wexe_dir[wn] = L'\0';
+    char exe_dir[MAX_PATH_LEN];
+    int an = WideCharToMultiByte(CP_UTF8, 0, wexe_dir, -1, exe_dir, MAX_PATH_LEN, NULL, NULL);
+    if (an <= 0) return 0;
+    char* sep = strrchr(exe_dir, '\\');
+    if (!sep) sep = strrchr(exe_dir, '/');
+    if (!sep) return 0;
+    *(sep + 1) = '\0';
+    if (strlen(exe_dir) + 1 > out_size) return 0;
+    snprintf(out, out_size, "%s", exe_dir);
+    return 1;
+#else
+    char exe_path[MAX_PATH_LEN];
+    if (!platform_self_exe_path(exe_path, sizeof(exe_path))) return 0;
+    char* sep = strrchr(exe_path, '/');
+    if (!sep) return 0;
+    *(sep + 1) = '\0';
+    if (strlen(exe_path) + 1 > out_size) return 0;
+    snprintf(out, out_size, "%s", exe_path);
+    return 1;
+#endif
+}
+
+static int pack_vm_candidates(PlatformType target, int use_gui_vm,
+                              const char** names, int max_names) {
+    int n = 0;
+    switch (target) {
+        case PLATFORM_WINDOWS_X64:
+        case PLATFORM_WINDOWS_X86:
+            if (n < max_names) names[n++] = use_gui_vm ? "leno_vm_gui.exe" : "leno_vm.exe";
+            break;
+        case PLATFORM_LINUX_X64:
+            // 显式名优先（LenoIDE 工具链里 Linux VM 存为 leno_vm_linux_x64，避免与 Windows
+            // leno_vm.exe 混淆）；仓库原生构建目录 / Linux 宿主则直接叫 leno_vm。
+            if (n < max_names) names[n++] = "leno_vm_linux_x64";
+            if (n < max_names) names[n++] = "leno_vm";
+            break;
+        case PLATFORM_LINUX_ARM64:
+            if (n < max_names) names[n++] = "leno_vm_linux_arm64";
+            break;
+        case PLATFORM_MACOS_X64:
+            if (n < max_names) names[n++] = "leno_vm_macos_x64";
+            break;
+        case PLATFORM_MACOS_ARM64:
+            if (n < max_names) names[n++] = "leno_vm_macos_arm64";
+            break;
+        default:
+            break;
+    }
+    return n;
+}
+
+static int pack_resolve_vm(PlatformType target, int use_gui_vm,
+                           char* out, size_t out_size) {
+    char dir[MAX_PATH_LEN];
+    if (!pack_compiler_dir(dir, sizeof(dir))) return 0;
+    const char* names[4];
+    int n = pack_vm_candidates(target, use_gui_vm, names, 4);
+    for (int i = 0; i < n; i++) {
+        size_t need = strlen(dir) + strlen(names[i]) + 1;
+        if (need > out_size) continue;
+        memcpy(out, dir, strlen(dir));
+        strcpy(out + strlen(dir), names[i]);
+        if (pack_file_exists_utf8(out)) return 1;
+    }
+    out[0] = '\0';
+    return 0;
+}
+
+// ============================================================================
 // 打包：递归创建输出目录
 // -o 可能给多级路径（如 build/release/v1），逐级创建；已存在视为成功。
 // Windows 走 _wmkdir（UTF-8/中文路径安全）。
@@ -1738,8 +1837,18 @@ int lenolang_run_file(const char* path) {
         return result;
     }
 
-    // 打包模式：编译为 .lenb 并嵌入 leno_vm.exe 尾部
+    // 打包模式：编译为 .lenb 并嵌入目标平台 leno_vm 尾部
     if (packMode) {
+        // ★ 2026-12-26：打包目标平台（--pack-target 指定；未指定 = 宿主，保持原行为）
+        PlatformType pack_target = packTargetSpecified ? packTargetPlatform : package_get_platform();
+        if (pack_target == PLATFORM_UNKNOWN) {
+            fprintf(stderr, "[pack] 错误: 无法识别打包目标平台（可用 --pack-target=windows|linux|macos）\n");
+            free(source);
+            return -1;
+        }
+        printf("[pack] 目标平台: %s%s\n", package_platform_name(pack_target),
+               pack_target == package_get_platform() ? "" : "（交叉打包）");
+
         char* bin_path = serialize_get_bin_path(path);
         if (!bin_path) {
             fprintf(stderr, "无法生成输出路径\n");
@@ -1772,31 +1881,33 @@ int lenolang_run_file(const char* path) {
         //   · 只认字面量 false/0（`var v = false; _console(v)` 检测不到）；
         //   · 写在永远不执行的分支里也会误判；
         //   · 而 PE 子系统由 prepend 进去的 vm 数据决定，**打包后改不了** ⇒ 猜错就没救。
-#ifdef _WIN32
+        // ★ 2026-12-26：按**目标平台**而不是宿主判断有没有 gui 变体（交叉打包 Linux 时
+        //   Windows 宿主也不该走 GUI 选择；Linux/macOS 目标只有单一 leno_vm）。
         int use_gui_vm = g_use_gui_vm;
-        switch (packConsoleMode) {
-            case PACK_CONSOLE_FORCE:
-                use_gui_vm = 0;
-                printf("[pack] --console: 使用控制台版 leno_vm.exe（已忽略 _console 自动检测）\n");
-                break;
-            case PACK_CONSOLE_NONE:
-                use_gui_vm = 1;
-                printf("[pack] --no-console: 使用无控制台版 leno_vm_gui.exe\n");
-                break;
-            default:
-                if (use_gui_vm) {
-                    printf("[pack] 检测到 _console(false)，使用无控制台版 leno_vm_gui.exe\n");
-                }
-                break;
+        if (package_platform_is_windows(pack_target)) {
+            switch (packConsoleMode) {
+                case PACK_CONSOLE_FORCE:
+                    use_gui_vm = 0;
+                    printf("[pack] --console: 使用控制台版 leno_vm.exe（已忽略 _console 自动检测）\n");
+                    break;
+                case PACK_CONSOLE_NONE:
+                    use_gui_vm = 1;
+                    printf("[pack] --no-console: 使用无控制台版 leno_vm_gui.exe\n");
+                    break;
+                default:
+                    if (use_gui_vm) {
+                        printf("[pack] 检测到 _console(false)，使用无控制台版 leno_vm_gui.exe\n");
+                    }
+                    break;
+            }
+        } else {
+            use_gui_vm = 0;
+            if (packConsoleMode != PACK_CONSOLE_AUTO) {
+                printf("[pack] 提示: 目标平台 %s 只有 leno_vm 一个变体，%s 已忽略\n",
+                       package_platform_name(pack_target),
+                       packConsoleMode == PACK_CONSOLE_NONE ? "--no-console" : "--console");
+            }
         }
-#else
-        // 非 Windows 只构建了 leno_vm 一个变体（build_vm.sh 的 -mwindows 版是 Windows 专属），
-        // 开关在这里没有对应物 ⇒ 提示一句并忽略，不让跨平台构建脚本因为多了个开关就失败。
-        if (packConsoleMode != PACK_CONSOLE_AUTO) {
-            printf("[pack] 提示: 本平台只有 leno_vm 一个变体，%s 已忽略\n",
-                   packConsoleMode == PACK_CONSOLE_NONE ? "--no-console" : "--console");
-        }
-#endif
 
         // 收集要随 exe 分发的原生库（各实际 import 包 [native-libs] 的当前平台条目）。
         // 必须在编译**之后**：import 是编译期解析的，此刻模块清单才完整；
@@ -1832,6 +1943,7 @@ int lenolang_run_file(const char* path) {
             }
 
             int collect_rc = package_collect_pack_libs(entry_abs ? entry_abs : path,
+                                                       pack_target,
                                                        nt_entries, nt_count,
                                                        &pack_libs, &pack_lib_count);
             if (nt_cfg) package_pack_config_free(nt_cfg);
@@ -1968,20 +2080,16 @@ int lenolang_run_file(const char* path) {
             size_t dlen = strlen(out_dir);
             const char* dsep = (dlen > 0 && out_dir[dlen - 1] != '\\' &&
                                 out_dir[dlen - 1] != '/') ? PSEP : "";
+            // ★ 2026-12-26：扩展名按**目标平台**（Windows=".exe"，Linux/macOS=""）
             snprintf(out_exe, sizeof(out_exe), "%s%s%s%s", out_dir, dsep, stem,
-#ifdef _WIN32
-                     ".exe"
-#else
-                     ""
-#endif
-            );
+                     package_pack_target_ext(pack_target));
         }
         printf("[pack] 输出目录: %s\n", out_dir);
 
         // 依赖的原生库直接复制到 exe 旁（不能放子目录：Windows 解析 DLL 自身依赖时
         // 只搜主 exe 目录/系统目录/PATH，不看 DLL 自己所在的目录 ⇒ SDL3_image→SDL3 会断）
         if (onefile) {
-            printf("[pack] 单文件: dist 内只产出 exe；库与资源在首次运行时解包到用户缓存目录\n");
+            printf("[pack] 单文件: dist 内只产出可执行文件；库与资源在首次运行时解包到用户缓存目录\n");
             // 切换过模式的话，dist 里可能还留着上次目录模式拷进去的同名文件 —— 只提示不删
             // （输出目录是用户的，误删代价远大于留个提示）
             int stale = 0;
@@ -2024,68 +2132,43 @@ int lenolang_run_file(const char* path) {
         // 资源清单的内容已拷进 res_blob，这里即可释放（blob 到写盘后再释放）
         package_pack_res_free(pack_res, pack_res_count);
 
-        // 查找 leno_vm：先在与 leno 同目录下找
-        // use_gui_vm=1 时用无控制台版 leno_vm_gui.exe
-        // （来自 --no-console 开关，或脚本调用了 _console(false) 的自动检测；见上面选择逻辑）
+        // 查找目标平台的 leno_vm（见 pack_resolve_vm：交叉打包时挑对应平台的 VM 文件）
+        //   Windows 目标：leno_vm.exe / leno_vm_gui.exe（按 console 选择）
+        //   Linux x64 目标：leno_vm（仓库 build/leno_vm 即 Linux ELF）或 leno_vm_linux_x64
+        //   macOS × / Linux arm64：预留命名（放好对应 VM 文件即可用同一路径打包）
         char vm_exe[MAX_PATH_LEN];
+        if (!pack_resolve_vm(pack_target, use_gui_vm, vm_exe, sizeof(vm_exe))) {
+            char vmdir[MAX_PATH_LEN];
+            const char* names[4];
+            int nn = pack_vm_candidates(pack_target, use_gui_vm, names, 4);
+            if (!pack_compiler_dir(vmdir, sizeof(vmdir))) vmdir[0] = '\0';
+            fprintf(stderr, "[错误] 找不到目标平台 %s 的 VM 运行时\n",
+                    package_platform_name(pack_target));
+            fprintf(stderr, "       编译器目录: %s\n", vmdir[0] ? vmdir : "(未知)");
+            for (int ci = 0; ci < nn; ci++) {
+                fprintf(stderr, "       需要文件: %s%s\n", vmdir, names[ci]);
+            }
+            if (pack_target == PLATFORM_LINUX_X64 || pack_target == PLATFORM_LINUX_ARM64) {
+                fprintf(stderr, "       提示: 把对应 Linux VM 放编译器同目录"
+                                "（x64: leno_vm_linux_x64 或 leno_vm；arm64: leno_vm_linux_arm64）\n");
+            } else if (pack_target == PLATFORM_MACOS_X64 || pack_target == PLATFORM_MACOS_ARM64) {
+                fprintf(stderr, "       提示: macOS 打包接口已预留——提供对应 Mach-O 的 %s 即可\n",
+                        nn > 0 ? names[0] : "leno_vm_macos_*");
+            } else if (package_platform_is_windows(pack_target)) {
+                fprintf(stderr, "       提示: 先运行 build_vm.bat 重建 leno_vm / leno_vm_gui\n");
+            } else {
+                fprintf(stderr, "       提示: 请先运行 build_vm.sh 构建 VM 运行时\n");
+            }
 #ifdef _WIN32
-        // 获取当前 exe 所在目录
-        // ★ 2026-12-18：GetModuleFileNameA 按 ANSI 取路径，中文目录下再当 UTF-8 转宽字符
-        //   会找不到同目录的 leno_vm_gui.exe（独立电脑实测「找不到 leno_vm」）。
-        //   改用 W 版再转 UTF-8：vm_exe 从此就是 UTF-8，后面 _wfopen 转换才正确 ✓
-        char exe_dir[MAX_PATH_LEN];
-        {
-            wchar_t wexe_dir[MAX_PATH_LEN];
-            DWORD wn = GetModuleFileNameW(NULL, wexe_dir, MAX_PATH_LEN);
-            if (wn == 0 || wn >= MAX_PATH_LEN) {
-                exe_dir[0] = '\0';
-            } else {
-                wexe_dir[wn] = L'\0';
-                int an = WideCharToMultiByte(CP_UTF8, 0, wexe_dir, -1, exe_dir, MAX_PATH_LEN, NULL, NULL);
-                if (an <= 0) exe_dir[0] = '\0';
-            }
-        }
-        char* last_sep = strrchr(exe_dir, '\\');
-        const char* vm_name = use_gui_vm ? "leno_vm_gui.exe" : "leno_vm.exe";
-        if (last_sep) {
-            *(last_sep + 1) = '\0';
-            size_t dir_len = strlen(exe_dir);
-            size_t vm_name_len = strlen(vm_name);
-            if (dir_len + vm_name_len < MAX_PATH_LEN) {
-                memcpy(vm_exe, exe_dir, dir_len);
-                memcpy(vm_exe + dir_len, vm_name, vm_name_len + 1);
-            } else {
-                strcpy(vm_exe, vm_name);
-            }
-        } else {
-            strcpy(vm_exe, vm_name);
-        }
+            { wchar_t wp[MAX_PATH_LEN]; MultiByteToWideChar(CP_UTF8, 0, bin_path, -1, wp, MAX_PATH_LEN); _wremove(wp); }
 #else
-        // Linux/macOS：获取当前可执行文件所在目录
-        // （自身路径统一走 platform_self_exe_path；实现见 src/platform/platform_path.c）
-        char exe_dir[MAX_PATH_LEN];
-        if (platform_self_exe_path(exe_dir, sizeof(exe_dir))) {
-            char* last_sep = strrchr(exe_dir, '/');
-            if (last_sep) {
-                *(last_sep + 1) = '\0';
-                const char* vm_name = "leno_vm";
-                size_t dir_len = strlen(exe_dir);
-                size_t vm_name_len = strlen(vm_name);
-                if (dir_len + vm_name_len < MAX_PATH_LEN) {
-                    memcpy(vm_exe, exe_dir, dir_len);
-                    memcpy(vm_exe + dir_len, vm_name, vm_name_len + 1);
-                } else {
-                    strcpy(vm_exe, "leno_vm");
-                }
-            } else {
-                strcpy(vm_exe, "leno_vm");
-            }
-        } else {
-            strcpy(vm_exe, "leno_vm");
-        }
+            remove(bin_path);
 #endif
+            free(bin_path);
+            return -1;
+        }
 
-        // 读取 leno_vm 文件
+        // 读取目标 VM 文件
 #ifdef _WIN32
         wchar_t wvm_exe[MAX_PATH_LEN];
         MultiByteToWideChar(CP_UTF8, 0, vm_exe, -1, wvm_exe, MAX_PATH_LEN);
@@ -2094,8 +2177,7 @@ int lenolang_run_file(const char* path) {
         FILE* vm_fp = fopen(vm_exe, "rb");
 #endif
         if (!vm_fp) {
-            fprintf(stderr, "[错误] 找不到 leno_vm: %s\n", vm_exe);
-            fprintf(stderr, "请先运行 build_vm.sh 构建 VM 运行时\n");
+            fprintf(stderr, "[错误] 无法打开目标 VM: %s\n", vm_exe);
 #ifdef _WIN32
             { wchar_t wp[MAX_PATH_LEN]; MultiByteToWideChar(CP_UTF8, 0, bin_path, -1, wp, MAX_PATH_LEN); _wremove(wp); }
 #else
@@ -2122,10 +2204,12 @@ int lenolang_run_file(const char* path) {
         fclose(vm_fp);
 
         // ---- 打包前握手（2026-09-25）----
-        // 让即将内嵌的这个 VM 校验本次产物：读不出来 ⇒ 打包失败，**不产出坏 exe**。
+        // 让即将内嵌的这个 VM 校验本次产物：读不出来 ⇒ 打包失败，**不产出坏可执行文件**。
         // （以前会"打包成功"、双击时才以「内存反序列化失败: 5」闪退；见上面
         //   pack_vm_check_lenb 的说明。）
-        {
+        // ★ 2026-12-26：跨平台打包时无法在宿主执行目标 VM（如 Windows 上跑 Linux ELF）
+        //   ⇒ 跳过外部握手，只做提示；目标 VM 由同一份源码构建，版本由发布流程对齐。
+        if (pack_target == package_get_platform()) {
             int check_rc = pack_vm_check_lenb(vm_exe, bin_path);
             if (check_rc != 0) {
                 fprintf(stderr, "[pack] 错误: 即将内嵌的 VM 读不了本次编译产物（VM 退出码 %d）\n",
@@ -2135,42 +2219,55 @@ int lenolang_run_file(const char* path) {
                                 "而 VM 还是旧的\n");
                 fprintf(stderr, "       处理: 先运行 build_vm.bat 重建 leno_vm / leno_vm_gui，"
                                 "再重新打包\n");
-                fprintf(stderr, "       （本次未产出 exe；编译出的 .lenb 已保留: %s）\n", bin_path);
+                fprintf(stderr, "       （本次未产出可执行文件；编译出的 .lenb 已保留: %s）\n", bin_path);
                 free(vm_data);
                 free(bin_path);
                 return -1;
             }
+        } else {
+            printf("[pack] 跨平台打包（宿主 %s → 目标 %s）：跳过目标 VM 执行握手\n",
+                   package_platform_name(package_get_platform()),
+                   package_platform_name(pack_target));
         }
 
         // resource.toml [pack] icon：把 **VM 副本**的应用图标换掉。
         // ⚠ 必须在这一步做（prepend 之前）：图标在 PE 资源段里，也就是文件最开头那段；
         //   而 EndUpdateResource 会按 PE 结构重写整个文件 —— 对**最终 exe**（尾部还挂着
         //   资源段 + lenb）调用会把它们一起丢掉。详见 src/package/package_icon.c。
+        // ★ 2026-12-26：只有**目标平台是 Windows** 才做 PE 图标替换；交叉打包 Linux 时
+        //   VM 是 ELF，硬做 PE 替换会失败/破坏文件 ⇒ 跳过，改由下面生成 .desktop/PNG。
         if (pack_icon[0]) {
+            if (package_platform_is_windows(pack_target)) {
 #ifdef _WIN32
-            unsigned char* vm_patched = NULL;
-            size_t vm_patched_size = 0;
-            char icon_err[256];
-            int icon_rc = package_icon_replace(vm_data, (size_t)vm_size, pack_icon,
-                                               &vm_patched, &vm_patched_size,
-                                               icon_err, sizeof(icon_err));
-            if (icon_rc == 0) {
-                free(vm_data);
-                vm_data = vm_patched;
-                vm_size = (long)vm_patched_size;
-                printf("[pack] 图标: %s\n", pack_icon);
-            } else {
-                // 用户明确指定了图标 ⇒ 失败就响亮中止，别静默给一个没图标的产物
-                fprintf(stderr, "[pack] 错误: 替换图标失败: %s\n", icon_err);
-                free(vm_data);
-                free(bin_path);
-                return -1;
-            }
+                unsigned char* vm_patched = NULL;
+                size_t vm_patched_size = 0;
+                char icon_err[256];
+                int icon_rc = package_icon_replace(vm_data, (size_t)vm_size, pack_icon,
+                                                   &vm_patched, &vm_patched_size,
+                                                   icon_err, sizeof(icon_err));
+                if (icon_rc == 0) {
+                    free(vm_data);
+                    vm_data = vm_patched;
+                    vm_size = (long)vm_patched_size;
+                    printf("[pack] 图标: %s\n", pack_icon);
+                } else {
+                    // 用户明确指定了图标 ⇒ 失败就响亮中止，别静默给一个没图标的产物
+                    fprintf(stderr, "[pack] 错误: 替换图标失败: %s\n", icon_err);
+                    free(vm_data);
+                    free(bin_path);
+                    return -1;
+                }
 #else
-            // 非 Windows 没有 PE 资源段可换图标 ⇒ 这里不做事；改由下面在**输出目录**里
-            //   产出 `<stem>.desktop` + `<stem>.png`（Linux 的图标机制是 .desktop ✓）
-            printf("[pack] 提示: 本平台无 PE 资源段；[pack] icon 将用于生成桌面图标（.desktop/PNG）\n");
+                printf("[pack] 提示: 宿主机没有 PE 资源段接口；交叉打包 Windows 目标的图标已忽略\n");
 #endif
+            } else if (package_platform_os_name(pack_target)[0] &&
+                       strcmp(package_platform_os_name(pack_target), "linux") == 0) {
+                // Linux 没有 PE 资源段可换图标 ⇒ 改由下面在**输出目录**里产 .desktop + PNG
+                printf("[pack] 提示: 目标平台 Linux 无 PE 资源段；[pack] icon 将用于生成桌面图标（.desktop/PNG）\n");
+            } else {
+                printf("[pack] 提示: 目标平台 %s 图标机制暂未实现（接口已预留）；[pack] icon 已忽略\n",
+                       package_platform_name(pack_target));
+            }
         }
 
         // 读取编译好的 .lenb 文件
@@ -2258,12 +2355,19 @@ int lenolang_run_file(const char* path) {
         fwrite(&magic, 4, 1, out_fp);
         fclose(out_fp);
 
-#ifndef _WIN32
-        // Linux/macOS：添加可执行权限
-        chmod(out_exe, 0755);
+        // ★ 2026-12-26：按**目标平台**处理权限与桌面入口（不再按宿主 #ifdef 判断）
+        int target_is_linux = (pack_target == PLATFORM_LINUX_X64 ||
+                               pack_target == PLATFORM_LINUX_ARM64);
+#ifdef _WIN32
+        if (target_is_linux) {
+            printf("[pack] 提示: 交叉打包 Linux 产物在 Windows 上无法设置可执行位；"
+                   "拷到 Linux 后请执行: chmod +x %s\n", out_exe);
+        }
+#else
+        if (target_is_linux) chmod(out_exe, 0755);
 #endif
 
-#ifndef _WIN32
+        if (target_is_linux) {
         // ------------------------------------------------------------------
         // Linux/macOS：在输出目录里**顺带产出**桌面图标：<stem>.desktop + <stem>.png
         // ------------------------------------------------------------------
@@ -2333,8 +2437,13 @@ int lenolang_run_file(const char* path) {
                 snprintf(desk_path, sizeof(desk_path), "%s%s%s.desktop", out_dir, dsep, stem);
                 // Exec 必须写**绝对路径**：.desktop 装到 ~/.local/share 之后，它的工作目录
                 // 不再是生成时那个目录（打相对路径 ⇒ 点了没反应 ✗）。realpath 失败就用原值。
+                // ★ 2026-12-26：交叉打包（Windows 宿主 → Linux 目标）时 out_exe 是 Windows
+                //   路径，不能写进 Linux .desktop ⇒ 用裸名（装到 PATH 或用户自行改绝对路径）。
+                const char* exec_path = stem;
+#ifndef _WIN32
                 char abs_exe[MAX_PATH_LEN];
-                const char* exec_path = realpath(out_exe, abs_exe) ? abs_exe : out_exe;
+                if (realpath(out_exe, abs_exe)) exec_path = abs_exe;
+#endif
                 FILE* dfp = fopen(desk_path, "w");
                 if (dfp) {
                     // Terminal：GUI 应用（脚本里 _console(false) ⇒ g_use_gui_vm）不弹终端；
@@ -2359,7 +2468,11 @@ int lenolang_run_file(const char* path) {
                        "（或 tools/png_to_ico.leno 产出的 PNG 容器 .ico）\n");
             }
         }
-#endif
+        } else if (pack_target == PLATFORM_MACOS_X64 || pack_target == PLATFORM_MACOS_ARM64) {
+            // ★ 2026-12-26：macOS 打包接口预留（VM 找到即可走同一打包流程）；
+            //   .app bundle / Info.plist 图标等 macOS 专属封装后续接在这里。
+            printf("[pack] 提示: macOS 桌面封装（.app / Info.plist）接口已预留，本次仅产出可执行文件\n");
+        }
 
         free(vm_data);
         free(lenb_data);
@@ -2374,7 +2487,7 @@ int lenolang_run_file(const char* path) {
                    (vm_size + lenb_size + 8 + (onefile ? (double)res_blob_size + 8 : 0)) / 1024.0,
                    onefile ? " [单文件]" : "");
             if (onefile) {
-                printf("单文件分发：只需拷贝这一个 exe；首次运行时依赖会自动解包到用户缓存目录\n");
+                printf("单文件分发：只需拷贝这一个可执行文件；首次运行时依赖会自动解包到用户缓存目录\n");
             }
             printf("打包嵌入耗时: %.1f ms\n", embed_ms);
             printf("总耗时: %.1f ms\n", total_ms);
@@ -2497,6 +2610,7 @@ static int main_logic(int argc, char** argv) {
     // 支持含空格的路径：如果首个非选项参数不是有效文件，尝试拼接后续参数
     int file_arg_start = -1;  // 第一个非选项参数的索引
     int options_terminated = 0;  // 是否已遇到 '--'（终止解释器自己的选项解析；P2）
+    int target_explicit = 0;  // 是否显式给了 --target（与 --pack-target 的自动裁剪区分）
     for (int i = 1; i < argc; i++) {
         // ★ P2 彻底化（2026-09-26）：**脚本路径之后（或 '--' 之后）的参数
         //   一律属于脚本 / 位置参数**，解释器的内置旗标不再生效。
@@ -2624,7 +2738,21 @@ static int main_logic(int argc, char** argv) {
                         "可带架构 -x64 / -arm64，如 linux-arm64）\n", spec);
                 return 64;
             }
+            target_explicit = 1;
             module_loader_set_cache_enabled(0);
+            continue;
+        } else if (strncmp(argv[i], "--pack-target=", 14) == 0) {
+            // ★ 2026-12-26：交叉打包目标平台（只在 -p 时生效）：
+            //   决定选哪个 VM 基底（如 Linux 的 leno_vm）、收哪套 [native-libs]
+            //   （linux 键的 .so）以及输出扩展名/桌面图标；见 package_parse_platform。
+            const char* spec = argv[i] + 14;
+            if (package_parse_platform(spec, &packTargetPlatform) != 0) {
+                fprintf(stderr,
+                        "错误: 不认识的 --pack-target=%s（可用: windows / linux / macos，"
+                        "可带架构 -x64 / -arm64，如 linux-x64）\n", spec);
+                return 64;
+            }
+            packTargetSpecified = 1;
             continue;
         } else if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0) {
             printVersion();
@@ -2746,6 +2874,25 @@ static int main_logic(int argc, char** argv) {
         }
     }
     
+    // ★ 2026-12-26：--pack-target 只服务打包；未显式给 --target 时跟随打包目标
+    //   （否则 Windows 上 `-p --pack-target=linux-x64` 会把 target.* 条件仍按宿主裁剪）
+    if (packTargetSpecified) {
+        if (!packMode) {
+            fprintf(stderr, "错误: --pack-target 只能与 -p/--pack 一起使用\n");
+            free(joined_path);
+            return 1;
+        }
+        if (!target_explicit) {
+            const char* tspec = package_platform_name(packTargetPlatform);
+            if (optimize_set_target(tspec) != 0) {
+                fprintf(stderr, "错误: 无法把打包目标 %s 作为编译 target\n", tspec ? tspec : "?");
+                free(joined_path);
+                return 1;
+            }
+            module_loader_set_cache_enabled(0);
+        }
+    }
+
     // S10（2026-10-01 收官）：注册"基于 parser AST 的导出名提供者"。
     //   ⚠ 必须在**任何模块加载/编译之前** ⇒ 之后 copy_module_export_names 与
     //     module_has_method 都走语法（扫描链的 export_names 退居 VM-only 回退）✓

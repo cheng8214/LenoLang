@@ -303,19 +303,6 @@ int package_copy_file(const char* src, const char* dst) {
 
 #define MAX_PACK_ROOTS 64
 
-/* 当前平台在 [native-libs] 里对应的键名；未知平台返回 NULL */
-static const char* pack_platform_key(PlatformType p) {
-    switch (p) {
-        case PLATFORM_WINDOWS_X64:
-        case PLATFORM_WINDOWS_X86:   return "win";
-        case PLATFORM_LINUX_X64:
-        case PLATFORM_LINUX_ARM64:   return "linux";
-        case PLATFORM_MACOS_X64:
-        case PLATFORM_MACOS_ARM64:   return "mac";
-        default:                     return NULL;
-    }
-}
-
 /* 取该平台声明的库路径；未声明返回 NULL */
 static const char* native_lib_path_for(const NativeLib* nl, const char* key) {
     if (strcmp(key, "win") == 0) return nl->win_path;
@@ -543,7 +530,7 @@ static int want_has_lib(const char** want, int n, const char* name) {
     return 0;
 }
 
-int package_collect_pack_libs(const char* entry_file,
+int package_collect_pack_libs(const char* entry_file, PlatformType target,
                               const char** want_native, int want_count,
                               PackLib** out, int* out_count) {
     if (!out || !out_count) return -1;
@@ -556,10 +543,12 @@ int package_collect_pack_libs(const char* entry_file,
         want_hit = (int*)calloc((size_t)want_count, sizeof(int));
     }
 
-    const char* key = pack_platform_key(package_get_platform());
+    /* ★ 2026-12-26：按**打包目标平台**取键（交叉打包 Linux 时收 lib/linux 的 .so，
+     *   而不是宿主 Windows 的 .dll） */
+    const char* key = package_platform_lib_key(target);
     if (!key) {
-        /* 未知平台：不拦打包，只是收集不到（打包本身是当前平台自举的） */
-        fprintf(stderr, "[pack] 提示: 未识别的平台，跳过原生库收集\n");
+        /* 未知平台：不拦打包，只是收集不到 */
+        fprintf(stderr, "[pack] 提示: 未识别的打包目标平台，跳过原生库收集\n");
         return 0;
     }
 
