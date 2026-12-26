@@ -4,11 +4,10 @@
 *.o
 *.obj
 
-# POSIX 解释器产物没有扩展名，上面那行 *.exe 管不到 ⇒ 单独列（与 *.exe 同口径）：
+# POSIX 解释器产物（无扩展名）——**改为入库**（2026-12-26）：
 #   build/leno    ← build.sh
 #   build/leno_vm ← build_vm.sh
-build/leno
-build/leno_vm
+#   随仓库直接分发，方便在 Linux 上取用解释器（Windows 的 *.exe 仍由上面 *.exe 排除）。
 # LSP 产物同理（leno_lsp.exe 已由 *.exe 覆盖）：
 #   leno_lsp/build/leno_lsp ← leno_lsp/build_lsp.sh
 leno_lsp/build/leno_lsp
