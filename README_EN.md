@@ -362,6 +362,7 @@ build/leno -c <file.leno>             # compile to .lenb (do not execute)
 build/leno -p <file.leno>             # pack into a standalone executable (embeds leno_vm)
 build/leno -p -o release <file.leno>  # specify the pack output directory (default <source dir>/dist)
 build/leno -p --onefile <file.leno>   # single-file pack (native libs and resources embedded)
+build/leno -p --onefile --pack-target=linux-x64 <file.leno>  # cross-pack Linux x64 ELF (needs Linux leno_vm beside leno)
 build/leno --debug <file.leno>        # output all bytecode + line numbers
 build/leno --init my-package          # create a new package
 lenopm --help                         # package manager lenopm (next to leno.exe): login/publish/search/install/yank/uninstall
@@ -377,6 +378,8 @@ lenopm --help                         # package manager lenopm (next to leno.exe
 | `-o, --pack-dir <dir>` | Pack output directory, default `<source dir>/dist` |
 | `--onefile` | Embed native libs and resources declared in `resource.toml [pack] resources` into the exe |
 | `--console` / `--no-console` | Force console / no-console `leno_vm` when packing (Windows; the two are mutually exclusive) |
+| `--pack-target=<target>` | Cross-pack target platform: `windows` / `linux` / `macos` (optional `-x64` / `-arm64`, default x64); macOS / arm64 interfaces reserved |
+| `--target=<target>` | Compile-time `target.*` pruning target (for `-p`, defaults to `--pack-target` if not given) |
 | `--init [path]` | Create a new package project |
 | `--` | Terminate option parsing; all following arguments are treated as positional |
 | `--no-cache` | Disable the module compile cache (⚠ not listed in the `--help` output, but it does work) |

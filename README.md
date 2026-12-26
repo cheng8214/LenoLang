@@ -362,6 +362,7 @@ build/leno -c <file.leno>             # 编译为 .lenb（不执行）
 build/leno -p <file.leno>             # 打包为独立可执行文件（嵌入 leno_vm）
 build/leno -p -o release <file.leno>  # 指定打包输出目录（默认 <源码目录>/dist）
 build/leno -p --onefile <file.leno>   # 单文件打包（原生库与 resources 内嵌）
+build/leno -p --onefile --pack-target=linux-x64 <file.leno>  # 交叉打包 Linux x64 ELF（需同目录有 Linux leno_vm）
 build/leno --debug <file.leno>        # 输出全部字节码 + 行号
 build/leno --init my-package          # 创建新包
 lenopm --help                         # 包管理 lenopm（与 leno.exe 同目录）：login/publish/search/install/yank/uninstall
@@ -378,6 +379,8 @@ lenopm --help                         # 包管理 lenopm（与 leno.exe 同目�
 | `-o, --pack-dir <目录>` | 打包输出目录，默认 `<源码目录>/dist` |
 | `--onefile` | 原生库与 `resource.toml [pack] resources` 声明的资源内嵌进 exe |
 | `--console` / `--no-console` | 打包时强制控制台版 / 无控制台版 `leno_vm`（Windows；二者互斥） |
+| `--pack-target=<目标>` | 交叉打包目标平台：`windows` / `linux` / `macos`（可带 `-x64` / `-arm64`，默认 x64）；预留 macOS / arm64 接口 |
+| `--target=<目标>` | 编译期 `target.*` 条件裁剪目标（`-p` 时未显式指定则自动跟随 `--pack-target`） |
 | `--init [路径]` | 创建新包项目 |
 | `--` | 终止选项解析，其后参数都按位置参数处理 |
 | `--no-cache` | 禁用模块编译缓存（⚠ 未列在 `--help` 输出里，但确实可用） |
