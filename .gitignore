@@ -1,13 +1,17 @@
 # 构建输出（build/ **允许入库**：随 exe 分发的 leno_module/ 与 leno_gui/ 就在里面；
-# 二进制仍不入库 —— *.exe 由下面这行统一排除，勿删）
+# 二进制默认不入库 —— *.exe 由下面这行统一排除，Windows 工具链三件套单独放行）
 *.exe
+# 2026-12-26：Windows 编译器/运行时三件套随仓库分发（与 POSIX 的 build/leno、build/leno_vm 对称）
+!build/leno.exe
+!build/leno_vm.exe
+!build/leno_vm_gui.exe
 *.o
 *.obj
 
 # POSIX 解释器产物（无扩展名）——**改为入库**（2026-12-26）：
 #   build/leno    ← build.sh
 #   build/leno_vm ← build_vm.sh
-#   随仓库直接分发，方便在 Linux 上取用解释器（Windows 的 *.exe 仍由上面 *.exe 排除）。
+#   随仓库直接分发，方便在 Linux 上取用解释器（Windows 三件套由上面 ! 规则放行）。
 # LSP 产物同理（leno_lsp.exe 已由 *.exe 覆盖）：
 #   leno_lsp/build/leno_lsp ← leno_lsp/build_lsp.sh
 leno_lsp/build/leno_lsp
