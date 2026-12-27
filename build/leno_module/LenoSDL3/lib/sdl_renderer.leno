@@ -91,6 +91,7 @@ struct AtlasReg {
     float h = 0.0
 }
 Ptr[u8] _atlasTex = null
+Ptr[u8] _atlasOwner = null   // 图集归属的 renderer（SDL 纹理不能跨 renderer 使用；第二窗口回退逐串纹理路径）
 int _atlasW = 1024
 int _atlasH = 1024
 int _atlasX = 0
@@ -1159,7 +1160,7 @@ const BX_TEX    = 4   // 批处理文字纹理
             float rpt = f._pt * rf
             // 图集命中 ⇒ 同一张纹理 + 一段 UV（整帧文字合成一次提交）；未命中走旧路径
             AtlasReg rg = _atlasLookup(f, text, r, g, b, rpt)
-            if rg.w > 0.0 {
+            if rg.w > 0.0 and _atlasOwner == handle {
                 pushTexBatch(_atlasTex, x, y, rg.w / rf, rg.h / rf, alphaMod,
                              rg.u0, rg.v0, rg.u1, rg.v1)
                 return
@@ -1188,6 +1189,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         Ptr[u8] t = createTexture(core.PIXELFORMAT_RGBA8888, 2, _atlasW, _atlasH)
         if t == null { return false }
         _atlasTex = t
+        _atlasOwner = handle
         if _atlasMap == null { _atlasMap = {} }
         _atlasX = 0; _atlasY = 0; _atlasRowH = 0
         return true
@@ -1197,6 +1199,7 @@ const BX_TEX    = 4   // 批处理文字纹理
     pri func _atlasLookup(Font f, string text, int r, int g, int b, float pt): AtlasReg {
         AtlasReg none = new AtlasReg()
         if text == "" { return none }
+        if _atlasTex != null and _atlasOwner != handle { return none }   // 不查也不排队，落回逐串纹理路径
         // ⚠ 不能在这里 `if _atlasMap == null { return none }` —— 图集是**懒创建**的
         //   （第一次 flush 时才建），那样会"永远不排队 ⇒ 永远不创建"死锁，
         //   实测表现为 tex 提交次数一直不降（120 次/帧）。
@@ -1216,6 +1219,7 @@ const BX_TEX    = 4   // 批处理文字纹理
     // 在 present() 开头统一插入待排队的文字（**绝不在绘制中途切目标**）
     pri func _atlasFlushPending() {
         if _atlasPendText.len() == 0 { return }
+        if _atlasOwner != null and _atlasOwner != handle { return }      // 队列留给拥有者，不能清
         if not _atlasEnsure() {
             _atlasPendFont.clear(); _atlasPendText.clear()
             _atlasPendR.clear(); _atlasPendG.clear(); _atlasPendB.clear(); _atlasPendPt.clear()
