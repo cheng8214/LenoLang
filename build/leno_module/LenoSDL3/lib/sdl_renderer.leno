@@ -1154,6 +1154,10 @@ const BX_TEX    = 4   // 批处理文字纹理
         //   （桌面没开 SSAA/密度 1.0 ⇒ rf=1.0 走下面 1x 分支，与改动前逐字一致 ✓）
         float rf = _renderFactor()
         if rf > 1.0001 {
+            // ★ 修复（缩放非 100% 时首页文字发虚/带重影）：坐标先吸附到物理像素网格。
+            //   原来只在 1x 分支取整，rf>1 时靠调用方 snap —— Label/Button/CheckBox 都没 snap，
+            //   居中算出的小数坐标 ×1.25 落在半像素上，双线性过滤把字形抹开一圈。
+            x = snapX(x); y = snapY(y)
             // ★ 2026-11-13：不再"每个标签两次 setFontSize"（setFontSize = SetFontSize + 三个
             //   getter，8 次 SDL 调用/标签/帧）—— 目标字号作为参数传下去，**只在真正
             //   创建纹理时**临时切一次（见 Font._getCachedTex 的 pt 参数）。
@@ -1245,7 +1249,9 @@ const BX_TEX    = 4   // 批处理文字纹理
             int w = tt.width
             int h = tt.height
             if w <= 0 or h <= 0 or w > _atlasW or h > _atlasH { continue }
-            if _atlasX + w > _atlasW { _atlasX = 0; _atlasY = _atlasY + _atlasRowH; _atlasRowH = 0 }
+            // ★ 修复：字形之间留 2px 间隔。原来紧挨着排，线性过滤在 UV 边缘会采到
+            //   相邻字形的像素，文字周围一圈淡淡的重影/脏边（缩放非 100% 时最明显）。
+            if _atlasX + w + 2 > _atlasW { _atlasX = 0; _atlasY = _atlasY + _atlasRowH; _atlasRowH = 0 }
             if _atlasY + h > _atlasH { break }          // 满了 ⇒ 剩下的不再尝试（下次也装不下）
             SDL_FRect dr = _tmpRect0()
             dr.x = _float(_atlasX); dr.y = _float(_atlasY)
@@ -1260,8 +1266,8 @@ const BX_TEX    = 4   // 批处理文字纹理
             _atlasRegs.add(reg)
             string k2 = $"{ppt}\x01{pr}\x01{pg}\x01{pb}\x01{s}"
             _atlasMap[k2] = _atlasRegs.len() - 1
-            _atlasX = _atlasX + w
-            if h > _atlasRowH { _atlasRowH = h }
+            _atlasX = _atlasX + w + 2
+            if h + 2 > _atlasRowH { _atlasRowH = h + 2 }
         }
         // 恢复：目标 → scale（原始调用，绕开 setScale 的"没变就 return"）→ clip
         setRenderTarget(prevT)
