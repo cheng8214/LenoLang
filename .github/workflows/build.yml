@@ -120,8 +120,15 @@ jobs:
         shell: bash
         run: |
           set -e
-          BIN=build/leno
-          if [ -f build/leno.exe ]; then BIN=build/leno.exe; fi
+          # 选**宿主平台**的产物，不能按"文件存在就优先"：
+          #   build/leno.exe 是随仓库分发的 Windows 二进制（git 模式 100644），
+          #   Linux/macOS runner 上它也存在 ⇒ 旧写法会挑中它去执行 PE，
+          #   直接 `build/leno.exe: Permission denied`（exit 126）。
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) BIN=build/leno.exe ;;
+            *)                    BIN=build/leno ;;
+          esac
+          chmod +x "$BIN" 2>/dev/null || true
           printf 'main() {\n    print("Hello, Leno!")\n}\n' > hello_ci.leno
           OUT=$("$BIN" hello_ci.leno)
           echo "脚本输出: $OUT"
