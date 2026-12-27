@@ -1192,6 +1192,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         if _atlasTex != null { return true }
         Ptr[u8] t = createTexture(core.PIXELFORMAT_RGBA8888, 2, _atlasW, _atlasH)
         if t == null { return false }
+        _lib.SDL_SetTextureBlendMode(t, core.BlendMode.BLEND)
         _atlasTex = t
         _atlasOwner = handle
         if _atlasMap == null { _atlasMap = {} }
@@ -1256,7 +1257,13 @@ const BX_TEX    = 4   // 批处理文字纹理
             SDL_FRect dr = _tmpRect0()
             dr.x = _float(_atlasX); dr.y = _float(_atlasY)
             dr.w = _float(w); dr.h = _float(h)
+            // ★ 2026-12-26：拷进图集时临时关掉源纹理混合，避免 straight alpha 被预乘一次。
+            //   文字纹理是白 RGB + 覆盖 alpha；若按默认 BLEND 拷进透明图集，图集 RGB 会变成
+            //   预乘值，后续图集再按 BLEND 绘制就是 alpha²（高 DPI/SSAA 下按钮白字第 2 帧
+            //   起发灰发虚，实测边缘 214→173）。拷贝后必须恢复 BLEND 供直绘/回退路径使用。
+            _lib.SDL_SetTextureBlendMode(tt.texture, core.BlendMode.NONE)
             _lib.SDL_RenderTexture(handle, tt.texture, null, _tmpR0P)
+            _lib.SDL_SetTextureBlendMode(tt.texture, core.BlendMode.BLEND)
             AtlasReg reg = new AtlasReg()
             reg.u0 = _float(_atlasX) / _float(_atlasW)
             reg.v0 = _float(_atlasY) / _float(_atlasH)
