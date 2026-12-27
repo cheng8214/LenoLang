@@ -1,0 +1,46 @@
+// test_app_identity.leno —— 应用身份 hint（setAppId/getHint）回归（离线，不建窗口 ✓）
+//
+// 背景（2026-12-27）：Linux 桌面靠窗口的 app_id/WM_CLASS 匹配 .desktop 显示图标；
+//   SDL 默认拿**可执行文件名**当 app_id ⇒ 二进制一改名图标就丢。LenoSDL3 加了
+//   setAppId/setAppName 让应用显式声明身份、与文件名解耦（见 sdl_core 的大注释块）。
+//   本测试验证 hint 的写读回环、默认值路径与失败路径 —— 不需要窗口/显示服务 ✓
+//
+// 断言：
+//   ① setAppId ⇒ getHint("SDL_APP_ID") 回环相等
+//   ② setAppName ⇒ getHint("SDL_APP_NAME") 回环相等（含空格，验证不是按键名特判）
+//   ③ 没设过的 hint ⇒ getHint 返回默认值（'' 或自定义）
+//   ④ 后写的覆盖先写的（SDL hint 语义：同名后写赢）
+//
+// ⚠ 跑之前别带 SDL_APP_ID/SDL_APP_NAME 环境变量（env 优先于 hint，会让 ① ② 误报 ✗）
+//
+// 用法：
+//     ./build/leno build/leno_module/LenoSDL3/test/test_app_identity.leno
+import "SDL3" as SDL3
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+// ---- ① ② 回环 ----
+check(SDL3.setAppId("LenoTestApp"), "setAppId 返回 true")
+check(SDL3.getHint("SDL_APP_ID") == "LenoTestApp", "SDL_APP_ID 回环 == LenoTestApp")
+check(SDL3.setAppName("Leno Test"), "setAppName 返回 true")
+check(SDL3.getHint("SDL_APP_NAME") == "Leno Test", "SDL_APP_NAME 回环 == Leno Test（含空格）")
+
+// ---- ③ 默认值 ----
+check(SDL3.getHint("SDL_NO_SUCH_HINT_XYZ") == "", "没设过的 hint ⇒ 返回默认 ''")
+check(SDL3.getHint("SDL_NO_SUCH_HINT_XYZ", "dflt") == "dflt", "没设过的 hint ⇒ 返回自定义默认 'dflt'")
+
+// ---- ④ 后写覆盖 ----
+SDL3.setAppId("Second")
+check(SDL3.getHint("SDL_APP_ID") == "Second", "同名 hint 后写覆盖先写")
+
+print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+if gFail > 0 { _exit(1) }

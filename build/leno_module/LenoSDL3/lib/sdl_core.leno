@@ -647,6 +647,44 @@ export func init(int flags = 32): bool {
 
 export func initVideo(): bool { return init(InitFlag.VIDEO) }
 
+// ==================== 应用身份（2026-12-27，Linux 任务栏图标根治 ✓）====================
+// 桌面环境（Wayland/X11）按窗口的 app_id/WM_CLASS 匹配 `.desktop` 决定给应用显示哪个图标：
+//   · Wayland：SDL 发 `xdg_toplevel.set_app_id` ⇒ 合成器（mutter，实测源码）把它当 WM_CLASS
+//     ⇒ 按身份匹配 `.desktop` ⇒ 取它的 Icon；**匹配不上 ⇒ 通用图标** ✗
+//   · SDL 的默认 app_id = **可执行文件名**（实测：`./Foo-bar` 起 ⇒ app_id "Foo-bar"）
+//     ⇒ 二进制一改名，.desktop 就悄悄匹配不上 ⇒ "改名后任务栏图标没了" ✗
+// SDL ≥ 3.2 提供两个 hint 让应用**显式声明身份**、与文件名解耦（上游 SDL_hints.h 的
+//   SDL_HINT_APP_ID/SDL_HINT_APP_NAME）：字符串值是 "SDL_APP_ID"/"SDL_APP_NAME"
+//   —— MACRO 名才带 HINT_ 前缀（与上面 SDL_MOUSE_FOCUS_CLICKTHROUGH 同一个坑 ✓，
+//   已对 SDL3.so 里的字面量核对）。
+// ⚠ 时序：SDL 文档要求"初始化前设置"；本框架的 SDL_Init 是**建窗口时懒触发**的
+//   （sdl_window 里 core.initVideo()）⇒ 应用在 main() 最前面调即可满足 ✓。
+// ⚠ 同名环境变量优先于 hint（SDL_GetHint 先查 env）⇒ 启动脚本/.desktop 里也传了 env 时
+//   以 env 为准 —— 两处要写同一个值，别打架。
+// 配套（打包器侧）：resource.toml `[pack] app_id` 生成的 .desktop 文件名与 StartupWMClass
+//   必须与这里设的 id 一致（打包器看不到代码，一致性由应用自己保证 ✓）。
+
+export func setHint(string name, string value): bool {
+    sdl3 l = lib()
+    if l == null { return false }
+    return l.SDL_SetHint(name, value)
+}
+
+export func getHint(string name, string def = ""): string {
+    sdl3 l = lib()
+    if l == null { return def }
+    // SDL_GetHint 未设置时返回 NULL ⇒ clib 转成 **null string**（不是 ""！实测 ✗——
+    //   `null == ""` 为假，只判 "" 会让 null 漏过默认值分支）⇒ 判 null 与判 "" 都要做；
+    //   用 `!=` 分支写法（而非 `==` 提前返回）让编译器把 hs 收窄成非空，避免可空流入非空 ✗
+    string? hs = l.SDL_GetHint(name)
+    if hs != null and hs != "" { return hs }
+    return def
+}
+
+// 身份两件套的便捷封装（背景与坑见上面的大注释块 ✓）
+export func setAppId(string id): bool { return setHint("SDL_APP_ID", id) }
+export func setAppName(string name): bool { return setHint("SDL_APP_NAME", name) }
+
 export func quit() {
     // 不释放 DLL——其他模块的 _lib 还引用同一对象
     // ffi.free(g_lib) 会导致跨模块引用失效

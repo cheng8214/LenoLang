@@ -2183,3 +2183,66 @@ android/app/assets/s4_scroll.leno   真机触摸滚动（配合 input swipe，�
 bash android/build_android.sh                    # 需 ABIS=x86_64 才能在本机模拟器跑
 bash android/run_probes.sh s2_scale s3_vdialog
 ```
+
+## 附录 H：Linux 应用身份与任务栏图标（2026-12-27 ✓）
+
+### 问题
+
+应用打包部署到 Linux 后，**任务栏/应用菜单显示通用图标**（GNOME Wayland 实测 ✗）。
+代码里明明调了 `SDL_SetWindowIcon`、.desktop 也装了，图标还是不出来。
+
+### 机制（为什么会这样）
+
+桌面环境按窗口的 **app_id/WM_CLASS** 匹配 `.desktop` 来决定显示哪个图标：
+
+- **Wayland**：SDL 发 `xdg_toplevel.set_app_id` ⇒ 合成器（mutter，源码确认）把它当 WM_CLASS
+  ⇒ 按身份匹配 `.desktop` ⇒ 取它的 `Icon=`；**匹配不上 ⇒ 通用图标** ✗
+- ⚠ **SDL 的默认 app_id = 可执行文件名**（实测：`./Foo-bar` 启动 ⇒ app_id "Foo-bar"）
+  ⇒ 二进制一改名，.desktop 就悄悄匹配不上 ⇒ "改名后图标没了" ✗
+- ⚠ `SDL_SetWindowIcon` 在 **Wayland 上是空操作**（没有对应协议；它走 X11 `_NET_WM_ICON`）
+  ⇒ "代码里设了图标、任务栏却不显示" ✗
+- X11 侧：`.desktop` 的 `StartupWMClass=` 是 WM_CLASS 的匹配键（生成的 .desktop 已带 ✓）
+
+### 解法
+
+**应用侧** —— 显式声明身份，与文件名解耦（`sdl_core.leno`，LenoSDL3 ≥ 0.2.0）：
+
+```leno
+// main() 最前面 —— 建窗口之前即可（SDL_Init 是建窗口时懒触发的 ✓）
+SDL3.setAppId("LenoMusic")      // ⇒ Wayland app_id（X11 侧进 WM_CLASS）
+SDL3.setAppName("LenoMusic")    // 会话显示名（音量面板等）
+```
+
+- 底层是 SDL ≥ 3.2 的 `SDL_HINT_APP_ID` / `SDL_HINT_APP_NAME`；**hint 字符串值是
+  `"SDL_APP_ID"` / `"SDL_APP_NAME"`** —— MACRO 名才带 HINT_ 前缀（老坑，字面量已对 SDL3.so 核对 ✓）
+- 通用口：`SDL3.setHint(name, value)` / `SDL3.getHint(name, def)`
+- ⚠ 启动环境若也传了同名环境变量（`SDL_APP_ID=…`），**env 优先于 hint**（SDL_GetHint 先查 env）
+  ⇒ 两处要写同一个值，别打架
+- ⚠ `getHint` 对"没设过"返回默认值：SDL 的 NULL 经 clib 是 **null string 而不是 ""**，
+  判空要 `hs == null` 与 `hs == ""` 都判（`null == ""` 为假 ✗ 实测踩过）
+
+**打包侧** —— 生成配套的桌面入口（leno ≥ 本特性版本；`resource.toml`）：
+
+```toml
+[pack]
+icon   = "app.ico"       # PNG 或 PNG 容器 .ico 均可
+app_id = "LenoMusic"     # ★ 必须与应用代码 setAppId() 的值一致（打包器看不到代码，一致性由应用保证）
+```
+
+打包产出 `dist/<app_id>.desktop` + `dist/<app_id>.png`（含 `StartupWMClass=`；未声明 app_id 时
+维持按二进制名生成）。安装：
+
+```bash
+mkdir -p ~/.local/share/icons/hicolor/48x48/apps ~/.local/share/applications
+cp dist/LenoMusic.png      ~/.local/share/icons/hicolor/48x48/apps/
+cp dist/LenoMusic.desktop  ~/.local/share/applications/
+```
+
+### 验证
+
+`WAYLAND_DEBUG=1` 启动、grep 协议日志：看到 `xdg_toplevel.set_app_id("LenoMusic")` = 身份已发出 ✓；
+任务栏仍是通用图标 ⇒ 核对 .desktop **文件名**是否与 app_id 一致（匹配按文件名，不是 Name=）。
+
+### 回归
+
+`test/test_app_identity.leno`（离线、不建窗口、不需要显示服务）：回环 + 默认值 + 覆盖语义。
