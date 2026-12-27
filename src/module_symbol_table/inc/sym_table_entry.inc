@@ -108,8 +108,28 @@ static void resolve_module_full_path(char* full_path, int max_len,
     // 同一文件被扫两遍（循环依赖也会报两遍）。这里统一转成绝对路径。
 #ifdef _WIN32
     {
+        // ★ 2026-12-27：必须走宽字符 `_wfullpath`！原来用窄字符 `_fullpath`：
+        //   入参是 UTF-8，`_fullpath` 却按系统 ANSI 代码页（ACP）解释 ⇒ 在非中文 ACP
+        //   （英文系统 1252 等）下中文路径会被转成乱码/问号，得到不存在的路径 ⇒
+        //   符号表读不到模块，语义侧报「找不到模块文件」并级联出成片 any 假错误。
         char abs_buf[MAX_PATH_LEN];
-        if (_fullpath(abs_buf, full_path, MAX_PATH_LEN)) {
+        int resolved = 0;
+        wchar_t* wpath = utf8_to_utf16(full_path);
+        if (wpath) {
+            wchar_t wabs[MAX_PATH_LEN];
+            if (_wfullpath(wabs, wpath, MAX_PATH_LEN)) {
+                int abs_len = WideCharToMultiByte(CP_UTF8, 0, wabs, -1, abs_buf,
+                                                  MAX_PATH_LEN, NULL, NULL);
+                if (abs_len > 0) {
+                    strncpy(full_path, abs_buf, max_len - 1);
+                    full_path[max_len - 1] = '\0';
+                    resolved = 1;
+                }
+            }
+            free(wpath);
+        }
+        // 兼容非 UTF-8 来源（如旧调用方传 ANSI）：仅在上面的 UTF-8 宽转换失败时回退
+        if (!resolved && _fullpath(abs_buf, full_path, MAX_PATH_LEN)) {
             strncpy(full_path, abs_buf, max_len - 1);
             full_path[max_len - 1] = '\0';
         }

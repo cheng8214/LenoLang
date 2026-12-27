@@ -706,11 +706,35 @@ static int req_parent_dir(char* path) {
     return 1;
 }
 
-/* 规整成绝对路径（只为**比较**用；失败时退回原样） */
+/* 规整成绝对路径（只为**比较**用；失败时退回原样）
+ * ★ 2026-12-27：Windows 改走 UTF-8 → `_wfullpath` → UTF-8；原来窄字符 `_fullpath`
+ *   在非中文 ACP 下会把中文路径转乱，导致 is_self 判错、项目自己的 leno.toml 被误当外部包。 */
+#ifdef _WIN32
+static int req_abspath_cp(const char* in, char* out, int cap, UINT cp) {
+    int wn = MultiByteToWideChar(cp, 0, in, -1, NULL, 0);
+    if (wn <= 0) return 0;
+    wchar_t* wp = (wchar_t*)malloc(wn * sizeof(wchar_t));
+    if (!wp) return 0;
+    MultiByteToWideChar(cp, 0, in, -1, wp, wn);
+    wchar_t* wabs = (wchar_t*)malloc((size_t)REQ_PATH_MAX * sizeof(wchar_t));
+    if (!wabs) { free(wp); return 0; }
+    int ok = 0;
+    if (_wfullpath(wabs, wp, REQ_PATH_MAX)) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wabs, -1, out, cap, NULL, NULL);
+        if (n > 0) ok = 1;
+    }
+    free(wabs);
+    free(wp);
+    return ok;
+}
+#endif
+
 static int req_abspath(const char* in, char* out, int cap) {
     if (!in || !out || cap <= 0) return 0;
 #ifdef _WIN32
-    if (!_fullpath(out, in, (size_t)cap)) snprintf(out, (size_t)cap, "%s", in);
+    if (req_abspath_cp(in, out, cap, CP_UTF8)) return 1;
+    if (req_abspath_cp(in, out, cap, CP_ACP)) return 1;
+    snprintf(out, (size_t)cap, "%s", in);
     return 1;
 #else
     char buf[REQ_PATH_MAX];

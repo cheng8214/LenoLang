@@ -800,13 +800,28 @@ static void list_dir_each(const char* dir_abs, DirEachFn fn, void* ctx) {
  * 不碰诊断系统（包层不依赖 error.h）——"怎么报"交给调用方的回调。 */
 
 /* <dir><name>.leno 是否存在；存在就把完整路径写进 out（拼接方式与 package_resolve_module_file 一致） */
+static FILE* pack_shadow_fopen(const char* path, const char* mode) {
+#ifdef _WIN32
+    wchar_t* wp = utf8_to_utf16(path);
+    wchar_t* wm = utf8_to_utf16(mode);
+    FILE* f = NULL;
+    if (wp && wm) f = _wfopen(wp, wm);
+    if (wp) free(wp);
+    if (wm) free(wm);
+    return f;
+#else
+    return fopen(path, mode);
+#endif
+}
+
 static int shadow_probe_file(const char* dir, const char* name, char* out, int out_len) {
     char candidate[MAX_PATH_LEN];
     size_t dlen = strlen(dir), nlen = strlen(name);
     if (dlen + nlen + 6 >= (size_t)MAX_PATH_LEN) return 0;
     snprintf(candidate, sizeof(candidate), "%.*s%.*s%s",
              (int)dlen, dir, (int)nlen, name, ".leno");
-    FILE* f = fopen(candidate, "rb");
+    // ★ 2026-12-27：中文路径下窄 fopen 判不存在 ⇒ 撞名扫描静默漏报；改走宽字符
+    FILE* f = pack_shadow_fopen(candidate, "rb");
     if (!f) return 0;
     fclose(f);
     if (out && out_len > 0) {
@@ -818,8 +833,8 @@ static int shadow_probe_file(const char* dir, const char* name, char* out, int o
 
 /* 两份文件内容是否不同（分块比较；任一打不开按"不同"处理 ⇒ 宁可报出来） */
 static int shadow_files_differ(const char* a, const char* b) {
-    FILE* fa = fopen(a, "rb");
-    FILE* fb = fopen(b, "rb");
+    FILE* fa = pack_shadow_fopen(a, "rb");
+    FILE* fb = pack_shadow_fopen(b, "rb");
     if (!fa || !fb) {
         if (fa) fclose(fa);
         if (fb) fclose(fb);
