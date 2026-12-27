@@ -91,6 +91,7 @@ struct AtlasReg {
     float h = 0.0
 }
 Ptr[u8] _atlasTex = null
+Ptr[u8] _atlasOwner = null   // 图集归属的 renderer（SDL 纹理不能跨 renderer 使用；第二窗口回退逐串纹理路径）
 int _atlasW = 1024
 int _atlasH = 1024
 int _atlasX = 0
@@ -1153,13 +1154,17 @@ const BX_TEX    = 4   // 批处理文字纹理
         //   （桌面没开 SSAA/密度 1.0 ⇒ rf=1.0 走下面 1x 分支，与改动前逐字一致 ✓）
         float rf = _renderFactor()
         if rf > 1.0001 {
+            // ★ 修复（缩放非 100% 时首页文字发虚/带重影）：坐标先吸附到物理像素网格。
+            //   原来只在 1x 分支取整，rf>1 时靠调用方 snap —— Label/Button/CheckBox 都没 snap，
+            //   居中算出的小数坐标 ×1.25 落在半像素上，双线性过滤把字形抹开一圈。
+            x = snapX(x); y = snapY(y)
             // ★ 2026-11-13：不再"每个标签两次 setFontSize"（setFontSize = SetFontSize + 三个
             //   getter，8 次 SDL 调用/标签/帧）—— 目标字号作为参数传下去，**只在真正
             //   创建纹理时**临时切一次（见 Font._getCachedTex 的 pt 参数）。
             float rpt = f._pt * rf
             // 图集命中 ⇒ 同一张纹理 + 一段 UV（整帧文字合成一次提交）；未命中走旧路径
             AtlasReg rg = _atlasLookup(f, text, r, g, b, rpt)
-            if rg.w > 0.0 {
+            if rg.w > 0.0 and _atlasOwner == handle {
                 pushTexBatch(_atlasTex, x, y, rg.w / rf, rg.h / rf, alphaMod,
                              rg.u0, rg.v0, rg.u1, rg.v1)
                 return
@@ -1188,6 +1193,7 @@ const BX_TEX    = 4   // 批处理文字纹理
         Ptr[u8] t = createTexture(core.PIXELFORMAT_RGBA8888, 2, _atlasW, _atlasH)
         if t == null { return false }
         _atlasTex = t
+        _atlasOwner = handle
         if _atlasMap == null { _atlasMap = {} }
         _atlasX = 0; _atlasY = 0; _atlasRowH = 0
         return true
@@ -1197,6 +1203,7 @@ const BX_TEX    = 4   // 批处理文字纹理
     pri func _atlasLookup(Font f, string text, int r, int g, int b, float pt): AtlasReg {
         AtlasReg none = new AtlasReg()
         if text == "" { return none }
+        if _atlasTex != null and _atlasOwner != handle { return none }   // 不查也不排队，落回逐串纹理路径
         // ⚠ 不能在这里 `if _atlasMap == null { return none }` —— 图集是**懒创建**的
         //   （第一次 flush 时才建），那样会"永远不排队 ⇒ 永远不创建"死锁，
         //   实测表现为 tex 提交次数一直不降（120 次/帧）。
@@ -1216,6 +1223,7 @@ const BX_TEX    = 4   // 批处理文字纹理
     // 在 present() 开头统一插入待排队的文字（**绝不在绘制中途切目标**）
     pri func _atlasFlushPending() {
         if _atlasPendText.len() == 0 { return }
+        if _atlasOwner != null and _atlasOwner != handle { return }      // 队列留给拥有者，不能清
         if not _atlasEnsure() {
             _atlasPendFont.clear(); _atlasPendText.clear()
             _atlasPendR.clear(); _atlasPendG.clear(); _atlasPendB.clear(); _atlasPendPt.clear()
@@ -1241,7 +1249,9 @@ const BX_TEX    = 4   // 批处理文字纹理
             int w = tt.width
             int h = tt.height
             if w <= 0 or h <= 0 or w > _atlasW or h > _atlasH { continue }
-            if _atlasX + w > _atlasW { _atlasX = 0; _atlasY = _atlasY + _atlasRowH; _atlasRowH = 0 }
+            // ★ 修复：字形之间留 2px 间隔。原来紧挨着排，线性过滤在 UV 边缘会采到
+            //   相邻字形的像素，文字周围一圈淡淡的重影/脏边（缩放非 100% 时最明显）。
+            if _atlasX + w + 2 > _atlasW { _atlasX = 0; _atlasY = _atlasY + _atlasRowH; _atlasRowH = 0 }
             if _atlasY + h > _atlasH { break }          // 满了 ⇒ 剩下的不再尝试（下次也装不下）
             SDL_FRect dr = _tmpRect0()
             dr.x = _float(_atlasX); dr.y = _float(_atlasY)
@@ -1256,8 +1266,8 @@ const BX_TEX    = 4   // 批处理文字纹理
             _atlasRegs.add(reg)
             string k2 = $"{ppt}\x01{pr}\x01{pg}\x01{pb}\x01{s}"
             _atlasMap[k2] = _atlasRegs.len() - 1
-            _atlasX = _atlasX + w
-            if h > _atlasRowH { _atlasRowH = h }
+            _atlasX = _atlasX + w + 2
+            if h + 2 > _atlasRowH { _atlasRowH = h + 2 }
         }
         // 恢复：目标 → scale（原始调用，绕开 setScale 的"没变就 return"）→ clip
         setRenderTarget(prevT)
