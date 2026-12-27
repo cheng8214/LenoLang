@@ -1007,6 +1007,12 @@ PackConfig* package_pack_config_parse(const char* file_path) {
                 /* 单个字符串（toml_parse_kv 已去引号）；重复出现时后者覆盖前者 */
                 free(cfg->icon);
                 cfg->icon = (val[0] != '\0') ? str_dup(val) : NULL;
+            } else if (strcmp(key, "app_id") == 0) {
+                /* 桌面入口身份（2026-12-27）：.desktop 文件名/Name/Icon/StartupWMClass 都用它
+                 * （Linux 任务栏按 app_id 匹配 .desktop ⇒ 必须与应用代码 setAppId() 一致 ✓）。
+                 * 单个字符串（toml_parse_kv 已去引号）；重复出现时后者覆盖前者（同 icon ✓） */
+                free(cfg->app_id);
+                cfg->app_id = (val[0] != '\0') ? str_dup(val) : NULL;
             }
         }
         /* 未知段/未知键：静默忽略（其它打包相关配置以后也放这里） */
@@ -1029,6 +1035,7 @@ void package_pack_config_free(PackConfig* cfg) {
         free(cfg->native[i]);
     }
     free(cfg->icon);
+    free(cfg->app_id);
     free(cfg->file_path);
     free(cfg);
 }

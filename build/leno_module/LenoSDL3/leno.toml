@@ -1,6 +1,6 @@
 [package]
 name = "LenoSDL3"
-version = "0.1.1"
+version = "0.2.0"
 description = "Leno SDL3 绑定模块 - 窗口、渲染器、事件、绘图"
 
 [requires]
@@ -50,4 +50,3 @@ linux = "lib/linux/SDL3_ttf.so"
 [native-libs.sdl3_native]
 win   = "lib/win/sdl3_native.dll"
 linux = "lib/linux/sdl3_native.so"
-
