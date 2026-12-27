@@ -132,6 +132,11 @@ typedef struct {
     char* native[MAX_PACK_RESOURCES];
     char* icon;                           /* icon = "app.ico" → 打包产物换成这个图标
                                            * （相对包根；绝对路径也认）。NULL = 用 VM 自带图标。 */
+    char* app_id;                         /* app_id = "LenoMusic" → Linux 桌面入口身份（2026-12-27）。
+                                           * 生成的 .desktop 文件名/Name/Icon/StartupWMClass 都用它；
+                                           * 必须与应用代码 SDL3.setAppId() 的值一致（打包器看不到代码，
+                                           * 一致性由应用保证 ✓）。未声明 ⇒ 回落二进制名（= SDL 默认
+                                           * app_id，旧行为不变 ✓）。 */
 
     /* 元数据 */
     char* file_path;      /* resource.toml 的完整路径 */

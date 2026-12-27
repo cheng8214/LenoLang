@@ -1976,6 +1976,9 @@ int lenolang_run_file(const char* path) {
         // resource.toml [pack] icon 解析出来的**绝对路径**（空串 = 没声明）。
         // 两种模式都用它：图标是 prepend 进产物的 VM 基底上的，与是否单文件无关。
         char pack_icon[MAX_PATH_LEN] = {0};
+        // [pack] app_id（2026-12-27）：Linux 桌面入口身份（裸字符串、不是路径 ⇒ 不拼 root）。
+        // 空串 = 没声明 ⇒ 桌面入口回落二进制名（= SDL 默认 app_id，旧行为 ✓）。
+        char pack_app_id[MAX_PATH_LEN] = {0};
         {
             const char* entry_abs2 = error_get_filename();
             char* proj = entry_abs2 ? package_find_project_root(entry_abs2) : NULL;
@@ -2016,6 +2019,9 @@ int lenolang_run_file(const char* path) {
                                           (ic[0] >= 'a' && ic[0] <= 'z')) && ic[1] == ':'));
                         if (abs_icon) snprintf(pack_icon, sizeof(pack_icon), "%s", ic);
                         else snprintf(pack_icon, sizeof(pack_icon), "%s%s", root, ic);
+                    }
+                    if (res_cfg->app_id && res_cfg->app_id[0]) {
+                        snprintf(pack_app_id, sizeof(pack_app_id), "%s", res_cfg->app_id);
                     }
                     package_pack_config_free(res_cfg);
                 }
@@ -2379,6 +2385,9 @@ int lenolang_run_file(const char* path) {
         //   （装法见下面打印的提示）。缺 [pack] icon 或图标不是 PNG ⇒ 打印一行、**不算失败** ✓
         // 图标来源：`[pack] icon`。可以是 PNG，也可以是 tools/png_to_ico.leno 产出的
         //   **PNG 容器 .ico**（22 字节 ICO 头 + 原 PNG 数据 ⇒ 跳过前 22 字节即是图 ✓）
+        // 桌面入口身份（2026-12-27）：`[pack] app_id` 优先（须与应用代码 SDL3.setAppId()
+        //   一致 ⇒ 二进制改名也不会断 .desktop 匹配 ✓）；未声明回落二进制名（= SDL 默认
+        //   app_id，旧行为 ✓）。另补 StartupWMClass=（X11 的 WM_CLASS 匹配键 ✓）。
         {
             const char* b1 = strrchr(out_exe, '\\');
             const char* b2 = strrchr(out_exe, '/');
@@ -2399,6 +2408,9 @@ int lenolang_run_file(const char* path) {
             size_t dl = strlen(out_dir);
             const char* dsep = (dl > 0 && out_dir[dl - 1] != '\\' &&
                                 out_dir[dl - 1] != '/') ? PSEP : "";
+            // 桌面入口身份：[pack] app_id 优先（须与应用代码 setAppId() 一致 ✓），
+            // 未声明回落二进制名（= SDL 默认 app_id，旧行为 ✓）。
+            const char* desk_id = (pack_app_id[0] != '\0') ? pack_app_id : stem;
 
             int png_ok = 0;
             if (pack_icon[0]) {
@@ -2416,7 +2428,7 @@ int lenolang_run_file(const char* path) {
                     }
                     if (off >= 0) {
                         char png_path[MAX_PATH_LEN * 4];
-                        snprintf(png_path, sizeof(png_path), "%s%s%s.png", out_dir, dsep, stem);
+                        snprintf(png_path, sizeof(png_path), "%s%s%s.png", out_dir, dsep, desk_id);
                         fseek(icf, off, SEEK_SET);
                         FILE* png_fp = fopen(png_path, "wb");
                         if (png_fp) {
@@ -2434,7 +2446,7 @@ int lenolang_run_file(const char* path) {
 
             if (png_ok) {
                 char desk_path[MAX_PATH_LEN * 4];
-                snprintf(desk_path, sizeof(desk_path), "%s%s%s.desktop", out_dir, dsep, stem);
+                snprintf(desk_path, sizeof(desk_path), "%s%s%s.desktop", out_dir, dsep, desk_id);
                 // Exec 必须写**绝对路径**：.desktop 装到 ~/.local/share 之后，它的工作目录
                 // 不再是生成时那个目录（打相对路径 ⇒ 点了没反应 ✗）。realpath 失败就用原值。
                 // ★ 2026-12-26：交叉打包（Windows 宿主 → Linux 目标）时 out_exe 是 Windows
@@ -2449,19 +2461,27 @@ int lenolang_run_file(const char* path) {
                     // Terminal：GUI 应用（脚本里 _console(false) ⇒ g_use_gui_vm）不弹终端；
                     // 其余按控制台程序处理（Terminal=true，双击能看到输出 ✓）
                     // 不写 Categories：应用类目因程序而异，猜错不如不写（Freedesktop 允许省略 ✓）
+                    // StartupWMClass（2026-12-27）：X11 侧 WM_CLASS → .desktop 的匹配键（GNOME 用 ✓）；
+                    //   Wayland 上 SDL 直接以 app_id 当 WM_CLASS ⇒ 这行空转但无害 ✓
                     fprintf(dfp,
                             "[Desktop Entry]\n"
                             "Type=Application\n"
                             "Name=%s\n"
                             "Exec=\"%s\" %%f\n"
                             "Icon=%s\n"
-                            "Terminal=%s\n",
-                            stem, exec_path, stem, g_use_gui_vm ? "false" : "true");
+                            "Terminal=%s\n"
+                            "StartupWMClass=%s\n",
+                            desk_id, exec_path, desk_id, g_use_gui_vm ? "false" : "true", desk_id);
                     fclose(dfp);
                     printf("[pack] 桌面入口: %s\n", desk_path);
                     printf("[pack] Linux 菜单图标装法：%s.png → ~/.local/share/icons/hicolor/48x48/apps/ ，"
                            "%s.desktop → ~/.local/share/applications/（图标名即 %s ✓）\n",
-                           stem, stem, stem);
+                           desk_id, desk_id, desk_id);
+                    if (pack_app_id[0] != '\0') {
+                        printf("[pack] ⚠ app_id=%s 须与应用代码 SDL3.setAppId(\"%s\") 一致"
+                               "（不一致 ⇒ 任务栏/菜单图标匹配不上 ✗）\n",
+                               pack_app_id, pack_app_id);
+                    }
                 }
             } else {
                 printf("[pack] 提示: 未产出 .desktop —— Linux 图标需要 [pack] icon 且为 PNG"
