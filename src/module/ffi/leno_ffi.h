@@ -87,6 +87,7 @@ typedef struct {
 typedef struct {
     FFIType ret_type;                  /* 返回值类型 */
     int     nargs;                     /* 参数个数 */
+    int     fixed_args;                /* 变参函数的固定参数个数；< 0 表示非变参 */
     FFIType arg_types[FFI_MAX_ARGS];   /* 每个参数的类型 */
 } FFISignature;
 

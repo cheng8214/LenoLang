@@ -236,15 +236,17 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
     for (int i = 0; i < total; i++) {
         FFIType t = args[i].type;
         int is_f = is_float_type(t);
+        int is_vararg = (sig->fixed_args >= 0 && i >= sig->fixed_args);
         uint64_t v = 0;
 
         if (is_f) {
-            if (t == FFI_TYPE_FLOAT) {
+            if (t == FFI_TYPE_FLOAT && !is_vararg) {
                 /* f32：位模式放低 4 字节 ⇒ 桩里 movsd 加载后低 32 位仍是这个 float ✓ */
                 float fv = args[i].value.f;
                 memcpy(&v, &fv, sizeof(float));
             } else {
-                memcpy(&v, &args[i].value.d, sizeof(double));
+                double dv = (t == FFI_TYPE_FLOAT) ? (double)args[i].value.f : args[i].value.d;
+                memcpy(&v, &dv, sizeof(double));
             }
         } else {
             v = (t == FFI_TYPE_POINTER)
@@ -253,7 +255,13 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
         }
 
         if (i < 4) {
-            if (is_f) f.fp[i] = v; else f.gp[i] = v;
+            if (is_f) {
+                f.fp[i] = v;
+                /* Win64 x64 变参 ABI：浮点变参必须同时写入对应的整数与 XMM 寄存器 */
+                if (is_vararg) f.gp[i] = v;
+            } else {
+                f.gp[i] = v;
+            }
         } else {
             stk[nstk++] = v;
         }
@@ -307,7 +315,7 @@ FFIValue ffi_call_win64(void* func, const FFISignature* sig, const FFIArg* args)
      *   而"取低 4 字节 + 写成 `.f`"这套约定只在桩里实现一次（见 call_generic 的收尾 ✓）
      *   ⇒ 少一处要同步的读写约定，少一类"某条路径忘了转"的坑 ✓
      *   （实测：走 C 路径时 f32 返回值恒为 0 ✗ —— 前端读 `.f`，写的是 `.d` ✓） */
-    if (sig->ret_type == FFI_TYPE_FLOAT) {
+    if (sig->ret_type == FFI_TYPE_FLOAT || (sig->fixed_args >= 0 && sig->fixed_args < total)) {
         return call_generic(func, sig, args, total);
     }
 

@@ -268,14 +268,35 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
 
     for (int i = 0; i < total; i++) {
         FFIType t = args[i].type;
+        int is_vararg = (sig->fixed_args >= 0 && i >= sig->fixed_args);
+#ifdef __APPLE__
+        /* Apple ARM64 (Darwin) ABI：变参函数的省略号参数（i >= fixed_args）
+         * 一律走栈上 8 字节槽（绝不进 X0-X7 / V0-V7），float 提升为 double。 */
+        if (is_vararg) {
+            uint64_t slot = 0;
+            if (is_float_type(t)) {
+                double dv = (t == FFI_TYPE_FLOAT) ? (double)args[i].value.f : args[i].value.d;
+                memcpy(&slot, &dv, sizeof(double));
+            } else if (t == FFI_TYPE_POINTER) {
+                slot = (uint64_t)(intptr_t)args[i].value.p;
+            } else {
+                slot = (uint64_t)args[i].value.i;
+            }
+            stk_off = (stk_off + 7) & ~(size_t)7;
+            memcpy(stk_bytes + stk_off, &slot, 8);
+            stk_off += 8;
+            continue;
+        }
+#endif
         if (is_float_type(t)) {
             uint64_t bits = 0;
-            if (t == FFI_TYPE_FLOAT) {
+            if (t == FFI_TYPE_FLOAT && !is_vararg) {
                 /* f32：位模式放低 4 字节 ⇒ 桩里 ldr d 加载后低 32 位仍是这个 float ✓ */
                 float v = args[i].value.f;
                 memcpy(&bits, &v, sizeof(float));
             } else {
-                memcpy(&bits, &args[i].value.d, sizeof(double));
+                double dv = (t == FFI_TYPE_FLOAT) ? (double)args[i].value.f : args[i].value.d;
+                memcpy(&bits, &dv, sizeof(double));
             }
             if (nfp < 8) {
                 f.fp[nfp++] = bits;
@@ -364,6 +385,11 @@ FFIValue ffi_call_aapcs(void* func, const FFISignature* sig, const FFIArg* args)
     FFIValue result;
     result.i = 0;
     int total = sig->nargs > FFI_MAX_ARGS ? FFI_MAX_ARGS : sig->nargs;
+
+    /* 变参调用统一走通用桩（Apple ARM64 压栈 + 全部平台 f32 默认参数提升） */
+    if (sig->fixed_args >= 0 && sig->fixed_args < total) {
+        return call_generic(func, sig, args, total);
+    }
 
     /* 统计浮点和整数参数数量 */
     int dcount = 0, icount = 0;

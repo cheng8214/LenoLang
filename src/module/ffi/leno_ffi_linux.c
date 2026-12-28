@@ -210,14 +210,16 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
 
     for (int i = 0; i < total; i++) {
         FFIType t = args[i].type;
+        int is_vararg = (sig->fixed_args >= 0 && i >= sig->fixed_args);
         if (is_float_type(t)) {
             uint64_t bits = 0;
-            if (t == FFI_TYPE_FLOAT) {
+            if (t == FFI_TYPE_FLOAT && !is_vararg) {
                 /* f32：位模式放低 4 字节 ⇒ 桩里 movsd 加载后低 32 位仍是这个 float ✓ */
                 float f = args[i].value.f;
                 memcpy(&bits, &f, sizeof(float));
             } else {
-                memcpy(&bits, &args[i].value.d, sizeof(double));
+                double dv = (t == FFI_TYPE_FLOAT) ? (double)args[i].value.f : args[i].value.d;
+                memcpy(&bits, &dv, sizeof(double));
             }
             if (nfp < 8) fp[nfp++] = bits; else stk[nstk++] = bits;
         } else {
@@ -275,7 +277,7 @@ FFIValue ffi_call_sysv(void* func, const FFISignature* sig, const FFIArg* args) 
      *   且"取低 4 字节 + 写成 `.f`"这套约定只在桩里实现一次（见 call_generic 的收尾 ✓）
      *   ⇒ 少一处要同步的读写约定，少一类"某条路径忘了转"的坑 ✓
      *   （实测症状：f32 返回值**恒为 0** —— 前端读 `.f`，后端写的却是 `.d` ✓） */
-    if (sig->ret_type == FFI_TYPE_FLOAT) {
+    if (sig->ret_type == FFI_TYPE_FLOAT || (sig->fixed_args >= 0 && sig->fixed_args < total)) {
         return call_generic(func, sig, args, total);
     }
 
