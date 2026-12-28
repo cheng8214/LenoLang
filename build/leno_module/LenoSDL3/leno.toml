@@ -33,10 +33,12 @@ root = "lib"
 [native-libs.sdl3]
 win   = "lib/win/SDL3.dll"
 linux = "lib/linux/SDL3.so"
+mac   = "lib/mac/SDL3.dylib"
 
 [native-libs.sdl3_ttf]
 win   = "lib/win/SDL3_ttf.dll"
 linux = "lib/linux/SDL3_ttf.so"
+mac   = "lib/mac/SDL3_ttf.dylib"
 
 # WebP：由 LenoImage 的 image_native.dll 内建（静态 libwebp 解码），本模块不再需要外部 libwebp。
 
@@ -50,3 +52,4 @@ linux = "lib/linux/SDL3_ttf.so"
 [native-libs.sdl3_native]
 win   = "lib/win/sdl3_native.dll"
 linux = "lib/linux/sdl3_native.so"
+mac   = "lib/mac/sdl3_native.dylib"

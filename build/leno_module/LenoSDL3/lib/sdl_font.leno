@@ -222,6 +222,13 @@ export struct Font {
             case "android" {
                 cands = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoColorEmoji.ttf"]
             }
+            case "macos" {
+                cands = ["/System/Library/Fonts/PingFang.ttc",
+                         "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                         "/System/Library/Fonts/STHeiti Medium.ttc",
+                         "/System/Library/Fonts/Apple Color Emoji.ttc",
+                         "/System/Library/Fonts/Apple Symbols.ttf"]
+            }
             default {
                 cands = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                          "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
@@ -764,12 +771,30 @@ export func defaultCjkFont(): string {
         }
         return ""
     }
+    if _os() == "macos" {
+        Array[string] cands = ["/System/Library/Fonts/PingFang.ttc",
+                               "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                               "/System/Library/Fonts/STHeiti Medium.ttc",
+                               "/System/Library/Fonts/STHeiti Light.ttc",
+                               "/System/Library/Fonts/Supplemental/Songti.ttc"]
+        for cands to p {
+            if files.exists(p) { return p }
+        }
+        return ""
+    }
     return linux_font_find()
 }
 
 // 同上的 **Light 字重**（Windows: msyhl.ttc）：笔画更细，大字号标题与侧栏更秀气 ✓
 export func defaultCjkFontLight(): string {
     if _os() == "windows" { return win_font_dir() + "/msyhl.ttc" }
+    if _os() == "macos" {
+        Array[string] cands = ["/System/Library/Fonts/STHeiti Light.ttc",
+                               "/System/Library/Fonts/Hiragino Sans GB.ttc"]
+        for cands to p {
+            if files.exists(p) { return p }
+        }
+    }
     return ""
 }
 // 获取一个 Font 并登记引用（引用计数 +1）。配对 releaseFont 释放；
@@ -995,6 +1020,23 @@ export func createFontAuto(float reqsize, int style = 0): Font {
             if fa.ok { return fa }
         }
         print("[font] android 没找到系统字体（/system/fonts）")
+        return createFont(cands[0], ptsize, style)
+    }
+    if _os() == "macos" {
+        Array[string] cands = ["/System/Library/Fonts/PingFang.ttc",
+                               "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                               "/System/Library/Fonts/STHeiti Medium.ttc",
+                               "/System/Library/Fonts/STHeiti Light.ttc",
+                               "/System/Library/Fonts/Supplemental/Songti.ttc",
+                               "/System/Library/Fonts/Helvetica.ttc"]
+        for cands to p {
+            if not files.exists(p) { continue }
+            Font cachedM = _findCachedFont(p, ptsize, style)
+            if cachedM.ok { return cachedM }
+            Font fm = createFont(p, ptsize, style)
+            if fm.ok { return fm }
+        }
+        print("[font] macOS 没找到系统字体（/System/Library/Fonts）")
         return createFont(cands[0], ptsize, style)
     }
     // Linux: 各发行版字体路径都不一样（Arch 在 /usr/share/fonts/noto/、Fedora 在

@@ -487,22 +487,22 @@ export func unescape(Ptr[u8] handle, string url): string {
 
 // 设置整数选项
 export func setopt_int(Ptr[u8] handle, int option, int value): int {
-    return ffi.call_int(lib(), "curl_easy_setopt", handle, option, value)
+    return ffi.call_variadic_int(lib(), "curl_easy_setopt", 2, handle, option, value)
 }
 
 // 设置字符串选项
 export func setopt_str(Ptr[u8] handle, int option, string value): int {
-    return ffi.call_int(lib(), "curl_easy_setopt", handle, option, value)
+    return ffi.call_variadic_int(lib(), "curl_easy_setopt", 2, handle, option, value)
 }
 
 // 设置指针选项（如回调函数、slist 等）
 export func setopt_ptr(Ptr[u8] handle, int option, any value): int {
-    return ffi.call_int(lib(), "curl_easy_setopt", handle, option, value)
+    return ffi.call_variadic_int(lib(), "curl_easy_setopt", 2, handle, option, value)
 }
 
 // 设置浮点选项（如超时等，libcurl 会将 double 转为 long）
 export func setopt_double(Ptr[u8] handle, int option, float value): int {
-    return ffi.call_int(lib(), "curl_easy_setopt", handle, option, value)
+    return ffi.call_variadic_int(lib(), "curl_easy_setopt", 2, handle, option, value)
 }
 
 // ==================== getinfo 封装 ====================
@@ -514,7 +514,7 @@ export func getinfo_int(Ptr[u8] handle, int option): int {
     //   改名 `_rc` 是按编译器"未使用变量"的建议显式声明这个意图 ✓
     //   （2026-10-10：这条警告是新加的未使用变量检查报出来的 ✓ 真正的修法是给调用方
     //    加错误处理 ✓ 那是行为变更 ⇒ 留待单独评估 ✓）
-    int _rc = ffi.call_int(lib(), "curl_easy_getinfo", handle, option, buf)
+    int _rc = ffi.call_variadic_int(lib(), "curl_easy_getinfo", 2, handle, option, buf)
     int val = ffi.read_int64(buf, 0)
     ffi.free(buf)
     return val
@@ -527,7 +527,7 @@ export func getinfo_str(Ptr[u8] handle, int option): string {
     //   改名 `_rc` 是按编译器"未使用变量"的建议显式声明这个意图 ✓
     //   （2026-10-10：这条警告是新加的未使用变量检查报出来的 ✓ 真正的修法是给调用方
     //    加错误处理 ✓ 那是行为变更 ⇒ 留待单独评估 ✓）
-    int _rc = ffi.call_int(lib(), "curl_easy_getinfo", handle, option, buf)
+    int _rc = ffi.call_variadic_int(lib(), "curl_easy_getinfo", 2, handle, option, buf)
     Ptr[u8] ptr = ffi.read_ptr(buf, 0)
     string s = ""
     if ptr != null { s = ffi.read_string(ptr, 0) }
@@ -542,7 +542,7 @@ export func getinfo_double(Ptr[u8] handle, int option): float {
     //   改名 `_rc` 是按编译器"未使用变量"的建议显式声明这个意图 ✓
     //   （2026-10-10：这条警告是新加的未使用变量检查报出来的 ✓ 真正的修法是给调用方
     //    加错误处理 ✓ 那是行为变更 ⇒ 留待单独评估 ✓）
-    int _rc = ffi.call_int(lib(), "curl_easy_getinfo", handle, option, buf)
+    int _rc = ffi.call_variadic_int(lib(), "curl_easy_getinfo", 2, handle, option, buf)
     float val = ffi.read_double(buf, 0)
     ffi.free(buf)
     return val

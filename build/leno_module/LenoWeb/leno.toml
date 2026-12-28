@@ -31,3 +31,4 @@ LenoCSV      = ">=0.1.0"
 [native-libs.curl]
 win   = "lib/win/libcurl-x64.dll"
 linux = "lib/linux/libcurl.so"
+mac   = "lib/mac/libcurl.dylib"
