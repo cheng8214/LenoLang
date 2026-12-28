@@ -2090,13 +2090,31 @@ _drawBorder = opts.get("border", true)
             rh = _int(textH)
         }
         int icur = _int(cx - x)
+        // ★ 2026-12-28（issue #22，4K 高 DPI 输入法候选/预编辑极小）：
+        //   布局坐标是**逻辑像素**，而 Windows/X11/Android 的 SDL 窗口坐标是**物理像素**
+        //   （渲染器用密度把逻辑坐标放大；见 sdl_window 的密度层）。`SDL_SetTextInputArea`
+        //   吃的是窗口坐标 ⇒ 必须乘回密度，否则 4K 200% 下文本区只有一半大、位置偏左，
+        //   输入法组合窗/候选窗跟着被压小。Wayland 坐标本来就是逻辑像素 ⇒ 保持 1.0。
+        float imeD = 1.0
+        if core.currentVideoDriver() != "wayland" {
+            imeD = fnt.get_ui_density()
+            if imeD < 1.0 or imeD > 4.0 { imeD = 1.0 }
+        }
+        int isx = rx; int isy = ry; int isw = rw; int ish = rh; int iscur = icur
+        if imeD > 1.0001 {
+            isx = maths.roundi(_float(rx) * imeD)
+            isy = maths.roundi(_float(ry) * imeD)
+            isw = maths.roundi(_float(rw) * imeD)
+            ish = maths.roundi(_float(rh) * imeD)
+            iscur = maths.roundi(_float(icur) * imeD)
+        }
         // 仅在位置或光标相对上次发送有变化时才调用 SDL：
         // 1) 避免每帧无谓刷新；2) 保证滚动/布局/resize 导致坐标变化后候选框跟随。
-        if rx == imeX and ry == imeY and rw == imeW and rh == imeH and icur == imeCursor { return }
-        imeX = rx; imeY = ry; imeW = rw; imeH = rh; imeCursor = icur
+        if isx == imeX and isy == imeY and isw == imeW and ish == imeH and iscur == imeCursor { return }
+        imeX = isx; imeY = isy; imeW = isw; imeH = ish; imeCursor = iscur
         var rect = core.SDL_Rect.malloc()
-        rect.x = rx; rect.y = ry; rect.w = rw; rect.h = rh
-        core.setTextInputArea(hwnd, rect.to_ptr(), icur)
+        rect.x = isx; rect.y = isy; rect.w = isw; rect.h = ish
+        core.setTextInputArea(hwnd, rect.to_ptr(), iscur)
         rect.free()
     }
 

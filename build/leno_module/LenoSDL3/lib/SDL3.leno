@@ -602,6 +602,11 @@ export func stopTextInput(Ptr[u8] w): bool   { return core.stopTextInput(w) }
 export func setTextInputArea(Ptr[u8] w, Ptr[u8] rect, int cursor): bool {
     return core.setTextInputArea(w, rect, cursor)
 }
+export func getTextInputArea(Ptr[u8] w, Ptr[u8] rect, Ptr[u8] cursor): bool {
+    return core.getTextInputArea(w, rect, cursor)
+}
+// 当前视频驱动名（"windows" / "x11" / "wayland" …）——按平台分口径的代码/测试用
+export func currentVideoDriver(): string { return core.currentVideoDriver() }
 
 export func getMouseState(): int         { return core.getMouseState() }
 // ★ 2026-12-06：拖放要"当前指针位置 + 左键是否还按着"（设计器把工具箱拖到预览上）

@@ -1,33 +1,39 @@
-// test_edit_ime_area.leno —— 多点几个输入框时，窗口的文本输入区（IME 候选框锚点）必须跟着焦点换
+// test_edit_ime_area.leno —— 窗口文本输入区（IME 候选框锚点）回归
 //
-// 背景（2026-12-20，LenoIDE AI 输入框实测）：
+// ① 焦点切换（2026-12-20，LenoIDE AI 输入框实测）：
 //   `update_ime()` 的位置缓存 imeX/Y/W/H/Cursor 是**每个 Edit 各一份**，而 SDL 的文本输入区
 //   （`SDL_SetTextInputArea`）是**整个窗口一份**。A、B 两个输入框各自缓存着自己的矩形 ⇒
 //   从 A 点回 B 时 B 觉得"我的矩形没变"直接 return，系统里仍留着 A 的位置 ⇒ 输入法候选框
 //   还挂在原来那个编辑框上，要等第一个字把光标挪动（坐标变了）才跳过来。
 //   修法：focus() 时作废缓存并立刻重推一次；blur() 时也作废缓存。
+// ② 高 DPI 缩放（2026-12-28，issue #22 4K 输入法候选/预编辑极小）：
+//   Windows/X11/Android 的 SDL 窗口坐标是**物理像素** ⇒ 传给 SDL_SetTextInputArea 的矩形
+//   必须乘密度（否则 4K 200% 下文本区只有一半大、位置偏左，组合窗/候选窗被压小）；
+//   Wayland 坐标本来就是逻辑像素 ⇒ 保持原值。
 //
 // 判据：直接用 SDL_GetTextInputArea 读窗口里真正保存的矩形（= 系统候选框的定位来源），
 //   点 ed1 → 矩形在 ed1；点 ed2 → 移到 ed2；点回 ed1 → 必须回到 ed1（修复前停在 ed2 ✗）。
+//   密度 2.0 窗口与密度 1.0 同布局：矩形应整体 ×2（Wayland 除外）。
 //
 // 用法：build\leno.exe build\leno_module\LenoSDL3\test\test_edit_ime_area.leno
-//   （仅 Windows：SDL3.dll 由 ffi 按名取符号；其它平台直接跳过）
+//   （任意平台；无真实桌面时用 SDL_VIDEODRIVER=dummy 也能跑）
 import "SDL3" as SDL3
 import ffi
 use SDL3.(Event, Renderer, Edit)
 
 int gFail = 0
 int gY1 = 0
-int gY2 = 0
-Ptr gDll = null
+int gX1 = 0
+int gW1 = 0
+int gH1 = 0
 Ptr gBuf = null
 Ptr gCur = null
 
-// 读当前 SDL 窗口的文本输入区，打印并返回 y
+// 读当前 SDL 窗口的文本输入区，打印并返回 y（矩形留在 gBuf 里）
 func tap_area(string tag, Ptr winH): int {
     ffi.memset(gBuf, 0, 16)
     ffi.write_int(gCur, 0, -99)
-    var _r = ffi.call_int(gDll, "SDL_GetTextInputArea", winH, gBuf, gCur)
+    SDL3.getTextInputArea(winH, gBuf, gCur)
     int x = ffi.read_int(gBuf, 0)
     int y = ffi.read_int(gBuf, 4)
     int w = ffi.read_int(gBuf, 8)
@@ -38,14 +44,12 @@ func tap_area(string tag, Ptr winH): int {
 }
 
 main() {
-    if _os() != "windows" {
-        print("[SKIP] 非 Windows 平台不验（ffi 按名取 SDL3.dll 符号）\n")
-        return
-    }
     if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
-    gDll = ffi.load("SDL3.dll")
     gBuf = ffi.malloc(16)
     gCur = ffi.malloc(4)
+
+    // ---- ① 焦点切换（固定密度 1.0，不依赖机器显示缩放：逻辑坐标 = 窗口坐标）----
+    SDL3.setDensityOverride(1.0)
     var win = SDL3.createWindow({title: "edit ime area", w: 400, h: 300})
     if not win.ok { print("[FAIL] 建窗口失败\n"); return }
 
@@ -61,11 +65,14 @@ main() {
     win.addTimerOnce(200, func() { SDL3.testClickAt(wid, 100.0, 50.0) })      // 点 ed1
     win.addTimerOnce(500, func() {
         gY1 = tap_area("ed1", h)
+        gX1 = ffi.read_int(gBuf, 0)
+        gW1 = ffi.read_int(gBuf, 8)
+        gH1 = ffi.read_int(gBuf, 12)
         SDL3.testClickAt(wid, 100.0, 140.0)                                    // 点 ed2
     })
     win.addTimerOnce(800, func() {
-        gY2 = tap_area("ed2", h)
-        if gY2 == gY1 { gFail = gFail + 1; print("[FAIL] 点 ed2：输入区没跟着过去\n") }
+        int y2 = tap_area("ed2", h)
+        if y2 == gY1 { gFail = gFail + 1; print("[FAIL] 点 ed2：输入区没跟着过去\n") }
         else { print("[PASS] 点 ed2：输入区移到 ed2\n") }
         SDL3.testClickAt(wid, 100.0, 50.0)                                     // 点回 ed1
     })
@@ -79,5 +86,43 @@ main() {
         SDL3.requestExit()
     })
     win.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#202020) })
+
+    // ---- ② 高 DPI 缩放（密度 2.0：物理 800x600 = 逻辑 400x300，与 ① 同布局）----
+    SDL3.setDensityOverride(2.0)
+    var win2 = SDL3.createWindow({title: "edit ime area hi-dpi", w: 800, h: 600})
+    if not win2.ok {
+        gFail = gFail + 1
+        print("[FAIL] 建高密度窗口失败: " + SDL3.getError() + "\n")
+    } else {
+        var root2 = SDL3.createVBox({x: 0, y: 0, w: 400, h: 300, pad_x: 10, pad_y: 10, spacing: 10})
+        Edit ed3 = SDL3.createEdit({text: "A"})
+        root2.add(ed3, {basis: 80, shrink: 0})
+        win2.setRoot(root2)
+        int wid2 = win2.getID()
+        Ptr h2 = win2.getHandle()
+        win2.addTimerOnce(200, func() { SDL3.testClickAt(wid2, 200.0, 100.0) })   // 逻辑(100,50) ⇒ 物理(200,100)
+        win2.addTimerOnce(500, func() {
+            tap_area("ed (density 2.0)", h2)
+            int dx = ffi.read_int(gBuf, 0)
+            int dy = ffi.read_int(gBuf, 4)
+            int dw = ffi.read_int(gBuf, 8)
+            int dh = ffi.read_int(gBuf, 12)
+            bool wayland = SDL3.currentVideoDriver() == "wayland"
+            int ex = if wayland then gX1 else gX1 * 2
+            int ey = if wayland then gY1 else gY1 * 2
+            int ew = if wayland then gW1 else gW1 * 2
+            int eh = if wayland then gH1 else gH1 * 2
+            if gW1 > 0 and gH1 > 0 and dx == ex and dy == ey and dw == ew and dh == eh {
+                print("[PASS] 高 DPI：输入区矩形按密度换算（x=" + _str(dx) + " y=" + _str(dy) + " w=" + _str(dw) + " h=" + _str(dh) + "）\n")
+            } else {
+                gFail = gFail + 1
+                print("[FAIL] 高 DPI：输入区应为 x=" + _str(ex) + " y=" + _str(ey) + " w=" + _str(ew) + " h=" + _str(eh) + "，实际 x=" + _str(dx) + " y=" + _str(dy) + " w=" + _str(dw) + " h=" + _str(dh) + "\n")
+            }
+            SDL3.requestExit()
+        })
+        win2.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#202020) })
+    }
+    SDL3.setDensityOverride(0.0)
+
     if gFail == 0 { print("[RESULT] 全部通过 ✓\n") } else { print("[RESULT] 失败 " + _str(gFail) + " 项 ✗\n") }
 }

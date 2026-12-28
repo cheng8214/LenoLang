@@ -332,6 +332,10 @@ clib sdl3 {
     bool SDL_HideCursor()
     bool SDL_CursorVisible()
     bool SDL_SetTextInputArea(Ptr[u8] window, Ptr[u8] rect, i32 cursor)
+    // ★ 2026-12-28（issue #22 高 DPI 输入法回归）：读回文本输入区（SDL_Rect 16 字节：x/y/w/h 四个 i32）
+    //   与光标偏移（int*）。真签名是 `bool SDL_GetTextInputArea(SDL_Window*, SDL_Rect*, int*)`；
+    //   rect / cursor 只是出参指针，clib 侧统一用 Ptr[u8]（调用方给 16B / 4B 缓冲即可）。
+    bool SDL_GetTextInputArea(Ptr[u8] window, Ptr[u8] rect, Ptr[u8] cursor)
     bool SDL_WarpMouseInWindow(Ptr[u8] window, f32 x, f32 y)
 
     Ptr[u8]  SDL_CreateSystemCursor(i32 kind)
@@ -733,6 +737,11 @@ export func stopTextInput(Ptr[u8] window): bool   { return lib().SDL_StopTextInp
 export func textInputActive(Ptr[u8] window): bool { return lib().SDL_TextInputActive(window) }
 export func setTextInputArea(Ptr[u8] window, Ptr[u8] rect, int cursor): bool {
     return lib().SDL_SetTextInputArea(window, rect, cursor)
+}
+// 读回窗口当前的文本输入区（rect: 指向 16 字节 x/y/w/h；cursor: 指向 4 字节 int）。
+//   `SDL_SetTextInputArea` 在 4K 高 DPI 下要乘密度（issue #22）——回归测试靠它回读 SDL 里真正存下的矩形。
+export func getTextInputArea(Ptr[u8] window, Ptr[u8] rect, Ptr[u8] cursor): bool {
+    return lib().SDL_GetTextInputArea(window, rect, cursor)
 }
 
 // ★ 2026-11-29：设置**拥有者关系**（纯 SDL，跨平台）。两个参数都必须是 `SDL_Window*`
