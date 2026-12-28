@@ -66,6 +66,87 @@ func byte_of(string s, int i): int {
 
 func from_bytes(Array[int] a): string { return strings.from_bytes(a) }
 
+// ==================== UTF-16（ID3v2.3 文本编码 0x01）====================
+// 为什么不用 UTF-8（编码 0x03）：UTF-8 是 ID3v2.4 才引入的编码，写进 v2.3 的帧不合规
+//   ⇒ 部分播放器 / Mp3tag / Windows 不认歌词（USLT）甚至文字标签（issue #37）。
+//   v2.3 的规范写法是 UTF-16 + BOM(0x01)；这里负责码点 ↔ UTF-16LE 字节。
+func u16le_bytes(string s): string {
+    Array[int] a = []
+    Array[int] cps = strings.to_codepoints(s)
+    for cps to cp {
+        int c = cp
+        if c < 0 or c > 0x10FFFF { c = 0xFFFD }
+        if c >= 0xD800 and c <= 0xDFFF { c = 0xFFFD }
+        if c < 0x10000 {
+            a.add(c & 255)
+            a.add((c >> 8) & 255)
+        } else {
+            int v = c - 0x10000
+            int hi = 0xD800 | ((v >> 10) & 0x3FF)
+            int lo = 0xDC00 | (v & 0x3FF)
+            a.add(hi & 255)
+            a.add((hi >> 8) & 255)
+            a.add(lo & 255)
+            a.add((lo >> 8) & 255)
+        }
+    }
+    return from_bytes(a)
+}
+
+// 字节串 b[start..end]（含 end）按 UTF-16 解码成 UTF-8；自动认 BOM（无 BOM 按 LE），遇 0000 截止
+func decode_utf16(string b, int start, int end): string {
+    int n = end - start + 1
+    if n <= 0 { return "" }
+    bool le = true
+    int p = start
+    if n >= 2 and byte_of(b, p) == 0xFF and byte_of(b, p + 1) == 0xFE {
+        le = true
+        p = p + 2
+    } eif n >= 2 and byte_of(b, p) == 0xFE and byte_of(b, p + 1) == 0xFF {
+        le = false
+        p = p + 2
+    }
+    string out = ""
+    while p + 1 <= end {
+        int u = 0
+        if le { u = byte_of(b, p) | (byte_of(b, p + 1) << 8) }
+        else { u = (byte_of(b, p) << 8) | byte_of(b, p + 1) }
+        p = p + 2
+        if u == 0 { break }
+        int cp = u
+        if u >= 0xD800 and u <= 0xDBFF {
+            if p + 1 <= end {
+                int u2 = 0
+                if le { u2 = byte_of(b, p) | (byte_of(b, p + 1) << 8) }
+                else { u2 = (byte_of(b, p) << 8) | byte_of(b, p + 1) }
+                if u2 >= 0xDC00 and u2 <= 0xDFFF {
+                    cp = 0x10000 + ((u - 0xD800) << 10) + (u2 - 0xDC00)
+                    p = p + 2
+                } else { cp = 0xFFFD }
+            } else { cp = 0xFFFD }
+        } eif u >= 0xDC00 and u <= 0xDFFF { cp = 0xFFFD }
+        out = out + strings.from_codepoint(cp)
+    }
+    return out
+}
+
+// 跳过一个以 0 结尾的 ID3 字符串（编码 1/2 为 UTF-16：双字节 00 00 结尾），返回下一个字节位置
+func skip_id3_str(string b, int p, int enc): int {
+    int n = b.byte_len()
+    if enc == 1 or enc == 2 {
+        while p + 1 < n {
+            if byte_of(b, p) == 0 and byte_of(b, p + 1) == 0 { return p + 2 }
+            p = p + 2
+        }
+        return n
+    }
+    while p < n {
+        if byte_of(b, p) == 0 { return p + 1 }
+        p = p + 1
+    }
+    return n
+}
+
 // 大端 4 字节
 func be32(int v): string {
     return from_bytes([(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255])
@@ -137,12 +218,16 @@ func copy_all(File src, File dst): bool {
     return copy_range(src, 0, src.len(), dst)
 }
 
-// ID3 文本帧内容 → string：编码 0x03/0x00 = UTF-8 系（0 是 ISO-8859-1，中文歌基本不用）
-//   1/2 = UTF-16，这里不转（返回空，避免给出乱码 ✗）
+// ID3 文本帧内容 → string：0/3 = 单字节（UTF-8/ISO-8859-1），1/2 = UTF-16（issue #37 补全解码）
 func decode_id3_text(string body): string {
     if body.byte_len() <= 1 { return "" }
     int enc = byte_of(body, 0)
-    if enc == 1 or enc == 2 { return "" }
+    if enc == 1 or enc == 2 {
+        string s = body.byte_slice(1, body.byte_len() - 1)
+        if enc == 2 { s = from_bytes([0xFE, 0xFF]) + s }
+        return decode_utf16(s, 0, s.byte_len() - 1)
+    }
+    if enc != 0 and enc != 3 { return "" }
     string s = body.byte_slice(1, body.byte_len() - 1)
     // 去掉结尾的 0
     int n = s.byte_len()
@@ -156,7 +241,8 @@ func id3_frame(string id, string body): string {
     return id + be32(body.byte_len()) + from_bytes([0, 0]) + body
 }
 
-func id3_text(string s): string { return from_bytes([3]) + s }      // 编码 0x03 = UTF-8
+// 编码 0x01 = UTF-16LE + BOM（ID3v2.3 规范合法；0x03 UTF-8 只属 v2.4，见文件内说明）
+func id3_text(string s): string { return from_bytes([1, 0xFF, 0xFE]) + u16le_bytes(s) }
 
 func id3_apic(string coverPath): string {
     if coverPath == "" or not files.exists(coverPath) { return "" }
@@ -168,14 +254,18 @@ func id3_apic(string coverPath): string {
     string img = ""
     try { img = files.read(coverPath) } catch e { print("[tag] 读封面失败：" + _str(e)) }
     if img.byte_len() <= 0 { return "" }
-    // 编码 0x03 + MIME(ASCII,0) + 图片类型 0x03(封面正面) + 描述("",0) + 数据
-    string body = from_bytes([3]) + mimeType + from_bytes([0]) + from_bytes([3]) + from_bytes([0]) + img
+    // 编码 0x01(UTF-16) + MIME(ASCII,0) + 图片类型 0x03(封面正面) + 空描述(00 00) + 数据
+    string body = from_bytes([1]) + mimeType + from_bytes([0]) + from_bytes([3]) + from_bytes([0, 0]) + img
     return id3_frame("APIC", body)
 }
 
 func id3_uslt(string lyricText): string {
     if lyricText == "" { return "" }
-    string body = from_bytes([3]) + "und" + from_bytes([0]) + lyricText
+    // 编码 0x01 + 语言 "und"(3 字节，无分隔 0！) + 空描述(00 00) + BOM + UTF-16LE 歌词
+    //   ★ 2026-12-29（issue #37）：原先在语言后多写了一个 0（把语言当 0 结尾串）⇒ 外部播放器
+    //     解析 USLT 时描述从那个 0 开始、歌词位置错位 ⇒ 歌词读不出来（本模块自己读时又刚好对齐 ✗）
+    string body = from_bytes([1]) + "und" + from_bytes([0, 0]) +
+                  from_bytes([0xFF, 0xFE]) + u16le_bytes(lyricText)
     return id3_frame("USLT", body)
 }
 
@@ -256,22 +346,31 @@ func read_mp3(string path): TagInfo {
             eif id == "TPE1" { t.artist = decode_id3_text(content) }
             eif id == "TALB" { t.album = decode_id3_text(content) }
             eif id == "USLT" {
-                // 编码(1) + 语言(3) + 描述(0 结尾) + 歌词
+                // 编码(1) + 语言(3) + 描述(按编码结尾) + 歌词（可能 UTF-16）
                 if content.byte_len() > 4 {
-                    int i = 4
-                    while i < content.byte_len() and byte_of(content, i) != 0 { i = i + 1 }
-                    i++
-                    if i < content.byte_len() { t.lyric = content.byte_slice(i, content.byte_len() - 1) }
+                    int enc = byte_of(content, 0)
+                    int i = skip_id3_str(content, 4, enc)
+                    if i < content.byte_len() {
+                        int e = content.byte_len() - 1
+                        if enc == 1 or enc == 2 {
+                            string sub = content.byte_slice(i, e)
+                            if enc == 2 { sub = from_bytes([0xFE, 0xFF]) + sub }
+                            t.lyric = decode_utf16(sub, 0, sub.byte_len() - 1)
+                        } else {
+                            while e >= i and byte_of(content, e) == 0 { e = e - 1 }
+                            if e >= i { t.lyric = content.byte_slice(i, e) }
+                        }
+                    }
                 }
             }
             eif id == "APIC" {
-                // 编码(1) + MIME(0 结尾) + 类型(1) + 描述(0 结尾) + 数据
+                // 编码(1) + MIME(0 结尾) + 类型(1) + 描述(按编码结尾) + 数据
+                int enc = byte_of(content, 0)
                 int i = 1
                 while i < content.byte_len() and byte_of(content, i) != 0 { i = i + 1 }
                 i = i + 1                                     // 跳过 MIME 的 0
                 i = i + 1                                     // 跳过图片类型
-                while i < content.byte_len() and byte_of(content, i) != 0 { i = i + 1 }
-                i = i + 1                                     // 跳过描述的 0
+                i = skip_id3_str(content, i, enc)
                 if i < content.byte_len() { t.picBytes = content.byte_len() - i }
             }
             pos = pos + 10 + fsize
@@ -295,7 +394,12 @@ func flac_vorbis(string title, string artist, string album, string lyricText): s
     if title != "" { items = items + vc_entry("TITLE", title); cnt = cnt + 1 }
     if artist != "" { items = items + vc_entry("ARTIST", artist); cnt = cnt + 1 }
     if album != "" { items = items + vc_entry("ALBUM", album); cnt = cnt + 1 }
-    if lyricText != "" { items = items + vc_entry("LYRICS", lyricText); cnt = cnt + 1 }
+    if lyricText != "" {
+        // ★ 2026-12-29（issue #37）：FLAC 歌词惯例有两套字段名（LYRICS / UNSYNCEDLYRICS），
+        //   不同播放器/工具各认一个 ⇒ 两个都写，保证都能读到 ✓
+        items = items + vc_entry("LYRICS", lyricText); cnt = cnt + 1
+        items = items + vc_entry("UNSYNCEDLYRICS", lyricText); cnt = cnt + 1
+    }
     return le32(OWNER.byte_len()) + OWNER + le32(cnt) + items
 }
 
