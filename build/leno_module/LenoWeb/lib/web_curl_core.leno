@@ -378,6 +378,19 @@ export func lib(): curl {
                     catch e2 { g_lib = ffi.load("libcurl.so.4") }
                 }
             }
+            case "macos" {
+                try { g_lib = ffi.load("mac/libcurl.dylib") }
+                catch e1 {
+                    try { g_lib = ffi.load("libcurl.dylib") }
+                    catch e2 {
+                        try { g_lib = ffi.load("libcurl.4.dylib") }
+                        catch e3 {
+                            try { g_lib = ffi.load("/usr/lib/libcurl.4.dylib") }
+                            catch e4 { g_lib = ffi.load("/opt/homebrew/opt/curl/lib/libcurl.4.dylib") }
+                        }
+                    }
+                }
+            }
             default {
                 try { g_lib = ffi.load("linux/libcurl.so") }
                 catch e1 {

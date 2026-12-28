@@ -206,6 +206,21 @@ export func lib(): sqlite3 {
                     g_lib = ffi.load("libsqlite3.so")
                 }
             }
+            case "macos" {
+                try {
+                    g_lib = ffi.load("mac/sqlite3.dylib")
+                } catch e1 {
+                    try {
+                        g_lib = ffi.load("sqlite3.dylib")
+                    } catch e2 {
+                        try {
+                            g_lib = ffi.load("libsqlite3.dylib")
+                        } catch e3 {
+                            g_lib = ffi.load("/usr/lib/libsqlite3.dylib")
+                        }
+                    }
+                }
+            }
             default {
                 // POSIX 桌面：模块自带 → 旧布局 → 系统 soname → 系统链接名
                 try {

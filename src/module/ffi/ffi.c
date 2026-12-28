@@ -3423,6 +3423,8 @@ static Value ffi_pump_callbacks_func(int argc, Value* args) {
 #ifdef _WIN32
 #include <windows.h>
 
+#define CALLBACK_TRAMPOLINE_SIZE 512
+
 static void* alloc_executable_memory(size_t size) {
     return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 }
@@ -3433,10 +3435,20 @@ static void free_executable_memory(void* ptr, size_t size) {
 }
 #else
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#include <libkern/OSCacheControl.h>
+#include <pthread.h>
+#endif
+
+#define CALLBACK_TRAMPOLINE_SIZE 512
 
 static void* alloc_executable_memory(size_t size) {
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if defined(__APPLE__) && defined(MAP_JIT)
+    flags |= MAP_JIT;
+#endif
     void* ptr = mmap(NULL, size, PROT_EXEC | PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                     flags, -1, 0);
     return (ptr == MAP_FAILED) ? NULL : ptr;
 }
 
@@ -3452,7 +3464,7 @@ void ffi_callback_free_resources(Object* obj) {
      *   早已被别的线程复用，无条件 release 会把**活槽**清掉 ⇒ C 库回调返回 0（curl 23）。 */
     callback_registry_release_if_owned(cb->callback_id, cb->trampoline);
     if (cb->trampoline) {
-        free_executable_memory(cb->trampoline, 256);
+        free_executable_memory(cb->trampoline, CALLBACK_TRAMPOLINE_SIZE);
         cb->trampoline = NULL;
     }
     if (cb->sig) {
@@ -3462,8 +3474,12 @@ void ffi_callback_free_resources(Object* obj) {
 }
 
 static void* create_callback_trampoline(int cb_id, FFIType ret_type) {
-    uint8_t* code = (uint8_t*)alloc_executable_memory(512);
+    uint8_t* code = (uint8_t*)alloc_executable_memory(CALLBACK_TRAMPOLINE_SIZE);
     if (!code) return NULL;
+
+#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+    pthread_jit_write_protect_np(0);
+#endif
 
     int pos = 0;
 
@@ -3577,7 +3593,7 @@ static void* create_callback_trampoline(int cb_id, FFIType ret_type) {
     // add sp, sp, #128  (deallocate CallbackRegState)
     EMIT32(0x910203FF);
     // ldp x29, x30, [sp], #16  (pop fp, lr; SP += 16)
-    EMIT32(0xA8D07BFD);
+    EMIT32(0xA8C17BFD);
     // ret  (return via x30)
     EMIT32(0xD65F03C0);
 
@@ -3756,6 +3772,13 @@ static void* create_callback_trampoline(int cb_id, FFIType ret_type) {
     code[pos++] = 0xC3;
 #endif
 
+#if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(code, (size_t)pos);
+#elif defined(__arm64__) || defined(__aarch64__)
+    __builtin___clear_cache((char*)code, (char*)code + pos);
+#endif
+
     return (void*)code;
 }
 
@@ -3827,7 +3850,7 @@ Value ffi_callback_create_with_sig(Value func_val, int ret_type, int param_count
     if (!cb) {
         callback_registry_release(cb_id);
         free(sig);
-        free_executable_memory(trampoline, 256);
+        free_executable_memory(trampoline, CALLBACK_TRAMPOLINE_SIZE);
         native_throw_error("内存不足");
         return val_null();
     }

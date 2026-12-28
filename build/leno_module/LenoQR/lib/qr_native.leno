@@ -46,6 +46,7 @@ export var ERR_NO_LIB = -100
 // 加载失败时的兜底顺序见 lib()：子目录路径 → 裸文件名（打包后库被复制到 exe 同目录）。
 export func lib_name(): string {
     if _os() == "windows" { return "win/quirc.dll" }
+    if _os() == "macos"   { return "mac/quirc.dylib" }
     if _os() == "android" { return "android/" + abi_dir() + "/libquirc.so" }
     return "linux/quirc.so"
 }
@@ -54,6 +55,7 @@ export func lib_name(): string {
 //   basename，子目录前缀会被剥掉）⇒ 那种场景下没有平台子目录可拼，只能按纯名字找。
 export func bare_name(): string {
     if _os() == "windows" { return "quirc.dll" }
+    if _os() == "macos"   { return "quirc.dylib" }
     if _os() == "android" { return "libquirc.so" }
     return "quirc.so"
 }

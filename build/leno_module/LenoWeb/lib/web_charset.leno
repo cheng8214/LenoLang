@@ -57,10 +57,25 @@ func _k32Lib(): k32_charset {
 }
 
 func _iconvLib(): iconv_charset {
+    if _os() == "macos" {
+        try {
+            return ffi.load("libiconv.2.dylib")
+        } catch e1 {
+            try {
+                return ffi.load("/usr/lib/libiconv.2.dylib")
+            } catch e2 {
+                try {
+                    return ffi.load("libiconv.dylib")
+                } catch e3 {
+                    return null
+                }
+            }
+        }
+    }
     try {
         return ffi.load("libc.so.6")
     } catch e {
-        // macOS / musl 等
+        // musl 等
         try {
             return ffi.load("libiconv.so")
         } catch e2 {

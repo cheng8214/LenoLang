@@ -574,9 +574,10 @@ export const SDL_Color_SIZE  = 4
 // 只导出"算路径"的小函数、不导出"加载库"的函数：clib 类型的返回值不能作函数返回类型
 //   （会被当成 struct），所以每个库仍由各自的 lib() 自己 ffi.load。
 
-// 库所在的平台子目录：win / linux / android/<abi>
+// 库所在的平台子目录：win / mac / linux / android/<abi>
 export func libDir(): string {
     if _os() == "windows" { return "win" }
+    if _os() == "macos"   { return "mac" }
     if _os() == "android" { return "android/" + abiDir() }
     return "linux"
 }
@@ -585,6 +586,7 @@ export func libDir(): string {
 // libwebp 系列命名不规则（libwebp-7.dll vs libwebp.so.7），用 libDir() 自己拼。
 export func libPath(string base): string {
     if _os() == "windows" { return "win/" + base + ".dll" }
+    if _os() == "macos"   { return "mac/" + base + ".dylib" }
     if _os() == "android" { return "android/" + abiDir() + "/lib" + base + ".so" }
     return "linux/" + base + ".so"
 }
@@ -593,6 +595,7 @@ export func libPath(string base): string {
 //   basename，子目录前缀会被剥掉）⇒ 那种场景下没有平台子目录可拼，只能按纯名字找。
 export func libBare(string base): string {
     if _os() == "windows" { return base + ".dll" }
+    if _os() == "macos"   { return base + ".dylib" }
     if _os() == "android" { return "lib" + base + ".so" }
     return base + ".so"
 }
@@ -610,10 +613,23 @@ sdl3 g_lib = null
 
 export func lib(): sdl3 {
     if g_lib == null {
-        // 1) 平台子目录（lib/win、lib/linux、lib/android/<abi>）
-        // 2) 兜底裸名（打包后库被复制到 exe 同目录）
+        // 1) 平台子目录（lib/win、lib/mac、lib/linux、lib/android/<abi>）
+        // 2) 兜底裸名（打包后库被复制到 exe 同目录）；macOS 额外兜底系统/Homebrew libSDL3.dylib
         try { g_lib = ffi.load(libPath("SDL3")) }
-        catch e { g_lib = ffi.load(libBare("SDL3")) }
+        catch e {
+            if _os() == "macos" {
+                try { g_lib = ffi.load(libBare("SDL3")) }
+                catch e2 {
+                    try { g_lib = ffi.load("libSDL3.dylib") }
+                    catch e3 {
+                        try { g_lib = ffi.load("/opt/homebrew/lib/libSDL3.dylib") }
+                        catch e4 { g_lib = ffi.load("/usr/local/lib/libSDL3.dylib") }
+                    }
+                }
+            } else {
+                g_lib = ffi.load(libBare("SDL3"))
+            }
+        }
     }
     return g_lib
 }

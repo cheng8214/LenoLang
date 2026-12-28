@@ -100,6 +100,7 @@ miniaudio g_lib = null
 // 导出：诊断用（和 LenoQR 的 lib_name() 一个用途 —— 打印"到底会去哪儿找库"）
 export func rel_path(): string {
     if _os() == "windows" { return "win/miniaudio.dll" }
+    if _os() == "macos"   { return "mac/miniaudio.dylib" }
     if _os() == "android" { return "android/" + abi_dir() + "/libminiaudio.so" }
     return "linux/miniaudio.so"
 }
@@ -108,6 +109,7 @@ export func rel_path(): string {
 //   basename，子目录前缀会被剥掉）⇒ 那种场景下没有平台子目录可拼，只能按纯名字找。
 export func bare_name(): string {
     if _os() == "windows" { return "miniaudio.dll" }
+    if _os() == "macos"   { return "miniaudio.dylib" }
     if _os() == "android" { return "libminiaudio.so" }
     return "miniaudio.so"
 }
