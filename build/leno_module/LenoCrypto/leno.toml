@@ -16,3 +16,4 @@ root = "lib"
 [native-libs.crypto_native]
 win   = "lib/win/crypto_native.dll"
 linux = "lib/linux/crypto_native.so"
+mac   = "lib/mac/crypto_native.dylib"

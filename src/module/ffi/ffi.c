@@ -844,7 +844,7 @@ static Value ffi_pump_callbacks_func(int argc, Value* args);
 static int g_callback_marshal_initialized;
 static volatile int g_pending_count;
 
-static Value ffi_call_impl(int argc, Value* args, int ret_type_kind, const int* arg_types) {
+static Value ffi_call_impl_ex(int argc, Value* args, int ret_type_kind, const int* arg_types, int arg_start, int fixed_args) {
     // 库对象为空检查：避免 null.bl_xxx() 触发 0xC0000005 访问违规崩溃
     // 常见原因：ffi.load 失败返回 null，或 clib 实例未正确持有（如跨模块/模块级变量初始化失败）
     if (val_is_null(args[0]) || !val_is_obj(args[0])) {
@@ -866,9 +866,6 @@ static Value ffi_call_impl(int argc, Value* args, int ret_type_kind, const int* 
 
     ObjString* name_str = (ObjString*)val_as_obj(args[1]);
     const char* func_name = name_str->chars;
-
-    /* 函数参数从第3个（index=2）开始 */
-    int arg_start = 2;
 
     /* 获取函数地址（先查缓存，未命中再调 OS） */
     void* func = ffi_cache_lookup(lib, func_name);
@@ -898,8 +895,10 @@ static Value ffi_call_impl(int argc, Value* args, int ret_type_kind, const int* 
 
     /* 构建 FFI 签名和参数 */
     FFISignature sig;
+    memset(&sig, 0, sizeof(sig));
     sig.ret_type = ffi_ret_type;
     sig.nargs = argc - arg_start;
+    sig.fixed_args = fixed_args;
     if (sig.nargs > FFI_MAX_ARGS) sig.nargs = FFI_MAX_ARGS;
 
     FFIArg ffi_args[FFI_MAX_ARGS];
@@ -1176,6 +1175,23 @@ static Value ffi_call_impl(int argc, Value* args, int ret_type_kind, const int* 
     return val_int_safe(result.i);
 }
 
+static Value ffi_call_impl(int argc, Value* args, int ret_type_kind, const int* arg_types) {
+    return ffi_call_impl_ex(argc, args, ret_type_kind, arg_types, 2, -1);
+}
+
+static Value ffi_call_variadic_dispatch(int argc, Value* args, int ret_type_kind) {
+    if (argc < 3 || !val_is_int(args[2])) {
+        native_throw_error("ffi.call_variadic_* 需要第 3 个参数 fixed_args 为非负整数");
+        return val_null();
+    }
+    int fixed_args = (int)val_as_int(args[2]);
+    if (fixed_args < 0) {
+        native_throw_error("ffi.call_variadic_* 的 fixed_args 不能为负数");
+        return val_null();
+    }
+    return ffi_call_impl_ex(argc, args, ret_type_kind, NULL, 3, fixed_args);
+}
+
 /* ffi.call(lib, name, ...) - 调用库中的函数（返回 int） */
 static Value ffi_call_func(int argc, Value* args) {
     fprintf(stderr, "[FFI Deprecation] ffi.call() 已弃用，请使用 ffi.call_int() 等明确返回类型的函数。\n");
@@ -1185,6 +1201,23 @@ static Value ffi_call_func(int argc, Value* args) {
 /* ffi.call_int(lib, name, ...) - 调用库中的函数（明确返回 int） */
 static Value ffi_call_int_func(int argc, Value* args) {
     return ffi_call_impl(argc, args, TYPE_I32, NULL);
+}
+
+/* ffi.call_variadic_int(lib, name, fixed_args, ...) - 调用 C 变参函数（Apple ARM64 等平台必需） */
+static Value ffi_call_variadic_int_func(int argc, Value* args) {
+    return ffi_call_variadic_dispatch(argc, args, TYPE_I32);
+}
+
+static Value ffi_call_variadic_double_func(int argc, Value* args) {
+    return ffi_call_variadic_dispatch(argc, args, TYPE_F64);
+}
+
+static Value ffi_call_variadic_ptr_func(int argc, Value* args) {
+    return ffi_call_variadic_dispatch(argc, args, TYPE_PTR);
+}
+
+static Value ffi_call_variadic_void_func(int argc, Value* args) {
+    return ffi_call_variadic_dispatch(argc, args, TYPE_NULL);
 }
 
 /* ffi.call_double(lib, name, ...) - 调用库中的函数（返回 double） */
@@ -3826,8 +3859,10 @@ Value ffi_callback_create_with_sig(Value func_val, int ret_type, int param_count
         native_throw_error("内存不足");
         return val_null();
     }
+    memset(sig, 0, sizeof(FFISignature));
     sig->ret_type = (FFIType)ret_type;
     sig->nargs = param_count;
+    sig->fixed_args = -1;
     for (int i = 0; i < param_count; i++) {
         sig->arg_types[i] = (FFIType)param_types[i];
     }
@@ -4006,6 +4041,11 @@ void ffi_init_module(void) {
     native_register_module_method("ffi", "call_void", ffi_call_void_func, &NATIVE_T_NULL, NATIVE_VARARG(2, NATIVE_ARITY_ANY, 2, call_params, TYPE_ANY));
     native_register_module_method("ffi", "call_ptr", ffi_call_ptr_func, &NATIVE_T_PTR, NATIVE_VARARG(2, NATIVE_ARITY_ANY, 2, call_params, TYPE_ANY));
     native_register_module_method("ffi", "call_bool", ffi_call_bool_func, &NATIVE_T_BOOL, NATIVE_VARARG(2, NATIVE_ARITY_ANY, 2, call_params, TYPE_ANY));
+    TypeKind call_var_params[] = {TYPE_ANY, TYPE_STRING, TYPE_INT};
+    native_register_module_method("ffi", "call_variadic_int", ffi_call_variadic_int_func, &NATIVE_T_INT, NATIVE_VARARG(3, NATIVE_ARITY_ANY, 3, call_var_params, TYPE_ANY));
+    native_register_module_method("ffi", "call_variadic_double", ffi_call_variadic_double_func, &NATIVE_T_FLOAT, NATIVE_VARARG(3, NATIVE_ARITY_ANY, 3, call_var_params, TYPE_ANY));
+    native_register_module_method("ffi", "call_variadic_ptr", ffi_call_variadic_ptr_func, &NATIVE_T_PTR, NATIVE_VARARG(3, NATIVE_ARITY_ANY, 3, call_var_params, TYPE_ANY));
+    native_register_module_method("ffi", "call_variadic_void", ffi_call_variadic_void_func, &NATIVE_T_NULL, NATIVE_VARARG(3, NATIVE_ARITY_ANY, 3, call_var_params, TYPE_ANY));
 
     /* ===== 错误码 ===== */
     native_register_module_method("ffi", "last_error", ffi_last_error_func, &NATIVE_T_INT, NATIVE_FIXED_NONE(0));

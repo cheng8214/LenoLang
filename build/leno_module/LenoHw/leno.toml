@@ -20,5 +20,6 @@ root = "lib"
 # RwDrv.sys），设备打不开时自己 CreateService + StartService，进程退出时 DllMain
 # 自动停掉并删除（随用随删）。代价是运行进程需要管理员权限。
 [native-libs.hwcore]
-win = "lib/win/hwcore.dll"
+win   = "lib/win/hwcore.dll"
 linux = "lib/linux/libhwcore.so"
+mac   = "lib/mac/libhwcore.dylib"
