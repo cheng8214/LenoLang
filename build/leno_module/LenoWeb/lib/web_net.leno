@@ -224,6 +224,7 @@ export struct HttpClient {
     bool ok = false         // 是否初始化成功（显式初值，消 [字段未初始化] 警告）
     string _lastError = ""  // 最近错误信息
     int _timeoutMs = 30000  // 当前总超时限（毫秒）。下载期间会临时放宽、用完按它恢复（见 downloadResume）
+    int _dlTimeoutBak = -1  // ★ 2026-12-28：setDownloadTimeouts(true) 时备份的 _timeoutMs（-1 = 当前不在下载模式）
     // 请求头：**自己留一份**。libcurl 的 CURLOPT_HTTPHEADER 是"整表替换"、不追加
     //   ⇒ 要能"补一个头"就必须在本地维护列表（见 replaceHeaders / addHeaders）。
     Array[string] _headers = []
@@ -394,6 +395,31 @@ export struct HttpClient {
         if not ok { return Code.FAILED_INIT }
         _timeoutMs = ms   // 记下来：下载期间会临时放宽，用完按这个值恢复
         return core.setopt_int(handle, Opt.TIMEOUT_MS, ms)
+    }
+
+    // ★ 2026-12-28 反哺（LenoMusic 下载半截/损坏）：把请求超时切到**下载模式**。
+    //   与 downloadResume 同一口径：取消总时限（TIMEOUT_MS=0，否则 30s 把大文件/慢链路的
+    //   整包 200 下载从中途掐断 ⇒ 正文半截、statusCode 却已是 200，调用方会当成功落盘 ✗），
+    //   改用低速判死（平均 <1 B/s 且持续 60s 才放弃）。
+    //   用完必须 `setDownloadTimeouts(false)` 恢复，否则后续歌词/封面请求也失去总时限。
+    //   可重入：重复 true 不覆盖备份、重复 false 不重复恢复。
+    func setDownloadTimeouts(bool on): bool {
+        if not ok { return false }
+        if on {
+            if _dlTimeoutBak < 0 { _dlTimeoutBak = _timeoutMs }
+            core.setopt_int(handle, Opt.TIMEOUT_MS, 0)
+            core.setopt_int(handle, Opt.LOW_SPEED_LIMIT, 1)
+            core.setopt_int(handle, Opt.LOW_SPEED_TIME, 60)
+            return true
+        }
+        if _dlTimeoutBak < 0 { return true }          // 没进过下载模式 ⇒ 不用恢复
+        int t = _dlTimeoutBak
+        _dlTimeoutBak = -1
+        _timeoutMs = t
+        core.setopt_int(handle, Opt.TIMEOUT_MS, t)
+        core.setopt_int(handle, Opt.LOW_SPEED_LIMIT, 0)
+        core.setopt_int(handle, Opt.LOW_SPEED_TIME, 0)
+        return true
     }
 
     // 设置连接超时（毫秒）
