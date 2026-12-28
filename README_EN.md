@@ -378,7 +378,7 @@ lenopm --help                         # package manager lenopm (next to leno.exe
 | `-o, --pack-dir <dir>` | Pack output directory, default `<source dir>/dist` |
 | `--onefile` | Embed native libs and resources declared in `resource.toml [pack] resources` into the exe |
 | `--console` / `--no-console` | Force console / no-console `leno_vm` when packing (Windows; the two are mutually exclusive) |
-| `--pack-target=<target>` | Cross-pack target platform: `windows` / `linux` / `macos` (optional `-x64` / `-arm64`, default x64); macOS / arm64 interfaces reserved |
+| `--pack-target=<target>` | Cross-pack target platform: `windows` / `linux` / `macos` (optional `-x64` / `-arm64`; default x64 for Windows/Linux, arm64 for macOS) |
 | `--target=<target>` | Compile-time `target.*` pruning target (for `-p`, defaults to `--pack-target` if not given) |
 | `--init [path]` | Create a new package project |
 | `--` | Terminate option parsing; all following arguments are treated as positional |

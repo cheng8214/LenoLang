@@ -358,7 +358,7 @@ static void printHelp(const char* program) {
     printf("                    只影响 `if target.* == …` 条件分支的选取；用于交叉检查\n");
     printf("                    各平台分支。指定后会关闭编译缓存（产物按目标不同）\n");
     printf("  --pack-target=<目标>  交叉打包目标平台（仅与 -p 一起用）：windows / linux /\n");
-    printf("                    macos，可带 -x64 / -arm64（默认 x64）。例如在 Windows 上\n");
+    printf("                    macos，可带 -x64 / -arm64（默认 x64，macOS 默认 arm64）。例如在 Windows 上\n");
     printf("                    用 `-p --pack-target=linux-x64` 产出 Linux ELF 可执行文件；\n");
     printf("                    需要编译器同目录提供对应 VM（Linux x64 为 leno_vm）\n");
     printf("                    未显式给 --target 时会自动按打包目标裁剪 target.* 条件\n");

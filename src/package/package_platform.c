@@ -91,19 +91,23 @@ int package_parse_platform(const char* spec, PlatformType* out) {
     else if (strcmp(os_part, "macos") != 0) return -1;
 
     int is_arm = 0;
+    int arch_given = 0;
     if (arch_part && arch_part[0]) {
         if (strcmp(arch_part, "x64") == 0) is_arm = 0;
         else if (strcmp(arch_part, "arm64") == 0) is_arm = 1;
         else return -1;
+        arch_given = 1;
     }
 
     /* Windows 目前只定义/支持 x64；arm64 等未枚举出来的架构不静默降级 */
     if (is_win && is_arm) return -1;
 
-    /* 默认架构 = x64（与仓库现有 Windows/Linux 发行包一致；arm64 需显式带 -arm64） */
+    /* 默认架构：Windows/Linux 默认 x64（与仓库现有发行包一致）；
+     * macOS 默认 arm64（GitHub Actions 的 macOS 构建与当前随仓 dylib 均为 arm64；
+     * 需要 Intel 时显式写 --pack-target=macos-x64）。 */
     if (is_win)        *out = PLATFORM_WINDOWS_X64;
     else if (is_linux) *out = is_arm ? PLATFORM_LINUX_ARM64 : PLATFORM_LINUX_X64;
-    else               *out = is_arm ? PLATFORM_MACOS_ARM64   : PLATFORM_MACOS_X64;
+    else               *out = (is_arm || !arch_given) ? PLATFORM_MACOS_ARM64 : PLATFORM_MACOS_X64;
     return 0;
 }
 

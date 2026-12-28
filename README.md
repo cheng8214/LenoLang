@@ -379,7 +379,7 @@ lenopm --help                         # 包管理 lenopm（与 leno.exe 同目�
 | `-o, --pack-dir <目录>` | 打包输出目录，默认 `<源码目录>/dist` |
 | `--onefile` | 原生库与 `resource.toml [pack] resources` 声明的资源内嵌进 exe |
 | `--console` / `--no-console` | 打包时强制控制台版 / 无控制台版 `leno_vm`（Windows；二者互斥） |
-| `--pack-target=<目标>` | 交叉打包目标平台：`windows` / `linux` / `macos`（可带 `-x64` / `-arm64`，默认 x64）；预留 macOS / arm64 接口 |
+| `--pack-target=<目标>` | 交叉打包目标平台：`windows` / `linux` / `macos`（可带 `-x64` / `-arm64`；Windows/Linux 默认 x64，macOS 默认 arm64） |
 | `--target=<目标>` | 编译期 `target.*` 条件裁剪目标（`-p` 时未显式指定则自动跟随 `--pack-target`） |
 | `--init [路径]` | 创建新包项目 |
 | `--` | 终止选项解析，其后参数都按位置参数处理 |
