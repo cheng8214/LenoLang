@@ -13,3 +13,4 @@ root = "lib"
 [native-libs.image_native]
 win   = "lib/win/image_native.dll"
 linux = "lib/linux/image_native.so"
+mac   = "lib/mac/image_native.dylib"

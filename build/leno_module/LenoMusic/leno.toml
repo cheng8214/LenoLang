@@ -30,3 +30,4 @@ root = "lib"
 [native-libs.miniaudio]
 win   = "lib/win/miniaudio.dll"
 linux = "lib/linux/miniaudio.so"
+mac   = "lib/mac/miniaudio.dylib"

@@ -30,3 +30,4 @@ root = "lib"
 [native-libs.quirc]
 win   = "lib/win/quirc.dll"
 linux = "lib/linux/quirc.so"
+mac   = "lib/mac/quirc.dylib"
