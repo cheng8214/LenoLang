@@ -153,10 +153,10 @@ __asm__(
     "    blr x20\n"
     "    str x0, [x19, #152]\n"                          /* ret_i = X0 */
     "    str d0, [x19, #160]\n"                          /* ret_d = V0 低 8 字节 */
-    "    mov sp, x29\n"                                  /* 丢弃栈参数，回到保存寄存器处 */
-    "    ldp x19, x20, [sp], #16\n"
-    "    ldp x21, x22, [sp], #16\n"
+    "    sub sp, x29, #48\n"                             /* 丢弃栈参数，回到保存寄存器处 (x23/x24) */
     "    ldp x23, x24, [sp], #16\n"
+    "    ldp x21, x22, [sp], #16\n"
+    "    ldp x19, x20, [sp], #16\n"
     "    ldp x29, x30, [sp], #16\n"
     "    ret\n"
 );
@@ -257,6 +257,15 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
     memset(stk, 0, sizeof(stk));
     f.fn = func;
 
+#ifdef __APPLE__
+    /* Apple ARM64 (Darwin) ABI：栈上溢出参数按自身自然大小与对齐紧凑排布
+     * （例如 i32/f32 占 4 字节而非标准 AAPCS64 的 8 字节槽），最终整体向上取整
+     * 为 8 字节字并由汇编桩保持 16 字节 SP 对齐。 */
+    uint8_t stk_bytes[FFI_MAX_ARGS * 8];
+    size_t stk_off = 0;
+    memset(stk_bytes, 0, sizeof(stk_bytes));
+#endif
+
     for (int i = 0; i < total; i++) {
         FFIType t = args[i].type;
         if (is_float_type(t)) {
@@ -268,14 +277,61 @@ static FFIValue call_generic(void* func, const FFISignature* sig, const FFIArg* 
             } else {
                 memcpy(&bits, &args[i].value.d, sizeof(double));
             }
-            if (nfp < 8) f.fp[nfp++] = bits; else stk[nstk++] = bits;
+            if (nfp < 8) {
+                f.fp[nfp++] = bits;
+            } else {
+#ifdef __APPLE__
+                size_t sz = (t == FFI_TYPE_FLOAT) ? 4 : 8;
+                stk_off = (stk_off + sz - 1) & ~(sz - 1);
+                memcpy(stk_bytes + stk_off, &bits, sz);
+                stk_off += sz;
+#else
+                stk[nstk++] = bits;
+#endif
+            }
         } else {
             uint64_t v = (t == FFI_TYPE_POINTER)
                        ? (uint64_t)(intptr_t)args[i].value.p
                        : (uint64_t)args[i].value.i;
-            if (ngp < 8) f.gp[ngp++] = v; else stk[nstk++] = v;
+            if (ngp < 8) {
+                f.gp[ngp++] = v;
+            } else {
+#ifdef __APPLE__
+                size_t sz = 8;
+                switch (t) {
+                    case FFI_TYPE_INT8:
+                    case FFI_TYPE_UINT8:
+                    case FFI_TYPE_BOOL:
+                        sz = 1;
+                        break;
+                    case FFI_TYPE_INT16:
+                    case FFI_TYPE_UINT16:
+                        sz = 2;
+                        break;
+                    case FFI_TYPE_INT32:
+                    case FFI_TYPE_UINT32:
+                        sz = 4;
+                        break;
+                    default:
+                        sz = 8;
+                        break;
+                }
+                stk_off = (stk_off + sz - 1) & ~(sz - 1);
+                memcpy(stk_bytes + stk_off, &v, sz);
+                stk_off += sz;
+#else
+                stk[nstk++] = v;
+#endif
+            }
         }
     }
+
+#ifdef __APPLE__
+    if (stk_off > 0) {
+        nstk = (int)((stk_off + 7) / 8);
+        memcpy(stk, stk_bytes, (size_t)nstk * 8);
+    }
+#endif
 
     f.stk = stk;
     f.nstk = (int64_t)nstk;
@@ -329,8 +385,14 @@ FFIValue ffi_call_aapcs(void* func, const FFISignature* sig, const FFIArg* args)
     /* ===== 路径 1: 纯整数/指针参数 ===== */
     if (dcount == 0) {
         /* ⚠ "整数参数 + 浮点返回"这一支的老 switch 只枚举了 0~4 个参数，5 个以上
-         *   **静默返回 0** ✗ ⇒ 参数多于 4 个时交给通用桩 ✓ */
-        if (!(ret_is_float && total > 4)) {
+         *   **静默返回 0** ✗ ⇒ 参数多于 4 个时交给通用桩 ✓
+         *   Apple ARM64 下 >8 个整数参数会溢出到栈，窄整型按自然宽度紧凑排布，
+         *   不能走固定 int64_t 形参的 call_pure_int，同样交给通用桩按真实类型打包 ✓ */
+        int force_generic = (ret_is_float && total > 4);
+#ifdef __APPLE__
+        if (total > 8) force_generic = 1;
+#endif
+        if (!force_generic) {
             int64_t iargs[FFI_MAX_ARGS];
             for (int i = 0; i < total; i++) {
                 if (args[i].type == FFI_TYPE_POINTER)

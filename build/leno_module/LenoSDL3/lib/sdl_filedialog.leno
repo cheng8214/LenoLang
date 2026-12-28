@@ -77,7 +77,20 @@ func _ensureLib(): sdl3dlg {
         // 兜底裸名（打包后库被复制到 exe 同目录）。
         // 2026-11-19 起库文件按平台分目录存放 ⇒ 原来的裸名 "SDL3.dll" 已经找不到文件了。
         try { _lib = ffi.load(core.libPath("SDL3")) }
-        catch e { _lib = ffi.load(core.libBare("SDL3")) }
+        catch e {
+            if _os() == "macos" {
+                try { _lib = ffi.load(core.libBare("SDL3")) }
+                catch e2 {
+                    try { _lib = ffi.load("libSDL3.dylib") }
+                    catch e3 {
+                        try { _lib = ffi.load("/opt/homebrew/lib/libSDL3.dylib") }
+                        catch e4 { _lib = ffi.load("/usr/local/lib/libSDL3.dylib") }
+                    }
+                }
+            } else {
+                _lib = ffi.load(core.libBare("SDL3"))
+            }
+        }
     }
     return _lib
 }

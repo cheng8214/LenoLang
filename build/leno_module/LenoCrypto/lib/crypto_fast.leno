@@ -73,11 +73,13 @@ thread_local var g_why = ""
 
 func _rel(): string {
     if _os() == "windows" { return "win/crypto_native.dll" }
+    if _os() == "macos"   { return "mac/crypto_native.dylib" }
     return "linux/crypto_native.so"
 }
 
 func _bare(): string {
     if _os() == "windows" { return "crypto_native.dll" }
+    if _os() == "macos"   { return "crypto_native.dylib" }
     return "crypto_native.so"
 }
 

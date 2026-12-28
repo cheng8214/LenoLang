@@ -57,11 +57,13 @@ var g_why = ""
 
 func _rel(): string {
     if _os() == "windows" { return "win/image_native.dll" }
+    if _os() == "macos"   { return "mac/image_native.dylib" }
     return "linux/image_native.so"
 }
 
 func _bare(): string {
     if _os() == "windows" { return "image_native.dll" }
+    if _os() == "macos"   { return "image_native.dylib" }
     return "image_native.so"
 }
 

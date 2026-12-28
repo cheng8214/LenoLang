@@ -55,7 +55,20 @@ export func ttfLib(): sdl3_ttf {
         // 兜底裸名（打包后库被复制到 exe 同目录）。
         // 路径算法统一由 sdl_core 提供 —— 别在这里重写一份，四处各写一份迟早走岔。
         try { g_ttf = ffi.load(core.libPath("SDL3_ttf")) }
-        catch e { g_ttf = ffi.load(core.libBare("SDL3_ttf")) }
+        catch e {
+            if _os() == "macos" {
+                try { g_ttf = ffi.load(core.libBare("SDL3_ttf")) }
+                catch e2 {
+                    try { g_ttf = ffi.load("libSDL3_ttf.dylib") }
+                    catch e3 {
+                        try { g_ttf = ffi.load("/opt/homebrew/lib/libSDL3_ttf.dylib") }
+                        catch e4 { g_ttf = ffi.load("/usr/local/lib/libSDL3_ttf.dylib") }
+                    }
+                }
+            } else {
+                g_ttf = ffi.load(core.libBare("SDL3_ttf"))
+            }
+        }
     }
     return g_ttf
 }
