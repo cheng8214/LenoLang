@@ -107,6 +107,10 @@ export struct Slider impl Widget, HitTest, Themeable, Visible {
         }
     }
     func set_tip(string t)      { _tip = t }
+    // ★ 2026-12-29：颜色运行时 setter（切主题时应用要重设滑块配色；与 Button 的 set_bg_color 同款 ✓）
+    func set_track_color(Color c) { trkColor = c; core.markFrameRedraw() }
+    func set_fill_color(Color c)  { fillColor = c; core.markFrameRedraw() }
+    func set_thumb_color(Color c) { thumbColor = c; core.markFrameRedraw() }
     func get_value(): float     { return value }
     func set_range(float lo, float hi) { minV = lo; maxV = hi; value = maths.max(minV, maths.min(value, maxV)) }
     func set_enabled(bool e)     { enabled = e }
