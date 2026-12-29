@@ -55,6 +55,7 @@ import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(sdl3, SystemCursor)
 import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Visible)
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
+import "sdl3_native.leno" as nat
 use theme.Color
 import "sdl_image.leno" as img
 import "sdl_texcache.leno" as tcx    // ★ 2026-12-16：小图标预缩放纹理缓存
@@ -377,7 +378,7 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
         if embeddedMenu != null { embeddedMenu.setWindowHandle(handle) }
         if not borderlessApplied and handle != null {
             // 1. 去掉系统标题栏边框
-            core.lib().SDL_SetWindowBordered(handle, false)
+            if _os() == "macos" { nat.mac_titlebar(handle) } else { core.lib().SDL_SetWindowBordered(handle, false) }
             // 2. 恢复缩放能力（SDL_SetWindowBordered 在 Windows 上会去掉 WS_THICKFRAME，
             //    导致窗口无法缩放；此处显式恢复）
             //    ⚠ 只在 `allowResize` 时做（2026-10-09）：这一句会把**本来不可缩放**的窗口
@@ -669,8 +670,8 @@ export struct TitleBar impl Widget, HitTest, Themeable, Visible {
         // ★ 同时设置 _motionSkipCount：窗口尺寸变化后 OS 会生成合成 MouseMotion 事件，
         //   此时鼠标的窗口相对坐标可能恰好落在关闭按钮区域，导致 _btnHover 被误设为 3（关闭），
         //   关闭按钮变红。跳过紧随状态切换后的合成 Motion 事件即可避免此问题。
-if ev.isWindowMaximized() { maximized = true; btnHover = BTN_NONE; motionSkipCount = 2; core.markFrameRedraw() }
-if ev.isWindowRestored() { maximized = false; btnHover = BTN_NONE; motionSkipCount = 2; core.markFrameRedraw() }
+if ev.isWindowMaximized() { maximized = true; if _os() == "macos" and winHandle != null { nat.mac_titlebar(winHandle) }; btnHover = BTN_NONE; motionSkipCount = 2; core.markFrameRedraw() }
+if ev.isWindowRestored() { maximized = false; if _os() == "macos" and winHandle != null { nat.mac_titlebar(winHandle) }; btnHover = BTN_NONE; motionSkipCount = 2; core.markFrameRedraw() }
 
         var[float, float](mx, my) = ev.mousePos()
 

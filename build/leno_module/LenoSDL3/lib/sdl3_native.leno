@@ -21,6 +21,9 @@ import "sdl_core.leno" as core
 
 clib sdl3_native {
     i32 l3_version()
+    i32 l3_mac_titlebar(Ptr w)
+    i32 l3_mac_zoom(Ptr w)
+    i32 l3_mac_scale100(Ptr w)
 
     // 圆角蒙版（rrMask）
     i32  l3_rr_mask_size(i32 M, i32 lw)
@@ -119,6 +122,9 @@ func _load(): sdl3_native {
     return null
 }
 
+export func mac_scale100(Ptr w): int { _need(); return _load().l3_mac_scale100(w) }
+export func mac_titlebar(Ptr[u8] w): int { _need(); return _load().l3_mac_titlebar(w) }
+export func mac_zoom(Ptr[u8] w): int { _need(); return _load().l3_mac_zoom(w) }
 export func available(): bool {
     if g_ok >= 0 { return g_ok == 1 }
     var lib = _load()
