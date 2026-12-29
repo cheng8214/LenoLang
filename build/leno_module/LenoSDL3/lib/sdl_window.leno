@@ -14,6 +14,7 @@ import ffi
 import files          // 2026-11-18：LENO_FRAME_TRACE 的帧诊断写文件用（应用多关控制台 ⇒ print 看不见）
 import maths          // 控件透明度夹取 / 定时等待夹取（2026-11-01：maths.saturate / clampi）
 import "sdl_core.leno" as core
+import "sdl3_native.leno" as nat
 import "sdl_font.leno" as fnt          // ★ 2026-12-25：窗口密度定下来后同步给字体层（按密度栅格化文字 ✓）
 import "sdl_clickthrough.leno" as ct      // 整窗鼠标穿透（2026-10-21；只依赖 core，无循环引用 ✓）
 use core.SDL_KeyboardEvent     // ★ 2026-10-13：testKeyDown 注入按键要用（Leno 要求"出现它的每一处都在 use 列表里" ✓）
@@ -1382,6 +1383,7 @@ export struct Window {
         //   示例里写的 `resizable:false` / `resizable:true` 一直是**被忽略的选项** ✗（实测踩到 ✓）
         //   默认仍是"不可缩放"= 历史行为不变 ✓；要缩放就显式 `resizable:true` ✓
         if opts.get("resizable", false) { flags = flags | 0x20 }
+        if _os() == "macos" { flags = flags | 0x2000 }
         _w = w; _h = h
         // 检测透明窗口标志
         transparent = (flags & 0x0000000040000000) != 0
@@ -2715,7 +2717,7 @@ export struct Window {
         // ★ 2026-11-21：密度交给渲染器 —— 它把 setScale 乘进 dens（SSAA 时是 ssaaScale*dens）
         //   ⇒ 之后所有绘制调用继续用**逻辑坐标**，落到物理像素上自动放大 ✓（桌面 1.0 = 不变 ✓）
         // ★ Wayland 高像素密度：渲染密度可为 1.7，而 `_dens` 坐标密度仍为 1.0 ✓
-        ren.setDensity(_rdens)
+        ren.setDensity(if _os() == "macos" then _float(nat.mac_scale100(handle)) / 100.0 else _rdens)
         // ★ 密度 > 1 且是移动平台 ⇒ 指针就是手指 ⇒ 让控件放开"拖动内容滚动"这类手势
         //   ★ 2026-12-25：Windows/X11 高分屏密度也 > 1，但那是鼠标桌面 ⇒ 不能置触摸（否则左键拖动变手势 ✗）
         if _os() == "android" and _dens > 1.0 { event.setPointerIsTouch(true) }
