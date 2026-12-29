@@ -540,7 +540,11 @@ export func setopt_str(Ptr[u8] handle, int option, string value): int {
 // 设置指针选项（如回调函数、slist 等）
 export func setopt_ptr(Ptr[u8] handle, int option, any value): int {
     curlwrap w = wrap()
-    if w != null { return w.l3_curl_setopt_ptr(handle, option, value) }
+    if w != null {
+        // PR #10 的 clib 包装参数是 Ptr，而本函数入参是 any（老调用方传 Ptr/null）⇒ 先收窄
+        Ptr pv = value as Ptr
+        return w.l3_curl_setopt_ptr(handle, option, pv)
+    }
     return ffi.call_variadic_int(lib(), "curl_easy_setopt", 2, handle, option, value)
 }
 
