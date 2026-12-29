@@ -2318,7 +2318,13 @@ export struct Window {
         // ★ 2026-12-06：**只有自己会响应"激活"的类型才消费** —— Table 等自己处理 Enter/方向键，
         //   以前被无条件吃掉（`_activateFocused` 对 Table 什么都不做）⇒ 回车"毫无反应"✗
         switch fw {
-            case is Edit, Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView {
+            // ★ 2026-12-29：Edit 的 SPACE **不算"激活"** —— 空格是普通字符（搜"周杰伦 晴天"要打空格 ✓），
+            //   以前焦点链同步时打空格会触发 on_enter（搜索自己跑 ✗）。RETURN/KP_ENTER 仍算提交 ✓
+            //   （不消费 ⇒ 事件继续派发，TEXT_INPUT 会把空格正常插进文本 ✓）
+            case is Edit {
+                if sc != core.Scancode.SPACE { _activateFocused(wid); return true }
+            }
+            case is Button, CheckBox, RadioButton, Toggle, Slider, ListBox, ComboBox, TabControl, TreeView {
                 _activateFocused(wid)
                 return true
             }

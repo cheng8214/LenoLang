@@ -374,12 +374,19 @@ export struct Event {
     // 是否文本输入事件（处理输入法/IMM 产生的实际字符）
     func isTextInput(): bool { return sdl3_type() == core.EventType.TEXT_INPUT }
 
+    // ★ 2026-12-29：是否 IME **组词中**事件（macOS / Windows 打中文时持续产生 ✓ 此前框架不感知、
+    //   事件被静默丢弃 ⇒ 组词期间的 RETURN/SPACE keyDown 被当"提交输入"误触发 on_enter ✗）
+    //   注意：`text()` 对它返回**当前组词串**（合成中的拼音/候选），不是已提交文本 ✓
+    func isTextEditing(): bool { return sdl3_type() == core.EventType.TEXT_EDITING }
+
     // 获取输入的文本内容（UTF-8 字符串，只在此次 poll 内有效）
     // ★ 2026-11-26：加事件类型守卫 —— 在非 TEXT_INPUT 事件上调它，偏移 24 不是指针
     //   （KEY 事件那里是 scancode），`read_string` 会照着一个整数当地址读 ⇒ 崩。
     //   返回 "" 是唯一安全的兜底（"没有文本"与"不是这个事件"语义一致）。
     func text(): string {
-        if not isTextInput() { return "" }
+        // ★ 2026-12-29：TEXT_EDITING 的 `text` 指针同在偏移 24（SDL_TextEditingEvent 前缀布局与
+        //   SDL_TextInputEvent 一致）⇒ 一并放行 ✓
+        if not isTextInput() and not isTextEditing() { return "" }
         return ffi.read_string(ev().text.text, 0)
     }
 

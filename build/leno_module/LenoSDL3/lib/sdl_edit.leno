@@ -348,6 +348,9 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
 
     pri func():void onChange
     pri func():void onEnter
+    // ★ 2026-12-29：IME 组词态（TEXT_EDITING 持续期间 = true ✓ 提交/清空即复位 ✓）
+    //   组词中回车/空格是"提交候选"，不能触发 on_enter（中文输入法选词误触发搜索 ✗）
+    bool composing = false
     // ★ 2026-12-06：失焦回调（属性面板"改完不按回车、点别处也应该生效"）
     pri func():void onBlur
     // ★ 2026-12-06：按键钩子（返回 true = 已消费，不再走默认处理）。
@@ -1775,6 +1778,7 @@ _drawBorder = opts.get("border", true)
         //   单输入框界面（app_text）不会触发，所以这个问题一直没暴露。
         bool was = focused
         focused = false; blinkTimer?.stop()
+        composing = false                      // ★ 2026-12-29：失焦清组词态（防止残留 composing 吞掉下次回车 ✓）
         // 失焦后作废 IME 位置缓存：窗口的文本输入区会被别的输入框接管，下次再聚焦本控件必须
         // 重新下发一次（否则 `update_ime()` 因缓存命中跳过 SDL 调用，候选框留在别人那里 ✓）。
         imeX = -1; imeY = -1; imeW = -1; imeH = -1; imeCursor = -1
@@ -2014,6 +2018,8 @@ _drawBorder = opts.get("border", true)
         // 补全弹层打开时，Enter/Space 是"接受候选"而不是"提交输入"
         //   （窗口层的 _activateFocused 会先吃这个键并调到这里 —— 不在这里拦就永远选不中）
         if compItems.len() > 0 { comp_accept(); return }
+        // ★ 2026-12-29：IME 组词中的 RETURN/SPACE 是"提交候选"⇒ 不触发 on_enter ✗
+        if composing { return }
         if onEnter != null { onEnter() }
     }
 
@@ -2295,6 +2301,17 @@ _drawBorder = opts.get("border", true)
         if not _loaded { return }
         if not visible { return }
         if not enabled { return }
+        // ★ 2026-12-29：IME **组词态**跟踪（中文输入法打字必经 ✓）——
+        //   组词中 SDL 持续送 TEXT_EDITING（此前框架不认识、被丢弃 ✗）；
+        //   这期间的 RETURN/SPACE keyDown 是"提交候选"，不是"提交输入"⇒ 不能触发 on_enter
+        //   （实测：搜索框打中文，候选还没选完搜索就自己跑起来了 ✗）
+        //   组词串非空 = 组词中；空串（含提交后的清空）= 组词结束 ✓
+        if ev.isTextEditing() {
+            composing = ev.text() != ""
+            return
+        }
+        // 提交（TEXT_INPUT）到达 ⇒ 组词结束 ✓（此后按回车才是真的"提交输入"✓）
+        if ev.isTextInput() { composing = false }
         // ★ 2026-10-29 反哺：补 hover 状态（输入框做"悬停边框高亮 / 显示清除按钮"要用 ✓）
         if ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() {
             var[float, float](hmx, hmy) = ev.mousePos()
@@ -3491,7 +3508,8 @@ _drawBorder = opts.get("border", true)
             //   on_enter，按小键盘 Enter 却毫无反应 ⇒ 输密码多用数字小键盘、最后顺手按它，
             //   看起来就是"输完密码回车没反应"✗。单行提交 + 多行换行两处一并认 ✓
             if sc == Scancode.RETURN or sc == Scancode.KP_ENTER {
-                if onEnter != null { onEnter() }
+                // ★ 2026-12-29：IME 组词中的回车是"提交候选"⇒ 不触发 on_enter ✗
+                if not composing and onEnter != null { onEnter() }
             }
 
             if changed { dirty = true; on_text_changed() }

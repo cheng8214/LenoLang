@@ -445,6 +445,7 @@ export enum EventType {
     RENDER_DEVICE_LOST     = 0x2002
     KEY_DOWN               = 0x300
     KEY_UP                 = 0x301
+    TEXT_EDITING           = 0x302    // ★ 2026-12-29：IME 组词中（中文输入法打字必经；此前被静默丢弃 ✗）
     MOUSE_MOTION           = 0x400
     MOUSE_BUTTON_DOWN      = 0x401
     MOUSE_BUTTON_UP        = 0x402
