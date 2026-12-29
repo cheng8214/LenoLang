@@ -1,0 +1,106 @@
+// test_modules_load.leno — modules 动态模块包（.lenm）加载/调用回归（★ 2026-12-30）
+//
+// 覆盖：编译 --module → verify → load_file/load_bytes（缓存）→ call/get/has/exports →
+//       内联依赖 + 原生模块 + struct + 模块全局状态 → 工作线程调用 → 坏包/未导出项报错可 catch。
+import dirs
+import files
+import threads
+import Sys
+import modules
+import "helpers/modules_holder.leno" as holder_set
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+func worker_call(any ch) {
+    var got = modules.call(holder_set.getmod(), "add", [10, 20])
+    if ch is Channel => c { c.try_send(got) }
+}
+
+main() {
+    string script_dir = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(script_dir, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    string fixture = dirs.join(script_dir, "modules_bundle_fixture.leno")
+    string bundle = dirs.join(script_dir, "modules_bundle_fixture.lenm")
+
+    // 用编译器构建模块包（-m）
+    _exec("\"" + exe + "\" -m \"" + fixture + "\"", 60000)
+    bool built = files.exists(bundle)
+    check("编译器 --module 产出 .lenm", built)
+
+    if built {
+        string bin = files.read(bundle)
+        check("modules.abi() == 1", modules.abi() == 1)
+        check("verify 好包 = true", modules.verify(bin))
+        check("verify 垃圾串 = false", not modules.verify("not a lenm bundle"))
+        check("verify 篡改魔数 = false", not modules.verify("XXXX" + bin.byte_slice(4, bin.byte_len() - 1)))
+
+        // 坏包 load_bytes 报错可被 try 捕获
+        bool bad_caught = false
+        try {
+            var bad = modules.load_bytes("definitely not a module bundle")
+            if bad == null { bad_caught = true }
+        } catch e {
+            bad_caught = true
+        }
+        check("坏包 load_bytes 抛错可捕获", bad_caught)
+
+        var m = modules.load_file(bundle)
+        check("load_file 返回模块句柄", m != null)
+        check("has('add') = true", modules.has(m, "add"))
+        check("has('no_such') = false", not modules.has(m, "no_such"))
+        check("add(2,3) = 5", _str(modules.call(m, "add", [2, 3])) == "5")
+        check("call_dep(4) = 12（依赖模块已内联）", _str(modules.call(m, "call_dep", [4])) == "12")
+        check("pair_sum() = 7（模块内 struct 定义可用）", _str(modules.call(m, "pair_sum", [])) == "7")
+        check("upper('abc') = 'ABC'（原生模块 native_imports 可用）",
+              _str(modules.call(m, "upper", ["abc"])) == "ABC")
+        check("dep_tag() = 'dep-ok'", _str(modules.call(m, "dep_tag", [])) == "dep-ok")
+        check("MAGIC get = 42", _str(modules.get(m, "ANSWER")) == "42")
+        check("bump 状态跨调用保持 1,2", _str(modules.call(m, "bump", [])) == "1"
+              and _str(modules.call(m, "bump", [])) == "2")
+
+        // 同一份字节重复 load 命中缓存（同一模块对象，状态不重置）
+        var m2 = modules.load_bytes(bin)
+        check("load_bytes 命中缓存（bump 继续 +1 = 3）", _str(modules.call(m2, "bump", [])) == "3")
+
+        // 导出列表包含函数与常量
+        Array[string] ex = modules.exports(m)
+        bool has_add = false
+        for ex to e { if e == "add" { has_add = true } }
+        check("exports 含 'add'", has_add)
+
+        // 未导出项调用抛错且之后仍可正常调用
+        bool noexp_caught = false
+        try {
+            modules.call(m, "nope", [])
+        } catch e {
+            noexp_caught = true
+        }
+        check("调用未导出项抛错可捕获", noexp_caught)
+        check("报错后仍可 call", _str(modules.call(m, "add", [1, 1])) == "2")
+
+        // 工作线程里调用动态模块（模块句柄经主模块全局共享，不跨线程传模块值）
+        holder_set.setmod(m)
+        var ch = threads.channel(4)
+        var t = threads.start(worker_call, ch)
+        var got = ch.receive()
+        t.join()
+        check("工作线程调用 add(10,20) = 30", _str(got) == "30")
+
+        // 收尾删掉测试生成的产物，不在 assert/ 留垃圾
+        try { files.delete(bundle) } catch e { print("[清理失败] " + _str(e)) }
+    }
+
+    print("test_modules_load: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}

@@ -22,6 +22,10 @@ static char g_verify_err[256];
 
 const char* serialize_last_verify_error(void) { return g_verify_err; }
 
+// ★ 2026-12-30：模块包 verify 模式 —— 只反序列化校验，不注册进 loaded_modules、
+//   不因 MODULE_REF 找不到而失败（verify 时各模块无先后/全局注册副作用）
+static int g_bundle_verify_only = 0;
+
 // 校验一个 chunk；失败时把原因写进 g_verify_err
 static int verify_chunk_report(const Chunk* chunk, int local_count) {
     int bad = -1;
@@ -1819,6 +1823,13 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             mod = find_loaded_module(source_path);
         }
         if (source_path && !mod) {
+            // verify 模式（g_bundle_verify_only）：只为校验字节流，不注册/不解析跨模块引用 ✓
+            if (g_bundle_verify_only) {
+                free(name);
+                free(source_path);
+                *out_val = val_null();
+                return 1;
+            }
             // 不再造「空壳模块」。空壳的 exports 是空字典、globals 为空、没有 init_chunk，
             // 程序会带着「模块存在但内容为空」静默跑下去；而且空壳会被 add_loaded_module
             // 注册进已加载列表，之后真正要加载该模块时 find_loaded_module 命中的是这个空壳。
@@ -1849,7 +1860,7 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             if (!source_path) { free(name); return 0; }
         }
         ObjModule* mod = NULL;
-        if (source_path) {
+        if (source_path && !g_bundle_verify_only) {
             mod = find_loaded_module(source_path);
         }
         if (!mod) {
@@ -1875,7 +1886,7 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             mod->use_reexport_names = NULL;
             mod->use_reexport_kinds = NULL;
             mod->use_reexport_count = 0;
-            if (source_path) {
+            if (source_path && !g_bundle_verify_only) {
                 add_loaded_module_public(source_path, mod);
             }
         } else {
@@ -3264,4 +3275,181 @@ ObjModule* module_cache_deserialize(const char* cache_path, const char* full_pat
 
     ctx_intern_free(&ctx);   // 字符串去重表（T17 ①）—— 取舍同前（只在成功路径释放 ✓）
     return result_mod;
+}
+
+// ============================================================================
+// 可加载模块包（.lenm）—— ★ 2026-12-30 动态模块加载
+// ----------------------------------------------------------------------------
+// 与 .lenb（入口 chunk）的区别：模块包序列化的是一个完整 ObjModule（含 init_chunk /
+// exports / export_mappings / native_imports），依赖模块随 CONST_TAG_MODULE 递归内联 ⇒
+// 单个文件自包含，运行期由 modules.load_bytes / load_file 反序列化并初始化 ✓
+// ============================================================================
+
+#define BUNDLE_HEADER_SIZE 16
+
+static uint32_t bundle_read_be32(const uint8_t* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static SerializeResult bundle_check_header(const uint8_t* data, size_t size) {
+    if (!data || size < BUNDLE_HEADER_SIZE) return SERIALIZE_ERR_FORMAT;
+    if (bundle_read_be32(data) != LENO_BUNDLE_MAGIC) return SERIALIZE_ERR_MAGIC;
+    if (bundle_read_be32(data + 4) != LENO_BUNDLE_VERSION) return SERIALIZE_ERR_VERSION;
+    if (bundle_read_be32(data + 8) != LENO_BIN_VERSION) return SERIALIZE_ERR_VERSION;
+    if (bundle_read_be32(data + 12) != LENO_MODULE_ABI_VERSION) return SERIALIZE_ERR_VERSION;
+    return SERIALIZE_OK;
+}
+
+// 给本包内所有模块的 source_path 加 `bundle://<id>/` 前缀：
+//   避免与宿主程序已加载的同名模块（如两处都編了 songrow.leno）在 loaded_modules 相撞 ✗
+static void bundle_namespace_module_paths(const char* path) {
+    uint64_t h = serialize_source_hash(path ? path : "bundle", path ? strlen(path) : 6);
+    char prefix[64];
+    snprintf(prefix, sizeof(prefix), "bundle://%08llx/", (unsigned long long)(h & 0xFFFFFFFFu));
+    int n = loaded_modules_get_count();
+    for (int i = 0; i < n; i++) {
+        ObjModule* m = loaded_modules_get(i);
+        if (!m || !m->source_path || !m->source_path[0]) continue;
+        if (strncmp(m->source_path, "bundle://", 9) == 0) continue;
+        size_t plen = strlen(prefix);
+        size_t olen = strlen(m->source_path);
+        char* np = (char*)malloc(plen + olen + 1);
+        if (!np) continue;
+        memcpy(np, prefix, plen);
+        memcpy(np + plen, m->source_path, olen + 1);
+        free(m->source_path);
+        m->source_path = np;
+    }
+}
+
+SerializeResult module_bundle_serialize(const char* path, ObjModule* mod) {
+    if (!path || !mod) return SERIALIZE_ERR_FILE;
+    dce_set_active(0);
+    clear_serialized_modules();
+    bundle_namespace_module_paths(path);
+
+    WriteBuffer wb_body;
+    wb_init(&wb_body);
+    if (!serialize_constant(&wb_body, val_obj((Object*)mod))) {
+        wb_free(&wb_body);
+        return SERIALIZE_ERR_FORMAT;
+    }
+
+    WriteBuffer wb;
+    wb_init(&wb);
+    wb_write_u32(&wb, LENO_BUNDLE_MAGIC);
+    wb_write_u32(&wb, LENO_BUNDLE_VERSION);
+    wb_write_u32(&wb, LENO_BIN_VERSION);
+    wb_write_u32(&wb, LENO_MODULE_ABI_VERSION);
+    wb_write(&wb, wb_body.data, wb_body.size);
+    wb_free(&wb_body);
+
+    FILE* file = leno_fopen(path, "wb");
+    if (!file) {
+        wb_free(&wb);
+        return SERIALIZE_ERR_FILE;
+    }
+    size_t total = wb.size;
+    size_t written = fwrite(wb.data, 1, total, file);
+    fclose(file);
+    wb_free(&wb);
+    if (written != total) return SERIALIZE_ERR_WRITE;
+    return SERIALIZE_OK;
+}
+
+SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t size) {
+    SerializeResult hr = bundle_check_header(data, size);
+    if (hr != SERIALIZE_OK) return hr;
+    DeserializeCtx ctx;
+    ctx.data = (uint8_t*)data;
+    ctx.size = size;
+    ctx.pos = BUNDLE_HEADER_SIZE;
+    ctx.in_refs = NULL;
+    ctx.in_ref_count = 0;
+    ctx.in_ref_cap = 0;
+    ctx_intern_reset(&ctx);
+    Value val;
+    g_bundle_verify_only = 1;
+    int ok = deserialize_constant(&ctx, &val);
+    g_bundle_verify_only = 0;
+    ctx_intern_free(&ctx);
+    if (!ok) return SERIALIZE_ERR_FORMAT;
+    if (!val_is_obj(val) || val_as_obj(val)->type != OBJ_MODULE) return SERIALIZE_ERR_FORMAT;
+    return SERIALIZE_OK;
+}
+
+SerializeResult module_bundle_deserialize_from_memory(const uint8_t* data, size_t size,
+                                                      ObjModule** out_mod) {
+    if (!out_mod) return SERIALIZE_ERR_FORMAT;
+    *out_mod = NULL;
+    SerializeResult hr = bundle_check_header(data, size);
+    if (hr != SERIALIZE_OK) return hr;
+    DeserializeCtx ctx;
+    ctx.data = (uint8_t*)data;
+    ctx.size = size;
+    ctx.pos = BUNDLE_HEADER_SIZE;
+    ctx.in_refs = NULL;
+    ctx.in_ref_count = 0;
+    ctx.in_ref_cap = 0;
+    ctx_intern_reset(&ctx);
+    Value val;
+    if (!deserialize_constant(&ctx, &val)) {
+        ctx_intern_free(&ctx);
+        return SERIALIZE_ERR_FORMAT;
+    }
+    ctx_intern_free(&ctx);
+    if (!val_is_obj(val) || val_as_obj(val)->type != OBJ_MODULE) return SERIALIZE_ERR_FORMAT;
+    ObjModule* mod = (ObjModule*)val_as_obj(val);
+    // 修复模块指针 + 注册 struct/face/cstruct/enum 定义 + 初始化 native_imports（同 .lenomc ✓）
+    fix_single_module(mod);
+    *out_mod = mod;
+    return SERIALIZE_OK;
+}
+
+SerializeResult module_bundle_deserialize(const char* path, ObjModule** out_mod) {
+    if (!path || !out_mod) return SERIALIZE_ERR_FILE;
+    *out_mod = NULL;
+    FILE* file = leno_fopen(path, "rb");
+    if (!file) return SERIALIZE_ERR_FILE;
+    fseek(file, 0, SEEK_END);
+    long sz = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    if (sz < BUNDLE_HEADER_SIZE) {
+        fclose(file);
+        return SERIALIZE_ERR_FORMAT;
+    }
+    uint8_t* data = (uint8_t*)malloc((size_t)sz);
+    if (!data) {
+        fclose(file);
+        return SERIALIZE_ERR_MEMORY;
+    }
+    size_t rd = fread(data, 1, (size_t)sz, file);
+    fclose(file);
+    if (rd != (size_t)sz) {
+        free(data);
+        return SERIALIZE_ERR_READ;
+    }
+    SerializeResult r = module_bundle_deserialize_from_memory(data, (size_t)sz, out_mod);
+    free(data);
+    return r;
+}
+
+char* serialize_get_module_path(const char* source_path) {
+    if (!source_path) return NULL;
+    size_t len = strlen(source_path);
+    const char* ext = strrchr(source_path, '.');
+    char* out;
+    if (ext && (strcmp(ext, ".leno") == 0 || strcmp(ext, ".lenm") == 0 || strcmp(ext, ".lenb") == 0)) {
+        size_t base_len = (size_t)(ext - source_path);
+        out = (char*)malloc(base_len + strlen(LENO_BUNDLE_EXT) + 1);
+        if (!out) return NULL;
+        memcpy(out, source_path, base_len);
+        strcpy(out + base_len, LENO_BUNDLE_EXT);
+    } else {
+        out = (char*)malloc(len + strlen(LENO_BUNDLE_EXT) + 1);
+        if (!out) return NULL;
+        strcpy(out, source_path);
+        strcat(out, LENO_BUNDLE_EXT);
+    }
+    return out;
 }

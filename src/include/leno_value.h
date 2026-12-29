@@ -1976,6 +1976,11 @@ int def_owner_conflict(const char* kind, const char* name,
 // NULL 安全的字符串相等（跨模块同名形状比对用，四张定义表共用；实现见 object_struct.c）
 int def_str_eq(const char* a, const char* b);
 
+// ★ 2026-12-30：动态模块包（bundle:// 路径）里的类型是**隔离副本** —— 与宿主同名类型
+//   共存（不覆盖、不报跨模块同名冲突）；运行期类型查找按 owner 限定优先（OP_GET_STRUCT_DEF
+//   的第 ①/② 级），所以两份各用各的 ✓ 实现见 object_struct.c。
+int def_owner_is_bundle(ObjModule* owner);
+
 // ============================================================================
 // face 定义管理
 // ============================================================================

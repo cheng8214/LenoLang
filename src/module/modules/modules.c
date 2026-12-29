@@ -1,0 +1,368 @@
+// modules —— 运行期动态加载模块包（.lenm / .lenb 模块包）—— ★ 2026-12-30
+// ============================================================================
+// 为什么要有
+// ----------------------------------------------------------------------------
+// 此前所有 import 都是编译期静态解析的：要替换某个模块只能重新编译/打包整个程序。
+// 本模块把「加载一个已编译模块包 → 初始化它 → 按名字调它的导出函数」开放出来：
+//   · 插件/热更新（如 LenoMusic 音源包）：发一个小 .lenm 就能换实现，主程序不重发；
+//   · LenoIDE 插件、用户脚本扩展同理。
+//
+// API（全部是动态调用，编译期不知道导出名 ⇒ 运行时查 exports 表）
+// ----------------------------------------------------------------------------
+//   modules.load_bytes(string data)            → any（模块句柄）
+//   modules.load_file(string path)             → any
+//   modules.verify(string data)                → bool（只校验格式/版本/字节码，不注册不执行）
+//   modules.call(any mod, string name, Array[any] args) → any
+//   modules.has(any mod, string name)          → bool
+//   modules.exports(any mod)                   → Array[string]
+//   modules.abi()                              → int
+//
+// 设计边界
+// ----------------------------------------------------------------------------
+// · 模块包格式见 leno_serialize.h（LENM 头 + CONST_TAG_MODULE body），反序列化复用现有
+//   代码并强制走 bytecode_verify（坏字节码在 chunk 反序列化阶段就被拒）✓
+// · 加载/初始化必须在**主线程**（init_chunk 走 vm_run_chunk，内部使用全局 vm）；
+//   加载完成后的 modules.call 可在任意线程调用（worker 线程很常见）✓
+// · 同一份字节（按 FNV-1a 64 哈希）重复 load 直接返回已加载模块，不会重复反序列化 ✓
+// · 跨模块 ABI：LENO_MODULE_ABI_VERSION 变化 ⇒ 旧 .lenm 一律拒载（fail-closed）；
+//   LENO_BIN_VERSION 变化同理（字节码/序列化格式变了必须重编 ✓）。
+// ============================================================================
+
+#include "include/native.h"
+#include "include/leno_value.h"
+#include "include/leno_vm.h"
+#include "include/leno_serialize.h"
+#include "include/platform.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern VM vm;   // 主 VM（modules.load_* 只允许在主线程执行，见 vm_ensure_module_initialized）
+
+// ---------------- 已加载模块包缓存（按内容哈希） ----------------
+#define MAX_LOADED_BUNDLES 16
+typedef struct {
+    uint64_t hash;
+    ObjModule* mod;
+} LoadedBundle;
+static LoadedBundle g_bundles[MAX_LOADED_BUNDLES];
+static int g_bundle_count = 0;
+
+static uint64_t fnv1a64(const unsigned char* data, size_t len) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static ObjModule* find_cached_bundle(uint64_t hash) {
+    for (int i = 0; i < g_bundle_count; i++) {
+        if (g_bundles[i].hash == hash) return g_bundles[i].mod;
+    }
+    return NULL;
+}
+
+static void remember_bundle(uint64_t hash, ObjModule* mod) {
+    if (g_bundle_count >= MAX_LOADED_BUNDLES) return;
+    g_bundles[g_bundle_count].hash = hash;
+    g_bundles[g_bundle_count].mod = mod;
+    g_bundle_count++;
+}
+
+static void bundle_error_text(SerializeResult r, char* out, size_t osz) {
+    const char* base = "模块包格式错误";
+    switch (r) {
+        case SERIALIZE_ERR_FILE:    base = "文件打不开"; break;
+        case SERIALIZE_ERR_MAGIC:   base = "不是有效的模块包（魔数不符）"; break;
+        case SERIALIZE_ERR_VERSION: base = "模块包版本/ABI 与当前运行时不一致（请重编）"; break;
+        case SERIALIZE_ERR_FORMAT:  base = "模块包结构损坏"; break;
+        case SERIALIZE_ERR_MEMORY:  base = "内存不足"; break;
+        case SERIALIZE_ERR_READ:    base = "读取文件失败"; break;
+        default: break;
+    }
+    const char* v = serialize_last_verify_error();
+    if (v && v[0]) {
+        snprintf(out, osz, "%s（%s）", base, v);
+    } else {
+        snprintf(out, osz, "%s", base);
+    }
+}
+
+// 核心：反序列化 + 初始化（返回 NULL 时异常已抛）
+static ObjModule* load_bundle_bytes(const unsigned char* data, size_t size, const char* who) {
+    uint64_t hash = fnv1a64(data, size);
+    ObjModule* cached = find_cached_bundle(hash);
+    if (cached) return cached;
+
+    ObjModule* mod = NULL;
+    SerializeResult r = module_bundle_deserialize_from_memory(data, size, &mod);
+    if (r != SERIALIZE_OK || !mod) {
+        char msg[512];
+        char detail[320];
+        bundle_error_text(r != SERIALIZE_OK ? r : SERIALIZE_ERR_FORMAT, detail, sizeof(detail));
+        snprintf(msg, sizeof(msg), "%s: %s", who, detail);
+        native_throw_error(msg);
+        return NULL;
+    }
+    if (vm_ensure_module_initialized(mod) != 0) {
+        // 初始化异常已挂在当前 VM 上（native_throw_error / 运行期异常）
+        return NULL;
+    }
+    remember_bundle(hash, mod);
+    return mod;
+}
+
+static int as_binary_string(Value v, const char** chars, int* len) {
+    if (!val_is_obj(v) || val_as_obj(v)->type != OBJ_STRING) return 0;
+    ObjString* s = (ObjString*)val_as_obj(v);
+    *chars = s->chars;
+    *len = s->len;
+    return 1;
+}
+
+// modules.load_bytes(data) -> 模块句柄（any）
+static Value modules_load_bytes_func(int argc, Value* args) {
+    (void)argc;
+    const char* chars = NULL;
+    int len = 0;
+    if (!as_binary_string(args[0], &chars, &len)) {
+        native_throw_error("modules.load_bytes: 需要字节串参数");
+        return val_null();
+    }
+    if (current_exec_vm && current_exec_vm != &vm) {
+        native_throw_error("modules.load_bytes: 只能在主线程加载模块包");
+        return val_null();
+    }
+    ObjModule* mod = load_bundle_bytes((const unsigned char*)chars, (size_t)len, "modules.load_bytes");
+    if (!mod) return val_null();
+    return val_obj((Object*)mod);
+}
+
+// modules.load_file(path) -> 模块句柄（any）
+static Value modules_load_file_func(int argc, Value* args) {
+    (void)argc;
+    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_STRING) {
+        native_throw_error("modules.load_file: 需要文件路径字符串");
+        return val_null();
+    }
+    const char* path = ((ObjString*)val_as_obj(args[0]))->chars;
+    if (current_exec_vm && current_exec_vm != &vm) {
+        native_throw_error("modules.load_file: 只能在主线程加载模块包");
+        return val_null();
+    }
+#ifdef _WIN32
+    wchar_t* wp = utf8_to_utf16(path);
+    if (!wp) {
+        native_throw_error("modules.load_file: 路径编码转换失败");
+        return val_null();
+    }
+    FILE* f = _wfopen(wp, L"rb");
+    free(wp);
+#else
+    FILE* f = fopen(path, "rb");
+#endif
+    if (!f) {
+        native_throw_error("modules.load_file: 文件打不开");
+        return val_null();
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) {
+        fclose(f);
+        native_throw_error("modules.load_file: 文件大小无效");
+        return val_null();
+    }
+    unsigned char* buf = (unsigned char*)malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        native_throw_error("modules.load_file: 内存不足");
+        return val_null();
+    }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (rd != (size_t)sz) {
+        free(buf);
+        native_throw_error("modules.load_file: 读取文件不完整");
+        return val_null();
+    }
+    ObjModule* mod = load_bundle_bytes(buf, (size_t)sz, "modules.load_file");
+    free(buf);
+    if (!mod) return val_null();
+    return val_obj((Object*)mod);
+}
+
+// modules.verify(data) -> bool
+static Value modules_verify_func(int argc, Value* args) {
+    (void)argc;
+    const char* chars = NULL;
+    int len = 0;
+    if (!as_binary_string(args[0], &chars, &len)) {
+        native_throw_error("modules.verify: 需要字节串参数");
+        return val_bool(false);
+    }
+    SerializeResult r = module_bundle_verify_from_memory((const uint8_t*)chars, (size_t)len);
+    return val_bool(r == SERIALIZE_OK);
+}
+
+// 取模块对象（不是模块 ⇒ 抛错返回 NULL）
+static ObjModule* as_module(Value v, const char* who) {
+    if (!val_is_obj(v) || val_as_obj(v)->type != OBJ_MODULE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "%s: 参数不是模块句柄（请用 modules.load_* 的返回值）", who);
+        native_throw_error(msg);
+        return NULL;
+    }
+    return (ObjModule*)val_as_obj(v);
+}
+
+// modules.call(mod, name, args) -> any
+static Value modules_call_func(int argc, Value* args) {
+    (void)argc;
+    ObjModule* mod = as_module(args[0], "modules.call");
+    if (!mod) return val_null();
+    if (!val_is_obj(args[1]) || val_as_obj(args[1])->type != OBJ_STRING) {
+        native_throw_error("modules.call: 第 2 个参数需要字符串（导出名）");
+        return val_null();
+    }
+    const char* name = ((ObjString*)val_as_obj(args[1]))->chars;
+
+    int nargs = 0;
+    Value* argv = NULL;
+    if (val_is_obj(args[2])) {
+        if (val_as_obj(args[2])->type != OBJ_ARRAY) {
+            native_throw_error("modules.call: 第 3 个参数需要 Array（实参列表）");
+            return val_null();
+        }
+        ObjArray* arr = (ObjArray*)val_as_obj(args[2]);
+        nargs = arr->count;
+        if (nargs > 0) {
+            argv = (Value*)malloc(sizeof(Value) * (size_t)nargs);
+            if (!argv) {
+                native_throw_error("modules.call: 内存不足");
+                return val_null();
+            }
+            for (int i = 0; i < nargs; i++) argv[i] = arr->elements[i];
+        }
+    }
+
+    Value out = val_null();
+    int ok = vm_call_module_export(mod, name, nargs, argv, &out);
+    free(argv);
+    if (!ok) return val_null();   // 异常已挂起，由原生边界统一派发
+    return out;
+}
+
+// 查导出值（要求模块已初始化；找不到返回 null）
+static Value module_export_value(ObjModule* mod, const char* name) {
+    if (vm_ensure_module_initialized(mod) != 0) return val_null();
+    ObjString* key = str_copy(name, (int)strlen(name));
+    if (!key) return val_null();
+    Value kv = val_obj((Object*)key);
+    gc_push_root(&kv);
+    Value v = dict_get(mod->exports, kv);
+    gc_pop_root();
+    return v;
+}
+
+// modules.get(mod, name) -> any（读导出值：常量/变量/函数值；不存在给 null）
+static Value modules_get_func(int argc, Value* args) {
+    (void)argc;
+    ObjModule* mod = as_module(args[0], "modules.get");
+    if (!mod) return val_null();
+    if (!val_is_obj(args[1]) || val_as_obj(args[1])->type != OBJ_STRING) {
+        native_throw_error("modules.get: 第 2 个参数需要字符串（导出名）");
+        return val_null();
+    }
+    const char* name = ((ObjString*)val_as_obj(args[1]))->chars;
+    Value v = module_export_value(mod, name);
+    if ((current_exec_vm ? current_exec_vm : &vm)->has_exception) return val_null();
+    return v;
+}
+
+// modules.has(mod, name) -> bool
+static Value modules_has_func(int argc, Value* args) {
+    (void)argc;
+    ObjModule* mod = as_module(args[0], "modules.has");
+    if (!mod) return val_bool(false);
+    if (!val_is_obj(args[1]) || val_as_obj(args[1])->type != OBJ_STRING) {
+        native_throw_error("modules.has: 第 2 个参数需要字符串（导出名）");
+        return val_bool(false);
+    }
+    const char* name = ((ObjString*)val_as_obj(args[1]))->chars;
+    Value v = module_export_value(mod, name);
+    if ((current_exec_vm ? current_exec_vm : &vm)->has_exception) return val_bool(false);
+    return val_bool(!val_is_null(v));
+}
+
+// 往数组尾部追加（写屏障与 object_array.c 同口径 ✓）
+static void mb_arr_push(ObjArray* arr, Value v) {
+    if (arr->count >= arr->capacity) {
+        if (!arr_grow(arr)) return;
+    }
+    arr->elements[arr->count++] = v;
+    gc_write_barrier((Object*)arr, v);
+}
+
+// modules.exports(mod) -> Array[string]
+static Value modules_exports_func(int argc, Value* args) {
+    (void)argc;
+    ObjModule* mod = as_module(args[0], "modules.exports");
+    if (!mod) return val_null();
+    if (vm_ensure_module_initialized(mod) != 0) return val_null();
+
+    ObjArray* arr = arr_new(8);
+    if (!arr) {
+        native_throw_error("modules.exports: 内存不足");
+        return val_null();
+    }
+    Value av = val_obj((Object*)arr);
+    gc_push_root(&av);
+    ObjDict* d = mod->exports;
+    if (d) {
+        for (int i = 0; i < d->order_count; i++) {
+            Value key = d->order[i];
+            if (val_is_null(key)) continue;
+            if (val_is_null(dict_get(d, key))) continue;   // 未补填占位（初始化未完成/非导出）
+            if (val_is_obj(key) && val_as_obj(key)->type == OBJ_STRING) {
+                ObjString* s = (ObjString*)val_as_obj(key);
+                ObjString* cp = str_new(s->chars, s->len);
+                if (cp) mb_arr_push(arr, val_obj((Object*)cp));
+            }
+        }
+    }
+    gc_pop_root();
+    return av;
+}
+
+// modules.abi() -> int
+static Value modules_abi_func(int argc, Value* args) {
+    (void)argc; (void)args;
+    return val_int(LENO_MODULE_ABI_VERSION);
+}
+
+void modules_init_module(void) {
+    TypeKind str_t[] = { TYPE_STRING };
+    TypeKind any_t[] = { TYPE_ANY };
+    TypeKind any_str_t[] = { TYPE_ANY, TYPE_STRING };
+    TypeKind call_t[] = { TYPE_ANY, TYPE_STRING, TYPE_ANY };
+
+    native_register_module_method("modules", "load_bytes", modules_load_bytes_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(str_t));
+    native_register_module_method("modules", "load_file", modules_load_file_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(str_t));
+    native_register_module_method("modules", "verify", modules_verify_func,
+                                  &NATIVE_T_BOOL, NATIVE_FIXED(str_t));
+    native_register_module_method("modules", "call", modules_call_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(call_t));
+    native_register_module_method("modules", "get", modules_get_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(any_str_t));
+    native_register_module_method("modules", "has", modules_has_func,
+                                  &NATIVE_T_BOOL, NATIVE_FIXED(any_str_t));
+    native_register_module_method("modules", "exports", modules_exports_func,
+                                  &NATIVE_T_ARR_STRING, NATIVE_FIXED(any_t));
+    native_register_module_method("modules", "abi", modules_abi_func,
+                                  &NATIVE_T_INT, NATIVE_FIXED_NONE(0));
+}

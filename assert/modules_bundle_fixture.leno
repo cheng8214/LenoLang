@@ -1,0 +1,38 @@
+// modules_bundle_fixture.leno —— test_modules_load 的被测模块包源码
+import strings
+import "./modules_bundle_dep.leno" as dep
+
+export const int ANSWER = 42
+
+var hits = 0
+
+struct Pair {
+    int a = 0
+    int b = 0
+}
+
+export func add(int a, int b): int {
+    return a + b
+}
+
+export func call_dep(int x): int {
+    return dep.triple(x)
+}
+
+export func pair_sum(): int {
+    Pair p = new Pair(a = 3, b = 4)
+    return p.a + p.b
+}
+
+export func bump(): int {
+    hits = hits + 1
+    return hits
+}
+
+export func upper(string s): string {
+    return strings.to_upper(s)
+}
+
+export func dep_tag(): string {
+    return dep.DEP_TAG
+}

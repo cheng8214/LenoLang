@@ -214,6 +214,14 @@ int def_str_eq(const char* a, const char* b) {
     return strcmp(a, b) == 0;
 }
 
+// ★ 2026-12-30：动态模块包（.lenm）里的模块在加载时 source_path 统一加了 "bundle://" 前缀
+//   （见 serialize.c 的 bundle_namespace_module_paths）。它们的类型定义是**隔离副本**，
+//   与宿主同名类型共存：不覆盖宿主、也不报跨模块同名冲突（owner 限定查找能各自取回 ✓）。
+int def_owner_is_bundle(ObjModule* owner) {
+    if (!owner || !owner->source_path) return 0;
+    return strncmp(owner->source_path, "bundle://", 9) == 0;
+}
+
 // 两个 struct 定义的"形状"是否一致（跨模块同名时判断覆盖是否无害）
 //
 // ⚠ "形状一致"**不等于**"行为一致"：方法体 / 构造函数体 / impl 实现都不在形状里
@@ -341,6 +349,10 @@ void struct_def_register(ObjStructDef* def) {
     //    而那些点一旦拿错，当前的响亮报错就是兜底。故这里**不能**直接丢弃新定义。
     for (int i = sd_hash_first(def->name); i >= 0; i = sd_hash_next_same(i, def->name)) {
         ObjStructDef* old = struct_def_table[i];
+        // ★ 2026-12-30：动态模块包的类型是隔离副本 ⇒ 与宿主同名类型共存（不覆盖、不报错）✓
+        if (def_owner_is_bundle(old->owner) || def_owner_is_bundle(def->owner)) {
+            break;   // 走末尾 append：两份都在表里，owner 限定查找各取各的 ✓
+        }
         if (def_owner_conflict("struct", def->name, old->owner, def->owner,
                                struct_def_same_shape(old, def))) {
             break;   // 已报错 ⇒ 让两份共存：跳出循环走末尾 append
@@ -682,21 +694,25 @@ void enum_def_register(ObjEnumDef* def) {
 
     // 检查是否已存在同名 enum
     for (int i = 0; i < enum_def_count; i++) {
-        if (strcmp(enum_def_table[i]->name, def->name) == 0) {
-            // 跨模块同名：拦住，别覆盖（否则就是 S2 那个静默错值）
-            if (def_owner_conflict("enum", def->name,
-                                   enum_def_table[i]->owner, def->owner,
-                                   enum_def_same_shape(enum_def_table[i], def))) {
-                return;
-            }
-            // 覆盖旧定义：**不要**把旧定义的成员置 NULL —— 旧定义对象仍由 GC 管理，
-            // gc_free_all/sweep 会负责释放这些成员；置 NULL 只会让那次释放被跳过 ⇒ 泄漏。
-            ObjEnumDef* old_def = enum_def_table[i];
-            if (old_def == def) return;   // 同一对象重复注册：空操作
-
+        if (strcmp(enum_def_table[i]->name, def->name) != 0) continue;
+        ObjEnumDef* old_def = enum_def_table[i];
+        // 同一来源：覆盖/空操作
+        if (old_def->owner == def->owner) {
+            if (old_def == def) return;
             enum_def_table[i] = def;
             return;
         }
+        // ★ 2026-12-30：动态模块包的类型是隔离副本 ⇒ 与宿主同名类型共存（跳过，末尾 append）✓
+        if (def_owner_is_bundle(old_def->owner) || def_owner_is_bundle(def->owner)) continue;
+        // 跨模块同名：拦住，别覆盖（否则就是 S2 那个静默错值）
+        if (def_owner_conflict("enum", def->name, old_def->owner, def->owner,
+                               enum_def_same_shape(old_def, def))) {
+            return;
+        }
+        // 覆盖旧定义：**不要**把旧定义的成员置 NULL —— 旧定义对象仍由 GC 管理，
+        // gc_free_all/sweep 会负责释放这些成员；置 NULL 只会让那次释放被跳过 ⇒ 泄漏。
+        enum_def_table[i] = def;
+        return;
     }
 
     enum_def_table[enum_def_count++] = def;

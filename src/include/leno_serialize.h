@@ -723,6 +723,38 @@ int serialize_is_binary_file(const char* path);
 // 返回值需要调用者 free
 char* serialize_get_bin_path(const char* source_path);
 
+// ============================================================================
+// 可加载模块包（.lenm）—— ★ 2026-12-30 运行时动态加载外部模块
+// ----------------------------------------------------------------------------
+// 文件布局: Header (16 bytes) + body
+//   Magic:   "LENM" (u32)
+//   Version: 模块包格式版本（LENO_BUNDLE_VERSION）
+//   BinVer:  对应 LENO_BIN_VERSION（字节码/序列化格式，变则重编）
+//   AbiVer:  对应 LENO_MODULE_ABI_VERSION（模块调用约定/初始化行为）
+//   body:    serialize_constant 写出的一个完整 CONST_TAG_MODULE（依赖模块递归内联 ✓）
+//
+// 为什么复用 `CONST_TAG_MODULE` 序列化：它已覆盖 globals / exports / native_imports /
+//   init_chunk / export_mappings / use_reexport，且 METHOD 的 module 指针由
+//   fix_single_module 统一修复 ⇒ 模块包与入口 .lenb 共用同一份反序列化代码 ✓
+// 注意：打包时会给模块 source_path 加 `bundle://<id>/` 前缀，避免与宿主程序里
+//   同名模块（同源文件路径）在 loaded_modules 里相撞 ✓
+// ============================================================================
+#define LENO_BUNDLE_MAGIC       0x4D4E454C   // "LENM" little-endian
+#define LENO_BUNDLE_VERSION     0x00000001
+#define LENO_MODULE_ABI_VERSION 1
+#define LENO_BUNDLE_EXT         ".lenm"
+
+// 把模块（连同内联依赖）序列化为 .lenm 模块包
+SerializeResult module_bundle_serialize(const char* path, ObjModule* mod);
+// 从内存 / 文件反序列化模块包（含 ABI / 版本校验 + fix_single_module）
+SerializeResult module_bundle_deserialize_from_memory(const uint8_t* data, size_t size,
+                                                      ObjModule** out_mod);
+SerializeResult module_bundle_deserialize(const char* path, ObjModule** out_mod);
+// 只校验模块包能否被本 VM 加载（不注册定义、不初始化模块；modules.verify 用）
+SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t size);
+// .leno → .lenm 路径（与 serialize_get_bin_path 同规则）
+char* serialize_get_module_path(const char* source_path);
+
 // 检查 .lenb 缓存是否有效（存在且比源文件新）
 int serialize_cache_is_valid(const char* source_path, const char* bin_path);
 

@@ -203,6 +203,7 @@
 int debugMode = 0;
 static int pauseMode = 0;
 static int compileMode = 0;
+static int moduleMode = 0;   // ★ 2026-12-30：-m/--module 编译为可动态加载的模块包（.lenm）
 static int packMode = 0;
 static int checkMode = 0;   // --check：完整编译检查（parse + 语义 + codegen，含被 import 的模块），不产出 .lenb、不执行（B12；2026-10-20 修范围）
 static int initMode = 0;
@@ -339,6 +340,8 @@ static void printHelp(const char* program) {
     printf("  --debug           启用调试模式（输出字节码）\n");
     printf("  --debug-out <file> 字节码输出到指定文件（自动启用 --debug）\n");
     printf("  -c, --compile     编译为二进制文件（.lenb），不执行\n");
+    printf("  -m, --module      把模块编译为可动态加载的模块包（.lenm），不执行；\n");
+    printf("                    运行期用 modules.load_file/load_bytes 加载并 modules.call 调用\n");
     printf("  --check           完整编译检查（含被 import 的模块），不产出 .lenb，有错非零退出\n");
     printf("  --gc-stress[=N]   GC 压力模式：每 N 次分配强制回收一次（默认 64），并在每次回收后\n");
     printf("                    校验对象图（发现「活对象引用已释放对象」当场报 [GC-VERIFY] 并中止）\n");
@@ -1075,6 +1078,57 @@ static int ast_has_toplevel_export(Ast* root) {
     return 0;
 }
 
+// ============================================================================
+// ★ 2026-12-30：把模块文件编译为可动态加载的模块包（.lenm）
+// ----------------------------------------------------------------------------
+// 与普通 import 走完全相同的模块编译路径（load_module_file → compile_module_new），
+// 再把根模块（依赖以 CONST_TAG_MODULE 递归内联）序列化为模块包 ✓
+// 运行期由 `modules.load_file / load_bytes` 加载并 `modules.call` 调用。
+// ============================================================================
+int lenolang_compile_module(const char* source_path, const char* output_path) {
+    error_clear();
+    warning_clear();
+    module_symbol_table_reset_scan_stack();
+    check_ambiguous_modules();
+    module_symbol_table_reset_memo();
+    module_ast_exports_cache_clear();
+
+    gc_init();
+    vm_init();
+
+    char abs_buf[MAX_PATH_LEN];
+    const char* abs_path = source_path;
+#ifdef _WIN32
+    if (_fullpath(abs_buf, source_path, MAX_PATH_LEN)) abs_path = abs_buf;
+#else
+    if (realpath(source_path, abs_buf)) abs_path = abs_buf;
+#endif
+    error_set_filename(abs_path);
+
+    // 模块包要求自包含：不读 .lenomc 缓存（避免依赖模块状态/引用图与源码不一致）
+    int saved_cache = module_loader_is_cache_enabled();
+    module_loader_set_cache_enabled(0);
+
+    ObjModule* root = load_module_file(abs_path, NULL, NULL);
+    module_loader_set_cache_enabled(saved_cache);
+    if (!root || error_has_any()) {
+        error_print_all();
+        warning_print_all();
+        gc_free_all();
+        return -1;
+    }
+
+    SerializeResult sr = module_bundle_serialize(output_path, root);
+    if (sr != SERIALIZE_OK) {
+        fprintf(stderr, "写入模块包失败: %s (错误码: %d)\n", output_path, sr);
+        gc_free_all();
+        return -1;
+    }
+    printf("编译模块成功: %s -> %s\n", abs_path, output_path);
+    warning_print_all();
+    return 0;
+}
+
 // 编译源代码到二进制文件
 int lenolang_compile(const char* source, const char* output_path) {
     clock_t compile_t0 = clock();
@@ -1799,6 +1853,24 @@ int lenolang_run_file(const char* path) {
         int rc = lenolang_compile(source, path);
         free(source);
         return rc;
+    }
+
+    // 模块包模式（-m）：编译为可动态加载的 .lenm（★ 2026-12-30）
+    if (moduleMode) {
+        char* mod_path = serialize_get_module_path(path);
+        if (!mod_path) {
+            fprintf(stderr, "无法生成输出路径\n");
+            free(source);
+            return -1;
+        }
+        int result = lenolang_compile_module(path, mod_path);
+        free(source);
+        free(mod_path);
+        if (pauseMode) {
+            printf("\n按任意键继续...");
+            getchar();
+        }
+        return result;
     }
 
     // 编译模式：编译为 .lenb 文件
@@ -2670,6 +2742,10 @@ static int main_logic(int argc, char** argv) {
         } else if (strcmp(argv[i], "--compile") == 0 || strcmp(argv[i], "-c") == 0) {
             compileMode = 1;
             continue;
+        } else if (strcmp(argv[i], "--module") == 0 || strcmp(argv[i], "-m") == 0) {
+            // ★ 2026-12-30：编译为可动态加载的模块包（.lenm），运行期由 modules.load_* 加载
+            moduleMode = 1;
+            continue;
         } else if (strcmp(argv[i], "--check") == 0) {
             // 完整编译检查：parse + 语义 + codegen（**含被 import 的模块**），有错非零退出，
             //   **不写 .lenb**（B12）。
@@ -2824,6 +2900,7 @@ static int main_logic(int argc, char** argv) {
             // 跳过已被识别为选项的参数
             if (strcmp(argv[i], "--pause") == 0 || strcmp(argv[i], "--debug") == 0 ||
                 strcmp(argv[i], "--compile") == 0 || strcmp(argv[i], "-c") == 0 ||
+                strcmp(argv[i], "--module") == 0 || strcmp(argv[i], "-m") == 0 ||
                 strcmp(argv[i], "--pack") == 0 || strcmp(argv[i], "-p") == 0 ||
                 strcmp(argv[i], "--pack-dir") == 0 || strcmp(argv[i], "-o") == 0 ||
                 strcmp(argv[i], "--onefile") == 0 ||
@@ -2877,6 +2954,7 @@ static int main_logic(int argc, char** argv) {
             for (int i = file_arg_start; i < argc; i++) {
                 if (strcmp(argv[i], "--pause") == 0 || strcmp(argv[i], "--debug") == 0 ||
                         strcmp(argv[i], "--compile") == 0 || strcmp(argv[i], "-c") == 0 ||
+                strcmp(argv[i], "--module") == 0 || strcmp(argv[i], "-m") == 0 ||
                     strcmp(argv[i], "--pack") == 0 || strcmp(argv[i], "-p") == 0 ||
                     strcmp(argv[i], "--pack-dir") == 0 || strcmp(argv[i], "-o") == 0 ||
                     strcmp(argv[i], "--onefile") == 0 ||

@@ -1513,6 +1513,18 @@ int vm_call_value(Value callee, int arg_count, int line);
 bool vm_get_global(ObjString* name, Value* out);
 
 // ============================================================================
+// ★ 2026-12-30：动态模块（编号 .lenm / modules.*）运行期初始化与导出调用
+// ----------------------------------------------------------------------------
+// 初始化语义与 OP_INIT_LENOMODULE 完全一致（native_imports → init_chunk →
+// exports 补填 → slot_export_names 反查表 → use re-export）；必须在**主线程**
+// （current_exec_vm == &vm，正常由 modules.load_* 在启动时调用）执行。
+// 返回 0 成功；-1 失败（异常/错误已记录，调用方直接返回 null 让原生边界派发）。
+// ============================================================================
+int vm_ensure_module_initialized(ObjModule* module);
+// 调用模块导出函数：成功返回 1 且 *out 写入返回值；失败返回 0（异常待派发）
+int vm_call_module_export(ObjModule* module, const char* name, int argc, Value* argv, Value* out);
+
+// ============================================================================
 // 栈操作（static inline 供编译器内联优化）
 // ============================================================================
 

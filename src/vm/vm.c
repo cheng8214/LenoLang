@@ -2033,6 +2033,169 @@ int vm_call_value(Value callee, int arg_count, int line) {
     return (r == 0) ? 1 : 0;
 }
 
+// ============================================================================
+// ★ 2026-12-30：动态模块（.lenm / modules.*）初始化与导出调用
+// ----------------------------------------------------------------------------
+// 初始化逻辑与 OP_INIT_LENOMODULE（vminc/run/10_vars_module.inc）同口径 ——
+// 两边必须一起维护（native_imports → init_chunk → export_mappings 补填 →
+// slot_export_names 反查表 → use 再导出）。
+// ⚠ 只能在主 VM（current_exec_vm == &vm）上执行：init_chunk 走 `vm_run_chunk`，
+//   而 `vm_run_chunk` 内部 `vm_run()` 用的是全局 `vm`（参见 vminc/vm_init.inc）✓
+// ============================================================================
+int vm_ensure_module_initialized(ObjModule* module) {
+    if (!module) return -1;
+    if (module->initialized) return 0;
+    if (current_exec_vm && current_exec_vm != &vm) {
+        native_throw_error("动态模块只能在主线程加载初始化（modules.load_*）");
+        return -1;
+    }
+    VM* vm_ptr = current_exec_vm ? current_exec_vm : &vm;
+    module->initialized = 1;
+
+    // ① 模块依赖的原生模块
+    if (module->native_imports && module->native_import_count > 0) {
+        for (int i = 0; i < module->native_import_count; i++) {
+            if (native_init_module(module->native_imports[i]) != 0) {
+                char nmsg[256];
+                snprintf(nmsg, sizeof(nmsg), "未知的原生模块: %s", module->native_imports[i]);
+                native_throw_error(nmsg);
+                module->initialized = 0;
+                return -1;
+            }
+        }
+    }
+
+    // ② 执行模块初始化字节码（顶层语句 / OP_DEFINE_MODULE_FUNC 写 globals）
+    if (module->init_chunk) {
+        int saved_sp = vm_ptr->sp;
+        ModuleFrame* mod_frame = module_frame_new(module);
+        if (!mod_frame) {
+            native_throw_error("模块初始化: 无法创建模块帧");
+            return -1;
+        }
+        module_frame_enter(mod_frame);
+        int result = vm_run_chunk(module->init_chunk);
+        module_frame_exit();
+        free(mod_frame);
+        vm_stack_drop(vm_ptr, saved_sp);
+        if (result < 0) return -1;
+    }
+
+    // ③ 导出映射：把模块内全局变量/类型补进 exports（同 OP_INIT_LENOMODULE）
+    if (module->export_mappings && module->export_mapping_count > 0) {
+        for (int i = 0; i < module->export_mapping_count; i++) {
+            ExportGlobalMapping* mapping = &module->export_mappings[i];
+            ObjString* key = str_copy(mapping->name, (int)strlen(mapping->name));
+            Value current_val = dict_get(module->exports, val_obj((Object*)key));
+            if (val_is_null(current_val)) {
+                if (mapping->global_index >= 0 && mapping->global_index < module->global_count) {
+                    Value actual_val = module->globals[mapping->global_index];
+                    if (!val_is_null(actual_val)) {
+                        dict_set(module->exports, val_obj((Object*)key), actual_val);
+                    }
+                } else if (mapping->global_index == -2) {
+                    ObjStructDef* def = struct_def_find(mapping->name);
+                    if (def) {
+                        dict_set(module->exports, val_obj((Object*)key), val_obj((Object*)def));
+                    }
+                }
+            }
+        }
+    }
+
+    // ④ 槽位 → 导出名反查表（供 OP_SET_MODULE_VAR 同步 exports）
+    if (module->export_mappings && module->export_mapping_count > 0 &&
+        !module->slot_export_names) {
+        int cap = module->global_capacity > 0 ? module->global_capacity : module->global_count;
+        if (cap > 0) {
+            ObjString** names = (ObjString**)calloc((size_t)cap, sizeof(ObjString*));
+            if (names) {
+                for (int i = 0; i < module->export_mapping_count; i++) {
+                    int gi = module->export_mappings[i].global_index;
+                    const char* nm = module->export_mappings[i].name;
+                    if (gi < 0 || gi >= cap || !nm) continue;
+                    names[gi] = str_copy(nm, (int)strlen(nm));
+                }
+                module->slot_export_names = names;
+                module->slot_export_cap = cap;
+            }
+        }
+    }
+
+    // ⑤ use 再导出的类型
+    if (module->use_reexport_names && module->use_reexport_count > 0) {
+        for (int i = 0; i < module->use_reexport_count; i++) {
+            const char* name = module->use_reexport_names[i];
+            TypeKind kind = (TypeKind)module->use_reexport_kinds[i];
+            ObjString* key = str_copy(name, (int)strlen(name));
+            Value current_val = dict_get(module->exports, val_obj((Object*)key));
+            if (val_is_null(current_val)) {
+                if (kind == TYPE_ENUM) {
+                    ObjEnumDef* def = enum_def_find(name);
+                    if (def) dict_set(module->exports, val_obj((Object*)key), val_obj((Object*)def));
+                } else if (kind == TYPE_STRUCT) {
+                    ObjStructDef* def = struct_def_find(name);
+                    if (def) dict_set(module->exports, val_obj((Object*)key), val_obj((Object*)def));
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int vm_call_module_export(ObjModule* module, const char* name, int argc, Value* argv, Value* out) {
+    if (out) *out = val_null();
+    if (!module || !name) return 0;
+    if (vm_ensure_module_initialized(module) != 0) return 0;
+
+    ObjString* key = str_copy(name, (int)strlen(name));
+    if (!key) {
+        native_throw_error("modules.call: 内存不足");
+        return 0;
+    }
+    Value keyv = val_obj((Object*)key);
+    gc_push_root(&keyv);
+    Value fn = dict_get(module->exports, keyv);
+    gc_pop_root();
+
+    if (val_is_null(fn)) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "模块 '%s' 没有导出项 '%s'",
+                 module->name ? module->name : "?", name);
+        native_throw_error(msg);
+        return 0;
+    }
+    if (!val_is_obj(fn)) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "模块导出项 '%s' 不是可调用函数", name);
+        native_throw_error(msg);
+        return 0;
+    }
+    ObjType ft = val_as_obj(fn)->type;
+    if (ft != OBJ_CLOSURE && ft != OBJ_FUNCTION && ft != OBJ_NATIVE && ft != OBJ_BOUND_METHOD) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "模块导出项 '%s' 不是可调用函数", name);
+        native_throw_error(msg);
+        return 0;
+    }
+
+    VM* vm_ptr = current_exec_vm ? current_exec_vm : &vm;
+    int saved_sp = vm_ptr->sp;
+    int saved_frame_cnt = vm_ptr->frame_cnt;
+    for (int i = 0; i < argc; i++) {
+        vm_stack_push(vm_ptr, argv[i]);
+    }
+    vm_stack_push(vm_ptr, fn);
+    int ok = vm_call_value(fn, argc, native_get_current_line());
+    vm_ptr->sp = saved_sp;
+    if (!ok) {
+        vm_ptr->frame_cnt = saved_frame_cnt;
+        return 0;   // 异常挂起，由原生边界统一派发
+    }
+    if (out) *out = vm_ptr->last_return_value;
+    return 1;
+}
+
 int vm_run_coroutine_with_vm(ObjCoroutine* co, VM* vm_ptr) {
     // 直接使用传入的 VM 指针，不再使用宏
     if (!vm_ptr) {

@@ -1,0 +1,6 @@
+// modules_bundle_dep.leno —— test_modules_load 的依赖模块（验证模块包内联依赖 ✓）
+export const string DEP_TAG = "dep-ok"
+
+export func triple(int x): int {
+    return x * 3
+}

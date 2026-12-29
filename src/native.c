@@ -23,6 +23,9 @@ static const char* builtin_module_names[] = {
     // 2026-11-28：bytes —— 二进制缓冲的定宽读写（小端/大端）。取代各模块里手抄的
     //   `_u8/_u16/_u32`（越界口径三套并存：给 0 / 给 null / 抛错 ⇒ 统一成抛错）。
     "bytes",
+    // 2026-12-30：modules —— 运行期动态加载模块包（.lenm）与动态调用导出。
+    //   必须登记在这里，否则 parser 不认 `import modules`。
+    "modules",
     NULL
 };
 
@@ -53,6 +56,7 @@ extern void threads_init_module(void);
 extern void regexs_init_module(void);
 extern void reflect_init_module(void);
 extern void bytes_init_module(void);
+extern void modules_init_module(void);
 
 // 模块初始化函数映射表
 typedef void (*ModuleInitFunc)(void);
@@ -79,6 +83,7 @@ static ModuleInitEntry module_init_table[] = {
     {"regexs", regexs_init_module},
     {"reflect", reflect_init_module},
     {"bytes", bytes_init_module},
+    {"modules", modules_init_module},
     {NULL, NULL}
 };
 
@@ -689,6 +694,10 @@ void native_register_all_module_metas(void) {
     //   而这里恰恰是"要常量折叠/要参与算术前先用"的地方）
     extern void bytes_init_module(void);
     bytes_init_module();
+    // modules：编译期也要注册（语义层要知道 modules.load_bytes/file 返回 any、
+    //   modules.verify/has 返回 bool、modules.exports 返回 Array[string] ✓）
+    extern void modules_init_module(void);
+    modules_init_module();
 }
 
 // ============================================================================

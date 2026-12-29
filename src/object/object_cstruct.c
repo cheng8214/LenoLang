@@ -269,17 +269,22 @@ void cstruct_def_register(ObjCStructDef* def) {
     // 检查是否已存在同名结构体
     for (int i = 0; i < cstruct_def_count; i++) {
         if (strcmp(cstruct_def_table[i]->name, def->name) == 0) {
+            ObjCStructDef* old_def = cstruct_def_table[i];
+            if (old_def->owner == def->owner) {
+                if (old_def == def) return;
+                cstruct_def_table[i] = def;
+                return;
+            }
+            // ★ 2026-12-30：动态模块包的类型是隔离副本 ⇒ 与宿主同名类型共存（跳过）✓
+            if (def_owner_is_bundle(old_def->owner) || def_owner_is_bundle(def->owner)) continue;
             // 跨模块同名：拦住，别覆盖（否则就是 S2 那个静默错值）
             if (def_owner_conflict("cstruct", def->name,
-                                   cstruct_def_table[i]->owner, def->owner,
-                                   cstruct_def_same_shape(cstruct_def_table[i], def))) {
+                                   old_def->owner, def->owner,
+                                   cstruct_def_same_shape(old_def, def))) {
                 return;
             }
             // 覆盖旧定义：**不要**把旧定义的字段置 NULL —— 旧定义对象仍由 GC 管理，
             // gc_free_all/sweep 会负责释放这些字段；置 NULL 只会让那次释放被跳过 ⇒ 泄漏。
-            ObjCStructDef* old_def = cstruct_def_table[i];
-            if (old_def == def) return;   // 同一对象重复注册：空操作
-
             cstruct_def_table[i] = def;
             return;
         }

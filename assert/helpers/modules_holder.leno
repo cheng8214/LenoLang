@@ -1,0 +1,11 @@
+// modules_holder.leno — test_modules_load 用：模块级全局保存动态模块句柄，
+// 供工作线程通过 holder 函数读取（跨线程不能直接传 OBJ_MODULE 参数）
+var g_mod = null
+
+export func setmod(any m) {
+    g_mod = m
+}
+
+export func getmod(): any {
+    return g_mod
+}
