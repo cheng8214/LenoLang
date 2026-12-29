@@ -9,6 +9,24 @@ import files
 // 注意：curl_easy_setopt 是变参函数，不支持在 clib 中声明
 //       改用 ffi.call_int / ffi.call_ptr 等运行时调用
 //       其他非变参函数可以用 clib 声明
+clib curlcollect {
+    i32 l3_curl_perform_collect(Ptr h)
+    i32 l3_curl_last_body(Ptr out, i32 cap)
+    i32 l3_curl_last_headers(Ptr out, i32 cap)
+}
+curlcollect g_collect = null
+bool g_collect_tried = false
+func collect(): curlcollect {
+    if g_collect != null or g_collect_tried { return g_collect }
+    g_collect_tried = true
+    if _os() != "macos" { return null }
+    try { g_collect = ffi.load("../../LenoSDL3/lib/mac/sdl3_native.dylib") } catch e {
+        try { g_collect = ffi.load("../MacOS/sdl3_native.dylib") } catch e2 {
+            try { g_collect = ffi.load("sdl3_native.dylib") } catch e3 { g_collect = null }
+        }
+    }
+    return g_collect
+}
 clib curl {
     // ==================== Easy 接口 ====================
     Ptr[u8] curl_easy_init()
@@ -566,7 +584,8 @@ export func perform(Ptr[u8] handle): int {
         print("[curl] version=" + _str(l.curl_version()))
     }
     // ⚠ 不要把 `ffi.call_int(...)` 直接写在 `return` 里：分两步返回，结果更稳。
-    int rc = ffi.call_int(l, "curl_easy_perform", handle)
+    curlcollect c = collect()
+    int rc = if c != null then c.l3_curl_perform_collect(handle) else ffi.call_int(l, "curl_easy_perform", handle)
     return rc
 }
 
@@ -675,4 +694,25 @@ export func mimeFileName(Ptr[u8] part, string name): int {
 // 指定 part 的 MIME 类型（不设时 libcurl 按文件名后缀猜）
 export func mimeType(Ptr[u8] part, string mimeType): int {
     return ffi.call_int(lib(), "curl_mime_type", part, mimeType)
+}
+
+export func lastBody(): string {
+    curlcollect c = collect()
+    if c == null { return "" }
+    Ptr[u8] buf = ffi.malloc(8388608)
+    int n = c.l3_curl_last_body(buf, 8388608)
+    string s = ""
+    if n > 0 { s = ffi.read_string_n(buf, 0, if n < 8388607 then n else 8388607) }
+    ffi.free(buf)
+    return s
+}
+export func lastHeaders(): string {
+    curlcollect c = collect()
+    if c == null { return "" }
+    Ptr[u8] buf = ffi.malloc(262144)
+    int n = c.l3_curl_last_headers(buf, 262144)
+    string s = ""
+    if n > 0 { s = ffi.read_string_n(buf, 0, if n < 262143 then n else 262143) }
+    ffi.free(buf)
+    return s
 }

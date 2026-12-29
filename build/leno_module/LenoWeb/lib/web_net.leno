@@ -271,7 +271,7 @@ export struct HttpClient {
         _hook = hook
         _Sink mySink = sink           // 非空局部引用 ⇒ 闭包捕获它（字段改了也不影响这个引用 ✓）
         _DataHook myHook = hook       // 同上：流式钩子也必须在造回调前拿到非空引用
-        writeCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
+        writeCb = (if _os() == "macos" then null else ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
             int total = size * nmemb
             // ★ 2026-12-20：已取消就立刻告诉 libcurl 停止（返回 != total ⇒ CURLE_WRITE_ERROR）。
             //   放在转交钩子之前，避免取消后还多发一片 delta。
@@ -297,17 +297,17 @@ export struct HttpClient {
                 return total
             }
             return _accAppendBody(_acc, data, total)
-        }, WriteCb)
+        }, WriteCb)) as Ptr[u8]
         // ★ 2026-12-20 反哺（LenoIDE AI 助手「停止生成」）：进度回调也捕获同一个 hook 容器，
         //   取消检查函数由 setCancelCheck() 事后写入也能被看到；未启用取消时 NOPROGRESS=1 不会调用它。
-        progressCb = ffi.callback(func(Ptr cp, int dlt, int dln, int ult, int uln): int {
+        progressCb = (if _os() == "macos" then null else ffi.callback(func(Ptr cp, int dlt, int dln, int ult, int uln): int {
             var cancelFn = myHook.cancelCheck
             if cancelFn != null and cancelFn() { return 1 }   // 非 0 = 中止传输
             return 0
-        }, ProgressCb)
-        headerCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
+        }, ProgressCb)) as Ptr[u8]
+        headerCb = (if _os() == "macos" then null else ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
             return _accAppendHeader(_acc, data, size * nmemb)
-        }, HeaderCb)
+        }, HeaderCb)) as Ptr[u8]
         // 设置默认选项
         core.setopt_int(handle, Opt.NOPROGRESS, 1)
         core.setopt_int(handle, Opt.FOLLOWLOCATION, 1)
@@ -661,8 +661,8 @@ export struct HttpClient {
         }
 
         // 设置写回调和 header 回调（闭包已捕获本客户端的 _acc）
-        core.setopt_ptr(handle, Opt.WRITEFUNCTION, writeCb)
-        core.setopt_ptr(handle, Opt.HEADERFUNCTION, headerCb)
+        if writeCb != null { core.setopt_ptr(handle, Opt.WRITEFUNCTION, writeCb) }
+        if headerCb != null { core.setopt_ptr(handle, Opt.HEADERFUNCTION, headerCb) }
         // ★ 2026-12-20：注册了取消检查才打开进度回调（NOPROGRESS=0）——
         //   libcurl 即使服务端迟迟不发数据也会周期性调用进度回调，停止请求不用等到超时。
         var hk = _hook
@@ -682,6 +682,12 @@ export struct HttpClient {
     // 执行 + 填充响应（所有请求路径共用；含字符集探测与转码）
     pri func _perform(Response resp): Response {
         int rc = core.perform(handle)
+        if _os() == "macos" and _acc.bodyBytes == 0 {
+            string nb = core.lastBody()
+            if nb != "" { _acc.bodyChunks.add(nb); _acc.bodyBytes = nb.byte_len() }
+            string nh = core.lastHeaders()
+            if nh != "" { _acc.headerChunks.add(nh) }
+        }
         resp.curlCode = rc
         if rc != Code.OK {
             resp.error = core.easyStrerror(rc)
@@ -726,8 +732,8 @@ export struct HttpClient {
         if method != "POST" {
             core.setopt_str(handle, Opt.CUSTOMREQUEST, method)
         }
-        core.setopt_ptr(handle, Opt.WRITEFUNCTION, writeCb)
-        core.setopt_ptr(handle, Opt.HEADERFUNCTION, headerCb)
+        if writeCb != null { core.setopt_ptr(handle, Opt.WRITEFUNCTION, writeCb) }
+        if headerCb != null { core.setopt_ptr(handle, Opt.HEADERFUNCTION, headerCb) }
 
         Ptr[u8] mime = core.mimeInit(handle)
         if mime == null {
@@ -1371,14 +1377,14 @@ func _startJob(Ptr[u8] multi, int index, string url, string ua, string proxy, in
     if j.handle == null { return j }
     _RespAcc acc = new _RespAcc()
     j.acc = acc
-    j.writeCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
+    j.writeCb = (if _os() == "macos" then null else ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
         return _accAppendBody(acc, data, size * nmemb)
-    }, WriteCb)
-    j.headerCb = ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
+    }, WriteCb)) as Ptr[u8]
+    j.headerCb = (if _os() == "macos" then null else ffi.callback(func(Ptr data, int size, int nmemb, Ptr ud): int {
         return _accAppendHeader(acc, data, size * nmemb)
-    }, HeaderCb)
-    core.setopt_ptr(j.handle, Opt.WRITEFUNCTION, j.writeCb)
-    core.setopt_ptr(j.handle, Opt.HEADERFUNCTION, j.headerCb)
+    }, HeaderCb)) as Ptr[u8]
+    if j.writeCb != null { core.setopt_ptr(j.handle, Opt.WRITEFUNCTION, j.writeCb) }
+    if j.headerCb != null { core.setopt_ptr(j.handle, Opt.HEADERFUNCTION, j.headerCb) }
     core.setopt_str(j.handle, Opt.URL, url)
     core.setopt_int(j.handle, Opt.HTTPGET, 1)
     core.setopt_int(j.handle, Opt.NOPROGRESS, 1)
