@@ -435,7 +435,15 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
     }
 
     // 应用预设类型
-    func set_type(string t) { apply_type(t) }
+    // ★ 2026-12-29 补（LenoMusic「搜索」按钮搜索中切「停止」）：
+    //   原来只调 apply_type(t)、不更新 btnType ⇒ 运行时换类型后一旦切主题（applyTheme 会按
+    //   btnType 重刷颜色），又弹回旧类型；而且不请求重绘，当帧颜色不变。
+    //   现在与 createButton 的 `type:` 口径一致：记住类型 + 立刻刷新 ✓
+    func set_type(string t) {
+        btnType = t
+        apply_type(t)
+        core.markFrameRedraw()
+    }
 
     // ==================== 查询方法 ====================
     // ★ 为什么必须有它（2026-09-30 ✓）：`loaded` 是 pri 私有（资源/字体已就绪 ✓），
