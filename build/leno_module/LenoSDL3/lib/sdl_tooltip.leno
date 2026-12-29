@@ -102,10 +102,31 @@ export func tipReported(): bool { return _tipReported }
 // 设置当前鼠标交互的窗口 ID（由 Window 在分发 motion 事件前调用）。
 export func tipSetWindow(int wid) { _tipWindowId = wid }
 
+// ★ 2026-12-29（LenoMusic 截图反馈反哺）：气泡来源分层 —— 浮层对话框里的控件上报的气泡
+//   必须画在**浮层面板之上**，背景层残留气泡在浮层打开期间不画。
+//   为什么需要区分：浮层里 CheckBox/按钮悬停上报走的是同一套全局单例，而 `_drawTree` 的
+//   层次里 tip 画在浮层**之前** ⇒ 气泡被面板盖住，只在面板边缘漏出一条
+//   （用户截图："悬停提示跑到浮层框下面去了"）。
+//   `_tipOverlayCtx` = 事件派发上下文（OverlayDialog.process 转发 body/kids 前后包夹设置）；
+//   `_tipFromOverlay` = **当前气泡**的归属层（tipReportEx/tipKeep 时快照上下文，tipClear 重置）✓
+bool _tipOverlayCtx = false
+bool _tipFromOverlay = false
+export func tipSetOverlay(bool v) { _tipOverlayCtx = v }
+export func tipFromOverlay(): bool { return _tipFromOverlay }
+
 // 每次鼠标运动事件处理后由 Window 调用：若无任何控件上报 tip 则清除。
 //   ⚠ **有主的气泡不清**（见 _tipOwner）：它只由主人 `tipClearEx()` 结束 ✓
 export func tipEndMotion() {
     if not _tipReported and _tipOwner == "" { tipClear() }
+}
+
+// ★ 2026-12-29：模态控件在场、而这条 motion **没落到模态上**时的仲裁（如 `_pushHoverClear`
+//   给背景补发的"指针在窗外"合成 motion）。与 tipEndMotion 的区别：**保留浮层内控件刚上报的
+//   气泡**（`_tipFromOverlay`），只清背景层残留 ✓
+//   为什么必须区分：浮层打开后第一条落在浮层控件上的 motion 触发合成清除事件，那条事件走
+//   背景派发 ⇒ 以前的 tipEndMotion 会把刚上报的浮层气泡立刻清掉，提示弹不出来 ✗
+export func tipEndMotionOverlayGuard() {
+    if not _tipReported and _tipOwner == "" and not _tipFromOverlay { tipClear() }
 }
 
 // 控件在 hover 时调用（每次 mouse motion 上报）。text 为空表示此控件无 tip。
@@ -124,6 +145,7 @@ export func tipReportEx(string owner, string text, float ax, float ay) {
         _tipText = text
     }
     _tipOwner = owner
+    _tipFromOverlay = _tipOverlayCtx     // 气泡归属层：浮层内控件上报的 ⇒ true（画在面板之上）
     _tipStart = core.getTicks()
     _tipAX = ax; _tipAY = ay
     _tipUseRect = false   // 普通上报回到"锚点右下"摆法（矩形版会在自己内部再置回 true）
@@ -137,6 +159,7 @@ export func tipReportEx(string owner, string text, float ax, float ay) {
 export func tipKeep(float ax, float ay) {
     if _tipText == "" { return }
     _tipReported = true
+    _tipFromOverlay = _tipOverlayCtx     // 同一目标内微动 ⇒ 归属层跟着当前上下文走（自愈）
     _tipAX = ax; _tipAY = ay
 }
 
@@ -148,6 +171,7 @@ export func tipClear() {
     _tipVisible = false
     _tipWindowId = -1
     _tipOwner = ""
+    _tipFromOverlay = false     // 气泡清了 ⇒ 归属层一并复位
     _tipUseRect = false
     _tipFade.snap(0.0)      // 下次弹出重新从透明开始（消失是瞬时的，不做淡出 ✓）
 }

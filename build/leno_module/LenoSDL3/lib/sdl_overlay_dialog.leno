@@ -49,6 +49,7 @@ import "sdl_layout.leno" as lay
 import "sdl_opts.leno" as dochk
 import "sdl_animator.leno" as ani; use ani.Tween
 import "sdl_menu.leno" as menu          // 开关浮层时收起右键上下文菜单（见 _drop_popups）
+import "sdl_tooltip.leno" as tip        // ★ 2026-12-29：转发事件时标记"浮层内上报"（气泡画在面板之上）
 
 // 面板落位时向上"浮"多少像素（淡入动画期间；0 时位置固定）
 const float SLIDE_IN = 10.0
@@ -267,6 +268,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         hoverPanel = true
         _fade.set_target(1.0)
         layout()
+        // ★ 2026-12-29：打开浮层时清掉背景层残留的气泡 —— 模态闸门让背景控件收不到 motion，
+        //   旧气泡不会自己消失（关掉浮层后会凭空再冒出来）；浮层内控件随后上报的不受影响 ✓
+        tip.tipClear()
         if modal and _hostModal != null { _hostModal(1) }
         if _hostModal != null { _hostModal(3) }      // 登记进窗口的 ESC 栈（模态/非模态都登记）
         _drop_popups()
@@ -279,6 +283,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
         hoverClose = false
         hoverPanel = false
         _fade.snap(0.0)
+        // ★ 2026-12-29：浮层关闭时，若当前气泡是浮层内控件上报的 ⇒ 一并清掉
+        //   （否则它留在全局单例里，下一帧会作为"背景气泡"画到主窗口上 ✗）
+        if tip.tipFromOverlay() { tip.tipClear() }
         if modal and _hostModal != null { _hostModal(0) }
         if _hostModal != null { _hostModal(4) }      // 从 ESC 栈摘除
         _drop_popups()
@@ -500,9 +507,13 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
                 }
             }
             if in_panel(mx, my) or inPopup {
+                // ★ 2026-12-29：这段转发里控件上报的气泡归属"浮层层"（tipReportEx 快照此上下文）
+                //   ⇒ 渲染时画在浮层面板之上，不再被面板盖住 ✓
+                tip.tipSetOverlay(true)
                 var b = _body
                 b?.process(ev)
                 for _kids.len() to i { _kids[i].process(ev) }
+                tip.tipSetOverlay(false)
             }
             return
         }

@@ -2995,7 +2995,14 @@ pri func _tickDt(int wid): float {
         tst.toastRender(ren, _runW[i], _runH[i], _runWids[i])
         // Tooltip 浮层：不拦截输入（开菜单时会主动 tipClear ⇒ 不会被菜单压住）
         if i == 0 { tip.tipTick() }
-        tip.tipRender(ren, _runW[i], _runH[i], _runWids[i])
+        // ★ 2026-12-29（LenoMusic 截图反馈反哺）：浮层对话框打开时气泡分层处理 ——
+        //   · 背景层残留气泡**不画**（模态闸门让背景控件收不到 motion，这些气泡是陈旧状态；
+        //     以前它压在浮层面板下方，只在面板边缘漏出一条）
+        //   · 浮层内控件自己上报的气泡**改到浮层面板画完之后再画**（见下方 _ovTip 段），
+        //     否则同样被面板盖住 ✗
+        bool _ovOpen = _moTopIdx(_runWids[i]) >= 0
+        bool _ovTip = _ovOpen and tip.tipFromOverlay()
+        if not _ovOpen { tip.tipRender(ren, _runW[i], _runH[i], _runWids[i]) }
 
         // 浮层对话框（常规 z 排序里已跳过它们）：按 z 升序补画
         Array[int] ods = []
@@ -3009,6 +3016,8 @@ pri func _tickDt(int wid): float {
             ods.insert(pos, k2)
         }
         for ods.len() to k3 { ws[ods[k3]].render(ren) }
+        // 浮层内控件的气泡画在浮层面板之上（见上方 _ovTip 说明）✓
+        if _ovTip { tip.tipRender(ren, _runW[i], _runH[i], _runWids[i]) }
 
         // 第二遍：所有展开的下拉框画在最上层（按窗口隔离；含经 panel/tab/布局添加的，由 registerComboBox 兜底）
         // ★ 2026-12-08：统一弹层栈（下拉/菜单按 prio 一次画完，顺序由 sdl_layer 决定）
@@ -3637,6 +3646,7 @@ pri func _tickDt(int wid): float {
                 }
                 // ★ 派发上下文 = 本窗口 ⇒ 弹层捕获区按窗口判定（见 sdl_core 的说明 ✓）
                 core.setDispatchWindow(wid)
+                bool _motionToModal = false     // 本条 motion 是否落到了模态控件（见下方 tip 仲裁）
                 for _runWids.len() to j {
                     if _runWids[j] == wid {
                         // 先处理根布局控件（背景层），再处理 _widgets（覆盖层如 MenuBar）
@@ -3669,6 +3679,7 @@ pri func _tickDt(int wid): float {
                                 if mmx >= _moXs[mi] and mmx <= _moXs[mi] + _moWws[mi]
                                     and mmy >= _moYs[mi] and mmy <= _moYs[mi] + _moHhs[mi] {
                                     modalHit = true
+                                    if ev.isMouseMotion() { _motionToModal = true }
                                     mw.process(ev)
                                     // ★ 2026-11-30（Aria 实测反哺）：模态**独吞**了这条 motion ⇒
                                     //   背景控件再也收不到"指针已离开"，它们用 `tipReportEx(owner,…)`
@@ -3800,7 +3811,16 @@ pri func _tickDt(int wid): float {
                         break
                     }
                 }
-                if _isMotion { tip.tipEndMotion() }
+                if _isMotion {
+                    // ★ 2026-12-29：模态控件在场、而本条 motion 没落到模态上（如 `_pushHoverClear`
+                    //   给背景补发的"指针在窗外"合成 motion）⇒ 只清背景残留气泡，
+                    //   保留浮层内控件刚上报的气泡（否则浮层里第一次悬停的提示会被立刻清掉 ✗）
+                    if _moTopIdx(wid) >= 0 and not _motionToModal {
+                        tip.tipEndMotionOverlayGuard()
+                    } else {
+                        tip.tipEndMotion()
+                    }
+                }
                 // 窗口级右击上下文菜单（统一在底层接管，而非示例 onEvent）：
                 // 先让命中控件自行处理右键（Edit/ComboBox 等会弹出自身菜单并占住弹层捕获区），
                 // 若没有任何控件占用弹层，才弹出窗口级菜单，避免「窗口菜单盖住控件菜单」。
