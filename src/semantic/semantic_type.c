@@ -835,6 +835,13 @@ TypeInfo* infer_method_return_type(Semantic* s, TypeInfo* obj_type, const char* 
         TypeInfo* ret = NULL;
         if (func_def->u.func.return_type && func_def->u.func.return_type->kind != TYPE_INFER) {
             ret = type_copy(func_def->u.func.return_type);
+            // ★ 2026-12-29：前向引用同一 struct 里**定义在后面**的方法时，该方法的签名还没
+            //   走过归一化（visit_type_def 尚未访问到它）⇒ 注解里的 face/alias 名还停在
+            //   TYPE_STRUCT + 名字（parser 口径）。这里补一次归一化，否则推断出的返回类型是
+            //   `Array[struct W]`，与声明的 `Array[face W]` 报"声明类型与初始化值类型不匹配" ✗
+            //   （最小复现：struct A { func run() { Array[W] a = make() }  func make(): Array[W] {…} }）
+            resolve_type_names(s, &ret);
+            fix_struct_to_face(ret);
         } else if (func_def->u.func.body) {
             ret = infer_return_type_from_body(s, func_def->u.func.body);
         }
