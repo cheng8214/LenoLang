@@ -9,6 +9,7 @@ import "sdl_button.leno" as btn; use btn.Button
 import "sdl_theme.leno" as theme; use theme.(Theme, Color)
 import "sdl_titlebar.leno" as tbar; use tbar.(TitleBar, createTitleBar)   // 公共 msgBox 要挂自绘标题栏 ✓
 import "sdl_overlay_dialog.leno" as ovd; use ovd.OverlayDialog          // ★ 2026-12-02：窗口内浮层版确认框
+import strings   // ★ 2026-12-29：弹窗正文估高要逐码点测宽（to_codepoints，见 dialogTextHeight ✓）
 
 // 模态对话框：默认不在任务栏显示（SDL_WINDOW_UTILITY），
 // 创建时隐藏（HIDDEN），首帧渲染完后自动 show，消除闪现。
@@ -155,6 +156,52 @@ export func dialogLabel(string text, float fontSize, Color color = 0, int align 
     return lbl.createLabel({x:0, y:0, text:text, font_size:fontSize, text_color:color, align:0})
 }
 
+// ==================== 公共弹窗正文（★ 2026-12-29 反哺：长文案自动折行 + 高度自适应）====================
+// 为什么补：msgBox / msgBoxIn 的正文原来是"一条 Label 一行"，**长文案不折行** ——
+//   LenoMusic 更新弹窗的更新说明（一条几十上百字的长句）直接横着画出框外、被弹窗裁掉 ✗
+//   （用户实测截图：最后一行只剩"…下载去重与后台继续下载；修复：封面/歌词内嵌…"被切掉）。
+//   ⇒ 与 sdl_alert 的"提示条默认自动折行 + 内容自适应高"同一套语义：正文默认折行，短文案零影响。
+// 口径（与 Alert 一致）：
+//   · 折行宽度 = 内容区宽 - 两侧内边距（`wrapW` 参数，由调用方按布局算）；
+//   · 正文行距 = 字号 + 6（与排版后的行高 lineH≈字号+6 吻合，行与行不重叠 ✓）；
+//   · 内容高 = 每条折行后的行数 × 行距 + 间距，弹窗高度按它自适应（见 msgBox / msgBoxIn ✓）。
+const float DIALOG_TEXT_LINE_GAP = 6.0
+
+// 正文 Label：折行宽度 `wrapW`（>0 时按它折行）。调用方在布局算完后可再调 `set_wrap_w` 更新。
+export func dialogWrapLabel(string text, float fontSize, float wrapW, Color color = 0): Label {
+    if color == 0 { Theme th = theme.getTheme(); color = th.txt }
+    return lbl.createLabel({x:0, y:0, text:text, font_size:fontSize, text_color:color, align:0,
+                            wrap:true, wrap_w:wrapW})
+}
+
+// 按折行后的行数估正文高度（行距 = 字号 + 6，与 Label 排版行高同口径 ✓）。
+//   ⚠ 只按"字号 + 间距"估，不依赖字体测量（弹窗建好时字体未必就绪 ✓；Label 自己排版时会
+//     按真实行高重排，弹窗高度只是预留空间，多留几像素无碍 ✓）
+export func dialogTextHeight(string text, float fontSize, float wrapW, float spacing = 6.0): float {
+    if wrapW <= 0.0 { return fontSize }
+    // 贪心折行：逐字符累加宽度（与 Label.relayout_lines 同一套逻辑，字符宽按字号近似：
+    //   中文/全角 ≈ 字号，其余 ≈ 字号 × 0.55 —— 只为估高度，不要求与真实行切分完全一致 ✓）
+    //   ⇒ 一趟 `to_codepoints` 取码点（逐字节扫会重复分配临时串，且字节口径与字符口径不符 ✗）
+    Array[string] raw = text.lines()
+    float total = 0.0
+    for raw.len() to i {
+        string ln = raw[i]
+        Array[int] cps = strings.to_codepoints(ln)
+        float used = 0.0
+        int n = 1
+        for cps.len() to k {
+            int cp = cps[k]
+            float cw = if cp >= 0 and cp < 128 then fontSize * 0.55 else fontSize
+            if used > 0.0 and used + cw > wrapW { n = n + 1; used = cw } else { used = used + cw }
+        }
+        total = total + _float(n) * (fontSize + spacing)
+    }
+    // ⚠ 空行（`\n\n` 或结尾 `\n` 切出的空串）也算一行 ⇒ 上面循环每行至少加一次行距。
+    //   但**完全为空**的 text（没有 `\n`）走不到循环 ⇒ 补一行，避免返回 0 高度（弹窗会塌 ✗）
+    if total <= 0.0 { total = fontSize + spacing }
+    return total
+}
+
 // 创建属性行（Label + Value 左右排列，value 自动滚动）
 // maxW: value 列的最大宽度（用于滚动/截断），一般取 对话框宽 - padX*2 - labelW - spacing
 //
@@ -279,18 +326,31 @@ export func dialogFramePaint(Renderer r, int w, int h) {
 //   okText 主按钮文案（空 ⇒「确定」）；cancelText 次按钮文案（空 ⇒ 只有一个按钮 ✓）
 //   danger 主按钮是否 danger 配色（不可撤销的操作 ⇒ true ✓）
 //   onOk **用户点了主按钮之后**触发；点取消 / 关窗 / ESC 一律不触发 ✓
-// 尺寸：高 = 110 + 行数 × 26；宽固定 460
+// 尺寸：高按**正文折行后的行数**自适应（每条 = 行数 × 行距 + 条间间距）；宽固定 460
 //   ⚠ 按钮文案控制在 ~10 个中文字内（按钮宽度固定 150 / 130，长了会被裁 ✗）
 export func msgBox(string title, Array[string] lines, string okText, string cancelText, bool danger, func():void onOk) {
     if okText == "" { okText = "确定" }
     bool ask = cancelText != ""
     int w = 460
-    int contentH = 110 + lines.len() * 26            // 正文区高度（不含标题栏 ✓）
+    // ★ 2026-12-29：正文改**按折行后的行数**估高（原来每条固定 26px、长文案不折行被裁 ✗，
+    //   见 dialogTextHeight 的注释 ✓）。折行宽度 = 内容区宽 - 两侧内边距（与布局同口径 ✓）。
+    int padX = 34
+    float wrapW = _float(w - 2 * padX)
+    float textH = 0.0
+    for lines.len() to i {
+        float fs = 13.0
+        if i == 0 { fs = 15.0 }                      // 第 1 行 = 结论行（略大 ✓）
+        textH = textH + dialogTextHeight(lines[i], fs, wrapW, DIALOG_TEXT_LINE_GAP)
+    }
+    // 间距按**行数**算（原来按条数 × 6 ✗：折行后行数会变，间距必须跟着行数走 ✓）
+    int lineCnt = 0
+    for lines.len() to i { lineCnt = lineCnt + lines[i].lines().len() }
+    int contentH = 64 + _int(textH) + 6 * lineCnt    // 正文区高度（不含标题栏 ✓）
     var dlg = createDialogWindow({title: title, w: w, h: DIALOG_TB_H + contentH})
     // 自绘标题栏（公共件 ✓）：与主窗口同款 —— 见 dialogTitleBar 的注释（含"✕ 要接 on_close" ✓）
     TitleBar tb = dialogTitleBar(dlg, title)
     // 正文根布局要**让出标题栏高度**（与主窗口 `win.setRootAt(root, 0, titleH)` 同一写法 ✓）
-    VBox root = lay.createVBox({x: 0, y: 0, w: w, h: contentH, pad_x: 34, pad_y: 20, spacing: 6})
+    VBox root = lay.createVBox({x: 0, y: 0, w: w, h: contentH, pad_x: padX, pad_y: 20, spacing: 6})
     dlg.setRootAt(root, 0.0, tb.get_h())
     // ★ 正文**真居中**的正确写法（查代码归因过，别再靠猜 ✗）：
     //   ① 布局里"交叉轴 align=1"= **把子控件的盒子居中**（`(inner - child)/2`，见 sdl_layout 的 CX/CY ✓）
@@ -302,7 +362,9 @@ export func msgBox(string title, Array[string] lines, string okText, string canc
     for lines.len() to i {
         float fs = 13.0
         if i == 0 { fs = 15.0 }                      // 第 1 行 = 结论行（略大 ✓）
-        root.add(dialogLabel(lines[i], fs, 0, 1), {grow: 0, shrink: 0, align: 1})
+        // ★ 2026-12-29：正文 Label 开折行（宽度 = 内容区宽 - 两侧内边距，与布局同口径 ✓）
+        //   ⇒ 长文案不再横着画出框外被裁（见 dialogWrapLabel 注释 ✓）；短文案折行不生效、零影响 ✓
+        root.add(dialogWrapLabel(lines[i], fs, wrapW, 0), {grow: 0, shrink: 0, align: 1})
     }
     root.add(dialogSpacer(), {grow: 1, shrink: 1, align: 0})
     var done = false
@@ -361,13 +423,27 @@ export func msgBoxIn(Window parent, string title, Array[string] lines, string ok
     if okText == "" { okText = "确定" }
     bool ask = cancelText != ""
     int w = 460
-    int contentH = 110 + lines.len() * 26
-    OverlayDialog ov = ovd.createOverlayDialog({w: w, h: contentH + 40, title: title, title_size: 14, scrim: 60})
-    VBox root = lay.createVBox({x: 0, y: 0, w: w - 36, h: contentH, pad_x: 2, pad_y: 4, spacing: 6})
+    // ★ 2026-12-29：正文改**按折行后的行数**估高 + 正文开折行（与 msgBox 同一套口径，
+    //   见 dialogTextHeight / dialogWrapLabel 的注释 ✓）。LenoMusic 更新弹窗的更新说明
+    //   （一条几十上百字的长句）原来不折行、横着画出框外被裁 ✗（用户实测截图）。
+    int padX = 2
+    float wrapW = _float(w - 36 - 2 * padX)
+    float textH = 0.0
     for lines.len() to i {
         float fs = 13.0
         if i == 0 { fs = 15.0 }                      // 第 1 行 = 结论行（略大 ✓ 与 msgBox 同口径）
-        root.add(dialogLabel(lines[i], fs, 0, 1), {grow: 0, shrink: 0, align: 1})
+        textH = textH + dialogTextHeight(lines[i], fs, wrapW, DIALOG_TEXT_LINE_GAP)
+    }
+    // 间距按**行数**算（原来按条数 × 6 ✗：折行后行数会变，间距必须跟着行数走 ✓）
+    int lineCnt = 0
+    for lines.len() to i { lineCnt = lineCnt + lines[i].lines().len() }
+    int contentH = 64 + _int(textH) + 6 * lineCnt    // 正文区高度（不含标题栏 ✓）
+    OverlayDialog ov = ovd.createOverlayDialog({w: w, h: contentH + 40, title: title, title_size: 14, scrim: 60})
+    VBox root = lay.createVBox({x: 0, y: 0, w: w - 36, h: contentH, pad_x: padX, pad_y: 4, spacing: 6})
+    for lines.len() to i {
+        float fs = 13.0
+        if i == 0 { fs = 15.0 }                      // 第 1 行 = 结论行（略大 ✓ 与 msgBox 同口径）
+        root.add(dialogWrapLabel(lines[i], fs, wrapW, 0), {grow: 0, shrink: 0, align: 1})
     }
     root.add(dialogSpacer(), {grow: 1, shrink: 1, align: 0})
     Button okBtn = btn.createButton({w: 150, h: 34, text: okText, type: (if danger then "danger" else "primary")})

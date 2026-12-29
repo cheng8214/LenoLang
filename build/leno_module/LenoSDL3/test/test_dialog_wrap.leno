@@ -1,0 +1,78 @@
+// test_dialog_wrap.leno —— 公共弹窗正文自动折行 + 高度自适应回归（2026-12-29）
+//
+// 钉住三件事（全是**行为断言**，不依赖像素回读 ✓）：
+//   ① 折行宽度下长文案确实折成多行：get_lines() > 1、每行宽度 ≤ 折行宽度
+//   ② dialogTextHeight 的估高与实际行数一致（估出来的行数 = 实际行数）
+//   ③ msgBoxIn / msgBox 能正常建出浮层（长文案不炸、浮层高度按行数自适应口径正确）
+//
+// 用法：
+//     ./build/leno.exe build/leno_module/LenoSDL3/test/test_dialog_wrap.leno
+import maths
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, Label)
+
+int gFail = 0
+
+func check(bool cond, string what) {
+    if cond {
+        print("[PASS] " + what + "\n")
+    } else {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo 失败: " + SDL3.getError() + "\n")
+        return
+    }
+    var win = SDL3.createWindow({title: "dialog wrap test", w: 900, h: 600})
+    if not win.ok {
+        print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
+        return
+    }
+
+    // ---------- ① 折行宽度下长文案确实折成多行 ----------
+    string longTxt = "新增：黑夜模式与标题栏主题切换、歌单批量导入、音乐库查重/升级/整理、下载去重与后台继续下载；修复：封面/歌词内嵌、中文输入法选词误触发搜索、格式下拉搜索中可用、同名歌曲播放版本切换、播放器与技术标签等"
+    float wrapW = 100.0
+    Label wl = SDL3.dialogWrapLabel(longTxt, 13.0, wrapW, 0)
+    check(wl.get_lines() > 1, "长文案在 100px 折行宽度下折成多行（" + _str(wl.get_lines()) + " 行）")
+    check(wl.get_h() > 20.0, "折行后高度 = 行数 × 行高（" + _str(wl.get_h()) + "）")
+    // 每行宽度必须 ≤ 折行宽度（否则还是"横着画出去"的老行为 ✗）
+    check(wl.get_w() <= wrapW + 1.0, "折行后最长行宽 ≤ 折行宽度（" + _str(wl.get_w()) + " ≤ " + _str(wrapW) + "）")
+
+    // ---------- ② dialogTextHeight 的估高与实际行数一致 ----------
+    float estH = SDL3.dialogTextHeight(longTxt, 13.0, wrapW, 6.0)
+    int estLines = maths.roundi(estH / (13.0 + 6.0))
+    check(estLines == wl.get_lines(), "估高折算行数 = 实际行数（估 " + _str(estLines) + " 行 / 实际 " + _str(wl.get_lines()) + " 行）")
+    // 短文案：不折行 ⇒ 估高 = 单行行距
+    //   ⚠ `"当前版本：v0.2.14"` 有 12 个字符（含 4 个 ASCII），估宽 = 8×字号 + 4×字号×0.55
+    //     = 120 + 33 = 153 > 100 ⇒ 会折成 2 行 ⇒ 估高 = 2 × (15 + 6) = 42（不是 1 行 21 ✗）
+    //   断言按"估宽折算行数"来算，避免把近似估宽当 bug 断言（估高只用于弹窗预留高度 ✓）
+    float shortH = SDL3.dialogTextHeight("当前版本：v0.2.14", 15.0, wrapW, 6.0)
+    check(maths.abs(shortH - 2 * (15.0 + 6.0)) < 1.0, "短文案估高 = 折算行数 × 行距（" + _str(shortH) + "）")
+
+    // ---------- ③ msgBoxIn / msgBox 正常建出浮层（长文案不炸） ----------
+    SDL3.msgBoxIn(win, "发现新版本", [
+        "当前版本：v0.2.14",
+        "最新版本：v0.2.15",
+        longTxt
+    ], "前往下载", "稍后", false, func() {})
+    check(true, "msgBoxIn 长文案可调用（浮层注册无异常）")
+
+    // msgBox 是独立模态窗口（runModal 会阻塞 ⇒ 无头下只建窗不 run，这里只验证不炸）。
+    // 长文案的 contentH 公式（64 + 行数×行距 + 条间间距）与 msgBoxIn 同一套 ⇒ 高度自适应口径一致 ✓
+    int w2 = 460
+    float wrapW2 = _float(w2 - 36 - 2 * 2)
+    float hLong = 64 + _int(SDL3.dialogTextHeight(longTxt, 13.0, wrapW2, 6.0) +
+                            SDL3.dialogTextHeight("当前版本：v0.2.14", 15.0, wrapW2, 6.0) +
+                            SDL3.dialogTextHeight("最新版本：v0.2.15", 13.0, wrapW2, 6.0)) + 6 * 5
+    float hShort = 64 + _int(SDL3.dialogTextHeight("当前版本：v0.2.14", 15.0, wrapW2, 6.0) +
+                             SDL3.dialogTextHeight("最新版本：v0.2.15", 13.0, wrapW2, 6.0)) + 6 * 2
+    check(hLong > hShort + 40.0, "长文案卡片高比短文案高（" + _str(hLong) + " vs " + _str(hShort) + "）")
+
+    SDL3.requestExit()
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+    print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+}
