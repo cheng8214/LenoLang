@@ -1,0 +1,90 @@
+// test_forward_method_face_ret.leno —— 同 struct 前向调用后定义方法时，返回类型里的 face 名要归一化（2026-12-29）
+//
+// 修的是什么：`struct A { func run() { Array[W] a = make() }  pri func make(): Array[W] { … } }`
+//   （`W` 是 face，`make` 定义在 `run` 之后）此前报
+//   「变量 'a' 声明类型与初始化值类型不匹配：期望 Array[face W]，实际 Array[struct W]」✗
+//   根因：方法 AST 的 return_type 在自己还没被 visit 前仍是 parser 口径（face 名记成
+//   TYPE_STRUCT + 名字）⇒ 前向调用推断出的返回类型停在 `Array[struct W]`。
+//   修法：src/semantic/semantic_type.c 的 `infer_method_return_type` 拷贝 AST 返回类型后补
+//   `resolve_type_names` + `fix_struct_to_face`。
+//
+// 判据：
+//   ① 同文件 face：Array[face] 与裸 face 返回值的前向调用都能编译并跑通（元素方法可调用）；
+//   ② 跨模块 face（fixture forward_face_base.leno）：同样两种前向调用都能编译并跑通。
+import "forward_face_base.leno" as fb
+use fb.FwdShape
+
+int gFail = 0
+
+func check(bool c, string what) {
+    if not c {
+        gFail = gFail + 1
+        print("[FAIL] " + what + "\n")
+    }
+}
+
+// 同文件 face
+export face LocalShape {
+    func size(): int
+}
+
+struct Box impl LocalShape {
+    int sz = 0
+    func size(): int { return sz }
+}
+
+// ① 同文件 face：run() 定义在 make*() 之前 ⇒ 前向调用
+struct SameFile {
+    func run() {
+        Array[LocalShape] arr = makeArr()
+        LocalShape one = makeOne()
+        check(arr.len() == 2, "同文件：Array[face] 前向调用元素数 2（" + _str(arr.len()) + "）")
+        check(arr[0].size() == 3 and arr[1].size() == 5, "同文件：Array[face] 元素方法可调用")
+        check(one.size() == 7, "同文件：裸 face 返回值前向调用")
+    }
+    pri func makeArr(): Array[LocalShape] {
+        Array[LocalShape] r = []
+        r.add(new Box(sz = 3))
+        r.add(new Box(sz = 5))
+        return r
+    }
+    pri func makeOne(): LocalShape {
+        return new Box(sz = 7)
+    }
+}
+
+// ② 跨模块导入的 face
+struct FBox impl FwdShape {
+    int sz = 0
+    func size(): int { return sz }
+}
+
+struct CrossMod {
+    func run() {
+        Array[FwdShape] arr = makeArr2()
+        FwdShape one = makeOne2()
+        check(arr.len() == 1 and arr[0].size() == 11,
+              "跨模块：Array[face] 前向调用（len=" + _str(arr.len()) + "）")
+        check(one.size() == 13, "跨模块：裸 face 返回值前向调用")
+    }
+    pri func makeArr2(): Array[FwdShape] {
+        Array[FwdShape] r = []
+        r.add(new FBox(sz = 11))
+        return r
+    }
+    pri func makeOne2(): FwdShape {
+        return new FBox(sz = 13)
+    }
+}
+
+main() {
+    SameFile s = new SameFile()
+    s.run()
+    CrossMod c = new CrossMod()
+    c.run()
+    if gFail > 0 {
+        print("test_forward_method_face_ret FAILED (" + _str(gFail) + ")\n")
+        _exit(1)
+    }
+    print("test_forward_method_face_ret passed\n")
+}

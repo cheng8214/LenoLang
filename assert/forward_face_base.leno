@@ -1,0 +1,4 @@
+// 回归测试 fixture：供 test_forward_method_face_ret.leno 导入的跨模块 face
+export face FwdShape {
+    func size(): int
+}
