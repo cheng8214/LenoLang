@@ -705,7 +705,14 @@
             if (dotp) bare = dotp + 1;
             if (mod_owner) def = struct_def_find_in_module(mod_owner, bare);
             if (!def) {
+                // ★ 2026-12-30：当前模块优先（动态模块包 .lenm 与宿主可有同名 struct：
+                //   HttpClient/Response/SongRow 等）。普通函数执行时没有 module_frame，
+                //   要用 frame->module（函数所属模块）做 owner 限定查找；
+                //   此前只看 module_frame_current_module()（只在模块 init 阶段非空）⇒
+                //   bundle 内 `new HttpClient()` 落到裸名查找到宿主的同名定义（字段布局/方法
+                //   对不上时静默错值，打包后网络客户端初始化失败即此因）✗
                 ObjModule* owner = module_frame_current_module();
+                if (!owner) owner = (ObjModule*)frame->module;
                 if (owner) def = struct_def_find_in_module(owner, bare);
             }
             if (!def) def = struct_def_find_qualified(sname->chars);
