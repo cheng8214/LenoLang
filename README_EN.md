@@ -511,6 +511,16 @@ Most-used pages (all under `LenoDocsSrc/site/`):
 | `待办与路线图.html` | master backlog + batch history |
 | `性能优化记录.html` · `字节码优化分析.html` | 🟡 stack-VM era, historical |
 
+## Acknowledgements
+
+Leno would not be where it is without its community contributors (in no particular order):
+
+- [@dadada98hu](https://github.com/dadada98hu) — PR #8 / #9: macOS ARM64 FFI ABI and callback trampoline fixes, variadic FFI support, universal dylibs for 8 native modules and macOS runtime adaptation
+- [@skywong-55](https://github.com/skywong-55) — PR #10 / #11 / #12: macOS libcurl fixed-signature variadic wrappers, callback trampoline avoidance, native titlebar and HiDPI
+- [@yxp1257](https://github.com/yxp1257) — PR #6: LenoSDL3 text atlas across renderers, physical-pixel snapping and glyph spacing fixes
+- [@zimocode](https://github.com/zimocode) — PR #7: Linux app identity `setAppId` / `setAppName` and decoupling taskbar icon from binary name
+- And everyone who filed issues, joined discussions, and tested builds (`@shuizhonglei`, `@1103409364`, `@ywhdzrb`, `@TW-YTFeathered`, etc.)
+
 ## License
 
 [Apache 2.0](LICENSE)

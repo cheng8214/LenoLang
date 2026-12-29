@@ -510,6 +510,16 @@ D:\CLeno\LenoDocsSrc\
 | `待办与路线图.html` | 待办总表 + 历史批次记录 |
 | `性能优化记录.html` · `字节码优化分析.html` | 🟡 栈式时代，历史参考 |
 
+## 致谢
+
+Leno 的成长离不开社区贡献者（不分先后）：
+
+- [@dadada98hu](https://github.com/dadada98hu) — PR #8 / #9：macOS ARM64 FFI ABI 与回调 trampoline 修复、可变参 FFI 支持、8 个原生模块 universal dylib 与 macOS 运行时适配
+- [@skywong-55](https://github.com/skywong-55) — PR #10 / #11 / #12：macOS libcurl 固定签名变参包装、回调 trampoline 规避、原生标题栏与 HiDPI
+- [@yxp1257](https://github.com/yxp1257) — PR #6：LenoSDL3 文字图集跨 renderer、物理像素吸附与字形间隔修复
+- [@zimocode](https://github.com/zimocode) — PR #7：Linux 应用身份 `setAppId` / `setAppName` 与任务栏图标解耦
+- 以及所有提交 issue、参与讨论与测试的社区朋友（`@shuizhonglei`、`@1103409364`、`@ywhdzrb`、`@TW-YTFeathered` 等）
+
 ## 许可证
 
 [Apache 2.0](LICENSE)
