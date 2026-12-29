@@ -53,6 +53,9 @@ use wnd.Window
 // ============ SDL3 文件对话框函数（本模块私有 clib 块） ============
 // 回调签名：void (*)(void* userdata, const char* const* filelist, int filter)
 // filelist 为 null 结尾的 const char* 数组；取消=空数组，错误=NULL。
+clib natdlg {
+    i32 l3_pick_folder(Ptr[u8] out, i32 cap)
+}
 clib sdl3dlg {
     void SDL_ShowOpenFileDialog(Ptr[u8] callback, Ptr[u8] userdata, Ptr[u8] window, Ptr[u8] filters, i32 nfilters, Ptr[u8] default_location, bool allow_many)
     void SDL_ShowSaveFileDialog(Ptr[u8] callback, Ptr[u8] userdata, Ptr[u8] window, Ptr[u8] filters, i32 nfilters, Ptr[u8] default_location)
@@ -288,6 +291,18 @@ export func showSaveFileDialog(Window win, any onResult, Dict opts) {
 
 // 选择文件夹（opts: filters / default_location）
 export func showOpenFolderDialog(Window win, any onResult, Dict opts) {
+    if _os() == "macos" {
+        natdlg nl = null
+        try { nl = ffi.load(core.libPath("sdl3_native")) }
+        catch e { nl = ffi.load(core.libBare("sdl3_native")) }
+        Ptr[u8] buf = ffi.malloc(4096)
+        int ok = nl.l3_pick_folder(buf, 4096)
+        Array[string] out = []
+        if ok == 1 { out.add(ffi.read_string(buf, 0)) }
+        ffi.free(buf)
+        if onResult != null { onResult(out, 0) }
+        return
+    }
     if _active { print("[filedialog] BLOCKED: 上一个对话框尚未结束，已忽略本次调用"); return }
     _ensureCb()
     _onResult = onResult
