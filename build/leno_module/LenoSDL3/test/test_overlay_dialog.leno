@@ -196,6 +196,34 @@ main() {
     win.addTimerOnce(1600, func() {
         check(gOpenClicks == 1, "按钮确实被点到了（" + _str(gOpenClicks) + " 次）")
         check(d3.is_open(), "按钮 onClick 里打开的浮层没被同一条点击关掉（⑨ 回归）")
+        // ⑩ 拖标题行到左/上边缘外：位置应夹在 edgePad 而不是弹回居中（2026-12-30 修）
+        //    d3 300×180 在 900×600 里居中 ⇒ 面板 (300,210)，标题行点 (350,230) 开始拖
+        SDL3.testMouseAt(wid, 350.0, 230.0, true)
+    })
+    win.addTimerOnce(1680, func() { SDL3.testMoveAt(wid, 5.0, 230.0, 1) })
+    win.addTimerOnce(1760, func() {
+        var rd = d3.get_panel_rect()
+        check(maths.abs(rd[0] - 24.0) < 1.0 and maths.abs(rd[1] - 210.0) < 1.0,
+              "拖到左边缘外：x 夹在 24 不弹回居中（x=" + _str(rd[0]) + " y=" + _str(rd[1]) + "）")
+        SDL3.testMoveAt(wid, 5.0, 5.0, 1)
+    })
+    win.addTimerOnce(1840, func() {
+        var rd = d3.get_panel_rect()
+        check(maths.abs(rd[0] - 24.0) < 1.0 and maths.abs(rd[1] - 24.0) < 1.0,
+              "拖到左上角外：x/y 都夹在 24（x=" + _str(rd[0]) + " y=" + _str(rd[1]) + "）")
+        SDL3.testMouseAt(wid, 5.0, 5.0, false)
+    })
+    win.addTimerOnce(1920, func() {
+        var rd = d3.get_panel_rect()
+        check(maths.abs(rd[0] - 24.0) < 1.0 and maths.abs(rd[1] - 24.0) < 1.0,
+              "松开鼠标后位置保持在左上边缘（x=" + _str(rd[0]) + " y=" + _str(rd[1]) + "）")
+        d3.hide()
+        d3.show()
+    })
+    win.addTimerOnce(2000, func() {
+        var rd = d3.get_panel_rect()
+        check(maths.abs(rd[0] - 24.0) < 1.0 and maths.abs(rd[1] - 24.0) < 1.0,
+              "重新打开后仍记住左上边缘位置（x=" + _str(rd[0]) + " y=" + _str(rd[1]) + "）")
         print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
         SDL3.requestExit()
     })
