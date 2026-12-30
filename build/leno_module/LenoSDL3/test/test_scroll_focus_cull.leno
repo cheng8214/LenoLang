@@ -1,0 +1,52 @@
+// test_scroll_focus_cull.leno —— 滚出视口的子树不能抢走焦点（★ 2026-12-30，Aria 广场实测）
+//
+// 背景：ScrollView 渲染时按视口裁剪，视口外的子树不会跑 relayout ⇒ 它里面嵌套的控件
+//   （ScrollView/Button 等）还停在初始坐标（常见 0,0 左上角）。但焦点链收集以前不看视口裁剪，
+//   `_syncFocusAt` 按坐标命中会把这些"坐标其实在屏幕外"的控件当成点中的焦点控件 ⇒
+//   点顶部搜索框后，窗内焦点落到隐藏滚动区，Edit 看似 focused 却收不到 TEXT_INPUT（打不了字）✗
+//
+// 本测试钉住：顶部 Edit 可见可点，ScrollView 里滚出视口的嵌套 ScrollView 不得进入焦点链。
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, HBox, VBox, ScrollView, Edit)
+
+int gFail = 0
+func check(bool c, string what) {
+    if c { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo: " + SDL3.getError() + "\n"); return }
+    var win = SDL3.createWindow({title: "scroll focus cull", w: 600, h: 400})
+    if not win.ok { print("[FAIL] 建窗口失败\n"); return }
+    int wid = win.getID()
+
+    var root = SDL3.createVBox({x: 0, y: 0, w: 600, h: 400, pad_x: 0, pad_y: 0, spacing: 0})
+    var bar = SDL3.createHBox({w: 600, h: 50, pad_x: 0, pad_y: 0, spacing: 0})
+    Edit ed = SDL3.createEdit({w: 300, h: 36, text: ""})
+    bar.add(ed, {grow: 0, shrink: 0, basis: 300, align: 1})
+    root.add(bar, {grow: 0, shrink: 0, basis: 50, align: 3})
+
+    // 外滚动区：下面放 600px 占位，把嵌套 ScrollView 推到视口外（渲染会跳过它 ⇒ 位置不更新）
+    var sv = SDL3.createScrollView({x: 0, y: 0, w: 600, h: 350, smooth: false, border: false})
+    var col = SDL3.createVBox({x: 0, y: 0, w: 600, h: 1200, pad_x: 0, pad_y: 0, spacing: 0})
+    col.add(SDL3.createLabel({text: "spacer"}), {grow: 0, shrink: 0, basis: 600, align: 3})
+    var inner = SDL3.createScrollView({x: 0, y: 0, w: 500, h: 300, smooth: false, border: false})
+    var innerCol = SDL3.createVBox({x: 0, y: 0, w: 500, h: 400, pad_x: 0, pad_y: 0, spacing: 0})
+    inner.set_content(innerCol)
+    col.add(inner, {grow: 0, shrink: 0, basis: 300, align: 3})
+    sv.set_content(col)
+    root.add(sv, {grow: 1, shrink: 1, align: 3})
+    win.setRoot(root)
+
+    win.addTimerOnce(350, func() { SDL3.testClickAt(wid, 100.0, 20.0) })
+    win.addTimerOnce(550, func() { SDL3.testTextInput(wid, "ok") })
+    win.addTimerOnce(800, func() {
+        check(ed.is_focused(), "点顶部 Edit 后焦点在 Edit")
+        check(ed.get_text() == "ok", "文字进得去 Edit（实际 [" + ed.get_text() + "]）")
+        print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
+        SDL3.requestExit()
+    })
+    win.addTimerOnce(4000, func() { check(false, "4 秒内没跑完 ✗"); SDL3.requestExit() })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) {})
+}

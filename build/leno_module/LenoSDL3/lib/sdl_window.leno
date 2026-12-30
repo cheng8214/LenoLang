@@ -2098,14 +2098,30 @@ export struct Window {
     pri func _collectChildren(Widget w, Array[Widget] out) {
         switch w {
             // ①②③④ 四个布局容器：孩子都在 `_c`，但**下标各不相同** ⇒ 必须分开写 ✓
+            // ★ 2026-12-30（Aria 广场实测）：焦点链收集也走 ScrollView 视口裁剪（与 render/tick 同口径）——
+            //   否则滚出视口的子树没跑过 relayout，孙控件还停在旧坐标（如 0,0 的 ScrollView 884×306），
+            //   `_syncFocusAt` 按坐标命中会把它当成"点中的焦点控件"⇒ 点搜索框实际焦点落到隐藏滚动区，
+            //   Edit 看似 focused 却收不到 TEXT_INPUT（输入法/键盘打不出字）✗
             case is HBox {
-                for w._c.len() to i { _collectFocus(w._c[i], out) }
+                for w._c.len() to i {
+                    if i < w._lx.len() and i < w._ly.len()
+                       and wgt.cull_skip(w._lx[i], w._ly[i], w._c[i].get_w(), w._c[i].get_h()) { continue }
+                    _collectFocus(w._c[i], out)
+                }
             }
             case is VBox {
-                for w._c.len() to i { _collectFocus(w._c[i], out) }
+                for w._c.len() to i {
+                    if i < w._lx.len() and i < w._ly.len()
+                       and wgt.cull_skip(w._lx[i], w._ly[i], w._c[i].get_w(), w._c[i].get_h()) { continue }
+                    _collectFocus(w._c[i], out)
+                }
             }
             case is AnchorBox {
-                for w._c.len() to i { _collectFocus(w._c[i], out) }
+                for w._c.len() to i {
+                    if i < w._lx.len() and i < w._ly.len()
+                       and wgt.cull_skip(w._lx[i], w._ly[i], w._c[i].get_w(), w._c[i].get_h()) { continue }
+                    _collectFocus(w._c[i], out)
+                }
             }
             case is GridLayout {
                 for w._c.len() to i { _collectFocus(w._c[i], out) }
@@ -2129,7 +2145,12 @@ export struct Window {
             }
             case is ScrollView {
                 var c = w._content
-                if c is Widget { _collectFocus(c, out) }
+                if c is Widget {
+                    // 进滚动内容前登记视口（与 render / _proc_content 同一口径）⇒ 子容器按视口裁剪
+                    var old = wgt.cull_push(w.x, w.y, w.w, w.h)
+                    _collectFocus(c, out)
+                    wgt.cull_pop(old)
+                }
             }
             case is Card {
                 var cw = w.content_widget()
