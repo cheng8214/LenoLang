@@ -1853,7 +1853,14 @@ static void mark_roots(void) {
             }
         }
         if (frame->locals) {
-            for (int j = 0; j < frame->local_count; j++) {
+            // ★ 2026-12-31（动态模块压测发现）：扫描到**物理容量**（locals_capacity），不只看
+            //   local_count（高水位）。指令寄存器校验按物理容量放行（老 .lenb 兼容），
+            //   帧槽复用时 [local_count, capacity) 里的残留 Value 不会被标 ⇒ 会被回收成悬空指针；
+            //   损坏/变异字节码一旦读到那个槽，就把悬空指针带进 globals/exports
+            //   （--gc-stress 的 GC-VERIFY 报"子引用对象类型非法"）。保守多扫几个槽，代价可忽略。
+            int scan_n = frame->locals_capacity > frame->local_count
+                             ? frame->locals_capacity : frame->local_count;
+            for (int j = 0; j < scan_n; j++) {
                 gc_mark_value(frame->locals[j]);
             }
         }

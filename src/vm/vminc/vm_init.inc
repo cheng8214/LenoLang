@@ -218,7 +218,9 @@ void vm_load(Chunk* c) {
         locals_capacity = local_count;
     }
     
-    for (int i = 0; i < local_count; i++) {
+    // ★ 2026-12-31（同 vm_run_chunk）：清整个物理容量（内联帧 64 个）—— 主程序 chunk 的
+    //   local_count 可能远小于 64，而寄存器校验按物理容量放行；未清槽里是复用残留（悬空 Value）。
+    for (int i = 0; i < locals_capacity; i++) {
         locals[i] = val_null();
     }
 
@@ -322,7 +324,11 @@ int vm_run_chunk(Chunk* chunk) {
         dyn = 1;
         cap = lc;
     }
-    for (int i = 0; i < lc; i++) locals[i] = val_null();
+    // ★ 2026-12-31（动态模块压测发现）：清**整个物理容量**（内联帧 64 个），不能只清 local_count。
+    //   指令寄存器号校验上限按物理容量放行（老 .lenb 兼容）⇒ 变异/损坏字节码可读 R[local_count..cap)；
+    //   那些槽是上一个复用的函数帧残留的 Value（可能已被 GC 回收的悬空指针），读到会被写进
+    //   globals/exports → GC-VERIFY 报"子引用对象类型非法"/访问违例（实测 --gc-stress 复现）。
+    for (int i = 0; i < cap; i++) locals[i] = val_null();
     frame->locals = locals;
     frame->local_count = lc;
     frame->locals_is_dynamic = dyn;
