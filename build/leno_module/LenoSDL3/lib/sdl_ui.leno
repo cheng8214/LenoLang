@@ -646,6 +646,17 @@ export struct UiWindow {
         if v is Slider => s { return s }
         return null
     }
+    // ★ 2026-12-31 反哺：.ui 里的 SpinBox / TabControl 也要能按 id 取回（设置页改写用 ✓）
+    func spinbox(string id): SpinBox? {
+        var v = byId.get(id, null)
+        if v is SpinBox => s { return s }
+        return null
+    }
+    func tab(string id): TabControl? {
+        var v = byId.get(id, null)
+        if v is TabControl => t { return t }
+        return null
+    }
     func progress(string id): ProgressBar? {
         var v = byId.get(id, null)
         if v is ProgressBar => p { return p }
@@ -856,6 +867,16 @@ func _attach(any parent, Widget w, Dict ad, Window win) {
     win.add(w)
 }
 
+// ★ 2026-12-31 反哺：.ui 里 TabControl 的 children = 每个页签的页面（一个 VBox 节点 → setPageLayout）
+func _build_tab_pages(TabControl tc, Array kids, UiWindow ui) {
+    for kids.len() to i {
+        if not (kids[i] is Dict) { continue }
+        Dict kd = kids[i] as Dict
+        Widget? pw = _build_fragment_node(kd, ui)
+        if pw is VBox => pv { tc.setPageLayout(i, pv) }
+    }
+}
+
 // 递归把 children 建成控件：parent 为 null ⇒ 挂到窗口上
 func _build_children(Array children, any parent, UiWindow ui) {
     for children to it {
@@ -886,7 +907,9 @@ func _build_children(Array children, any parent, UiWindow ui) {
         }
         var kids = d.get("children", null)
         if kids is Array {
-            _build_children(kids as Array, w, ui)
+            bool isTabC = false
+            if w is TabControl => tc0 { _build_tab_pages(tc0, kids as Array, ui); isTabC = true }
+            if not isTabC { _build_children(kids as Array, w, ui) }
         }
     }
 }
@@ -1455,7 +1478,11 @@ func _build_fragment_node(Dict d, UiWindow ui): Widget? {
         }
     }
     var kids = d.get("children", null)
-    if kids is Array { _build_children(kids as Array, w, ui) }
+    if kids is Array {
+        bool isTabF = false
+        if w is TabControl => tc1 { _build_tab_pages(tc1, kids as Array, ui); isTabF = true }
+        if not isTabF { _build_children(kids as Array, w, ui) }
+    }
     return w
 }
 
