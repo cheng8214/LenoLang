@@ -31,25 +31,28 @@ D:\CLeno\LenoDocsSrc\
 ### 0.1 官网/文档站：改完怎么发（本机 → 192.168.1.150）
 
 服务器没开 SSH，固定走 deployd（8899）。**token 在 `D:\CLeno\AriaDeployd\dist\deployd.json`，别写进仓库/文档**。
+⚠ 服务器上的 deployd 配置**不一定和本机那份相同**：`GET /config`（带 `X-Token`）能看到服务器实际
+`roots`（2026-12-31 实测为 `D:\Server\AriaServer`，配置在 `D:\Server\deployd\deployd.json`）——
+`pushdir` 的 `-dst` 必须落在它的 roots 下，否则**每个文件都会 `[FAIL] ... path not allowed`**（汇总数字在 GBK 控制台里是乱码，要数 `[FAIL]` 行数是否为 0）。
 
 1. 改内容：文档改 `*.md`；页面/样式改 `_tpl/*`；版本/下载改 `_tpl/dl_data.leno`
 2. 生成：`cd D:\CLeno\LenoDocsSrc && d:\CLeno\Leno\build\leno.exe build_html.leno`
    **改过 `*.md` 的标题/签名/参数表 ⇒ 再建检索库**：`d:\CLeno\Leno\build\leno.exe --no-cache tools\api_index.leno`
    （产物 `data\docs.db`，`/api/reference`、`/api/search` 只读它；建索引时先停站点进程，否则改名会失败）
 3. 推站点（增量；重建后所有文件都重写，所以约等于全量 0.8s）：
-   `cd D:\CLeno\AriaDeployd && d:\CLeno\Leno\build\leno.exe pushdir.leno -host 192.168.1.150 -token <token> -src D:\CLeno\LenoDocsSrc\site -dst D:\AriaServer\docs\site`
+   `cd D:\CLeno\AriaDeployd && d:\CLeno\Leno\build\leno.exe pushdir.leno -host 192.168.1.150 -token <token> -src D:\CLeno\LenoDocsSrc\site -dst D:\Server\AriaServer\docs\site`
    **社区数据单独推，别覆盖**：`data\docs.db` 推到 `docs\data\`；
    `community.db`、`storage\`、`backups\` 属于线上运行数据，**只备份、不从本机覆盖**
 4. **只有改了 `lenodocs.leno`** 才需要：`-p --onefile lenodocs.leno` → pushdir 传 `dist\lenodocs.exe`
    → deployd 停/起（`X-Name: lenodocs.exe`，`X-Args: 8095 0.0.0.0 4`）
 5. 发新版：zip 放 `LenoDocsSrc\dl\`（**不进仓库**）→ 改 `_tpl\dl_data.leno`（VERSION/DATE/TITLE/NOTES/FILES.sha256）
-   → 重新 build → 第 3 步推 `site`，再推一次 `dl`（`-src D:\CLeno\LenoDocsSrc\dl -dst D:\AriaServer\docs\dl`）
+   → 重新 build → 第 3 步推 `site`，再推一次 `dl`（`-src D:\CLeno\LenoDocsSrc\dl -dst D:\Server\AriaServer\docs\dl`）
 6. 应用安装包（如 Aria）同样放 `dl\`；页面下载按钮用 `/dlc/<文件名>`（记一次数再 302 到 `/dl/...`），
    次数由 exe 旁的 `downloads.log` 汇总、`/api/stats` 输出；页面上写 `<span data-dl="文件名">` 即自动填
 7. **首次上线社区功能**：服务器只开了 deployd（上传/停/启，**没有远程执行**），所以不能远程跑 `create-admin`。
    启动时服务会自己迁移并同步官方资源；管理员用**引导文件**创建：
    本机写 `LenoDocsSrc\data\admin_bootstrap.txt`，内容一行 `用户名:密码`（用户名不能是保留名
-   `admin/administrator/moderator/leno/system`；密码 ≥10 位）→ pushdir 推到 `D:\AriaServer\docs\data\`
+   `admin/administrator/moderator/leno/system`；密码 ≥10 位）→ pushdir 推到 `D:\Server\AriaServer\docs\data\`
    → 重启服务；日志出现 `[bootstrap] 已创建管理员：xxx` 且该文件被自动删除。
    已有用户时它只删文件、不动账号（重复推送安全）。
    维护命令 `migrate` / `backup` 只能在服务器本机跑（`lenodocs.exe backup` 走 `VACUUM INTO` + `integrity_check`）。
