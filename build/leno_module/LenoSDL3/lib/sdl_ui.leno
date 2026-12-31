@@ -31,6 +31,8 @@ import strings
 
 import "sdl_core.leno" as core
 use core.(Color, WindowFlag)
+import "sdl_theme.leno" as thm
+use thm.Theme
 import "sdl_image.leno" as img       // 2026-12-12：窗口图标（icon 属性）要真的设到窗口上
 import "sdl_window.leno" as wnd
 use wnd.(Window)
@@ -120,10 +122,17 @@ func _hex_byte(string h, int i): int {
     return hi * 16 + lo
 }
 
-// "#RRGGBB" / "#RRGGBBAA" → Color（内部 ARGB）
+// "#RRGGBB" / "#RRGGBBAA" / "@token" → Color（内部 ARGB）
+//   ★ 2026-12-31：`@bg` 这类角色色按当前主题解析（见 sdl_theme.tokenColor），
+//   切主题由 UiWindow.applyTheme(t) 按记录下来的 token 绑定重算 ✓
 func parse_color(any v, Color fb): Color {
     if not (v is string) { return fb }
     string h = strings.trim(v as string)
+    if thm.isToken(h) {
+        Color tc = thm.tokenColor(h, thm.getTheme())
+        if tc != 0 { return tc }
+        return fb
+    }
     if h.starts_with("#") { h = h.slice(1, h.len() - 1) }
     if h.len() != 6 and h.len() != 8 { return fb }
     int r = _hex_byte(h, 0)
@@ -349,6 +358,153 @@ func _add_once(Array[string] arr, string s) {
     arr.add(s)
 }
 
+// ==================== 主题 token 绑定（★ 2026-12-31 反哺）====================
+// .ui 里写 `@bg` / `@accent` 这类角色色时，加载期解析成当前主题色，同时把
+// （哪个控件 + 哪个键 + 哪个 token）记下来；换肤时 `UiWindow.applyTheme(t)` 逐条重刷。
+export struct ThemeToken {
+    Widget? widget = null
+    string key = ""
+    string token = ""
+}
+
+func _record_tokens(Dict d, string typ, Widget w, UiWindow ui) {
+    for d.keys() to kk {
+        string k = _str(kk)
+        var v = d.get(k, null)
+        if not (v is string) { continue }
+        string sv = v as string
+        if not thm.isToken(sv) { continue }
+        string sc = sch.key_scope(typ, k)
+        if (sc != "widget" and sc != "both") or sch.typed_kind(typ, k) != "color" { continue }
+        ui.tokens.add(new ThemeToken(widget = w, key = k, token = sv))
+    }
+}
+
+// 按控件类型 + 属性键回写颜色（各控件的 setter 名不统一，只能这里分派一次）
+func _apply_token(Widget w, string key, Color c) {
+    if w is Label => l {
+        switch key {
+            case "text_color"  { l.set_text_color(c) }
+            case "hover_color" { l.set_hover_color(c) }
+        }
+        return
+    }
+    if w is Button => b {
+        switch key {
+            case "bg_color"         { b.set_bg_color(c) }
+            case "text_color"       { b.set_text_color(c) }
+            case "hover_color"      { b.set_hover_color(c) }
+            case "border_color"     { b.set_border_color(c) }
+            case "pressed_color"    { b.set_pressed_color(c) }
+            case "select_bar_color" { b.set_select_bar_color(c) }
+            case "image_tint"       { b.set_image_tint(c) }
+        }
+        return
+    }
+    if w is Panel => p {
+        switch key {
+            case "bg_color"     { p.set_bg_color(c) }
+            case "border_color" { p.set_border_color(c) }
+        }
+        return
+    }
+    if w is HBox => h {
+        switch key {
+            case "bg_color"     { h.set_bg_color(c) }
+            case "border_color" { h.set_border_color(c) }
+        }
+        return
+    }
+    if w is VBox => v {
+        switch key {
+            case "bg_color"     { v.set_bg_color(c) }
+            case "border_color" { v.set_border_color(c) }
+        }
+        return
+    }
+    if w is Edit => e {
+        switch key {
+            case "bg_color"     { e.set_bg_color(c) }
+            case "text_color"   { e.set_text_color(c) }
+            case "border_color" { e.set_border_color(c) }
+        }
+        return
+    }
+    if w is CheckBox => cb {
+        switch key {
+            case "text_color"      { cb.set_text_color(c) }
+            case "checked_color"   { cb.set_checked_color(c) }
+            case "unchecked_color" { cb.set_unchecked_color(c) }
+            case "border_color"    { cb.set_border_color(c) }
+        }
+        return
+    }
+    if w is ProgressBar => pb {
+        switch key {
+            case "fill_color"  { pb.set_fill_color(c) }
+            case "track_color" { pb.set_track_color(c) }
+            case "text_color"  { pb.set_text_color(c) }
+        }
+        return
+    }
+    if w is Slider => s {
+        switch key {
+            case "track_color" { s.set_track_color(c) }
+            case "fill_color"  { s.set_fill_color(c) }
+            case "thumb_color" { s.set_thumb_color(c) }
+        }
+        return
+    }
+    if w is ScrollView => sv {
+        switch key {
+            case "bg_color"     { sv.set_bg_color(c) }
+            case "border_color" { sv.set_border_color(c) }
+            case "bar_color"    { sv.set_bar_color(c) }
+        }
+        return
+    }
+    if w is Card => cd {
+        switch key {
+            case "bg_color"       { cd.set_bg_color(c) }
+            case "hover_color"    { cd.set_hover_color(c) }
+            case "selected_color" { cd.set_selected_color(c) }
+        }
+        return
+    }
+    if w is Separator => sp {
+        if key == "color" { sp.set_color(c) }
+        return
+    }
+    if w is LinkButton => lb2 {
+        switch key {
+            case "color"       { lb2.set_text_color(c) }
+            case "hover_color" { lb2.set_hover_color(c) }
+        }
+        return
+    }
+    if w is TitleBar => tb {
+        switch key {
+            case "bg_color"         { tb.set_bg_color(c) }
+            case "text_color"       { tb.set_text_color(c) }
+            case "hover_color"      { tb.set_hover_color(c) }
+            case "close_hover_color"{ tb.set_close_hover_color(c) }
+            case "icon_color"       { tb.set_icon_color(c) }
+            case "sep_color"        { tb.set_separator_color(c) }
+        }
+        return
+    }
+}
+
+// 根节点 "bg"（窗口清屏色）也支持 token：解析后记下 bgToken，换肤时一起重算
+func _apply_doc_bg(UiWindow ui, Dict doc) {
+    var raw = doc.get("bg", null)
+    ui.bg = parse_color(raw, #FFFFFFFF)
+    ui.bgToken = ""
+    if raw is string => s {
+        if thm.isToken(s) { ui.bgToken = s }
+    }
+}
+
 // ==================== UiWindow ====================
 export struct UiWindow {
     Window win
@@ -375,6 +531,11 @@ export struct UiWindow {
     func():void dlgOnClose = null
     Dict[string, any] byId = {}
     Color bg = #FFFFFFFF
+    // ★ 2026-12-31 反哺：根 bg 与控件的主题 token 绑定（见 ThemeToken 的注释）
+    string bgToken = ""
+    Array[ThemeToken] tokens = []
+    // ★ 2026-12-31 反哺：load_ui_fragment 接到页面容器里的根控件（普通窗口为 null）
+    Widget? root = null
     string path = ""
     // ★ 2026-12-24 反哺（CodeStats 实测）：load_ui 原来对"文件读不了 / JSON 非法 / 根不是对象"
     //   一律静默 return（只剩 win.ok=false，看不出哪儿错 ✗，甚至给 .ui 写了 // 注释也毫无提示）。
@@ -395,6 +556,34 @@ export struct UiWindow {
     bool _checkedUnused = false          // 反方向对账（代码 bind 了但 .ui 没声明）只报一次
 
     func find(string id): any { return byId.get(id, null) }
+
+    // ★ 2026-12-31 反哺：`.ui` 运行期换肤（主题 token 的出口；与 Window.applyThemeAll 配套）
+    //   为什么不能直接调 win.applyThemeAll：它会把 .ui 里显式写的颜色全部重置成主题默认色，
+    //   写死 hex 的颜色又跟不上换肤。这里先 applyThemeAll、再把 token 绑定逐条重刷成新主题色 ✓
+    func applyTheme(Theme t) {
+        // 片段（load_ui_fragment）没有自己的 Window ⇒ 只重刷自己的 token 绑定；
+        // 普通窗口才做全窗 applyThemeAll（否则会对空窗口调 SDL ✓）
+        if self.win.ok { self.win.applyThemeAll(t) }
+        if self.bgToken != "" {
+            Color nb = thm.tokenColor(self.bgToken, t)
+            if nb != 0 { self.bg = nb }
+        }
+        for self.tokens.len() to i {
+            ThemeToken b = self.tokens[i]
+            Color c = thm.tokenColor(b.token, t)
+            if c == 0 { continue }
+            var wv = b.widget
+            if wv is Widget { _apply_token(wv, b.key, c) }
+        }
+        core.markFrameRedraw()
+    }
+
+    // ★ 2026-12-31 反哺：把片段根控件挂进 Panel（内容页/子页面用）——
+    //   Panel.setLayoutPadded 会每帧把它同步到面板内区（含裁剪区/窗口缩放跟随）✓
+    func mount(Panel panel) {
+        var rw = self.root
+        if rw is Widget => w { panel.setLayoutPadded(w, 0.0) }
+    }
 
     // ---- overlay / 对话框便捷入口（普通窗口调用是空操作）----
     // ★ 2026-12-08：首次 show() 时对一次账 —— .ui 里声明了 "on"、但代码里**从没 bind 过**
@@ -676,6 +865,7 @@ func _build_children(Array children, any parent, UiWindow ui) {
         var o = _widget_opts(d)
         Widget? w = _create(typ, o)
         if w == null { continue }
+        _record_tokens(d, typ, w, ui)
         if d.has("w") or d.has("h") {
             float dw = _num(d.get("w", null), w.get_w())
             float dh = _num(d.get("h", null), w.get_h())
@@ -713,6 +903,7 @@ func _build_titlebar_panel_kids(Array children, Panel parent, UiWindow ui, float
         var o = _widget_opts(d)
         Widget? w = _create(typ, o)
         if w == null { continue }
+        _record_tokens(d, typ, w, ui)
         if d.has("w") or d.has("h") {
             float dw = _num(d.get("w", null), w.get_w())
             float dh = _num(d.get("h", null), w.get_h())
@@ -755,6 +946,7 @@ func _build_titlebar_children(Array children, AnchorBox body, UiWindow ui, float
         var o = _widget_opts(d)
         Widget? w = _create(typ, o)
         if w == null { continue }
+        _record_tokens(d, typ, w, ui)
         if d.has("w") or d.has("h") {
             float dw = _num(d.get("w", null), w.get_w())
             float dh = _num(d.get("h", null), w.get_h())
@@ -801,6 +993,7 @@ func _build_overlay_children(Array children, AnchorBox body, UiWindow ui) {
         var o = _widget_opts(d)
         Widget? w = _create(typ, o)
         if w == null { continue }
+        _record_tokens(d, typ, w, ui)
         if d.has("w") or d.has("h") {
             float dw = _num(d.get("w", null), w.get_w())
             float dh = _num(d.get("h", null), w.get_h())
@@ -944,7 +1137,7 @@ export func load(string path): UiWindow {
     //   flags 是 SDL 位掩码：resizable 只补 RESIZABLE 位，其它位照抄 .ui
     if resizable { flags = flags | WindowFlag.RESIZABLE }
     if doc.has("flags") { flags = flags | _int(_num(doc.get("flags", null), 0.0)) }
-    ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+    _apply_doc_bg(ui, doc)
     Dict[string, any] wo = {"title": title, "w": w, "h": h, "flags": flags}
     if doc.has("aa") { wo.set("aa", _num(doc.get("aa", null), 0.0)) }
     ui.win = wnd.createWindow(wo)
@@ -1008,6 +1201,8 @@ export func load(string path): UiWindow {
         var tbarW = tbar.createTitleBar(tbOpts)
         ui.win.add(tbarW)
         ui.titleBar = tbarW
+        // ★ 2026-12-31：标题栏的 titlebar_<色> 也支持 token（与控件同一套换肤口径）
+        _record_tokens(tbd, "TitleBar", tbarW, ui)
         // 自绘 × 不发系统 close 事件，必须显式关窗（对话框路径也是这么接的）
         tbarW.on_close(func() { ui.win.requestClose() })
         // 2026-12-12：titlebar_menus → 嵌入式菜单。必须先 setWindowHandle 再 set_center_menu，
@@ -1074,7 +1269,7 @@ export func load_overlay(Window host, string path): UiWindow {
     string title = _str(doc.get("title", "浮层"))
     float w = _num(doc.get("w", null), 420.0)
     float h = _num(doc.get("h", null), 260.0)
-    ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+    _apply_doc_bg(ui, doc)
 
     Dict[string, any] oo = {}
     oo.set("w", w)
@@ -1136,6 +1331,7 @@ func _dialog_build(UiWindow ui) {
     ui.pending = []
     ui.applied = {}
     ui.reported = {}
+    ui.tokens = []
     string real = ui.path
     Dict doc = _read_ui_doc(real, ui)
     if ui.loadError != "" { return }
@@ -1143,7 +1339,7 @@ func _dialog_build(UiWindow ui) {
     string title = _str(doc.get("title", "对话框"))
     float w = _num(doc.get("w", null), 420.0)
     float h = _num(doc.get("h", null), 260.0)
-    ui.bg = parse_color(doc.get("bg", null), #FFFFFFFF)
+    _apply_doc_bg(ui, doc)
     ui.dlgW = _int(w)
     ui.dlgH = _int(h)
     // ★ 2026-12-22：frame_paint=true ⇒ 用公共 msgBox 同款底色/描边（旧 .ui 只 clearColor(ui.bg)）
@@ -1228,5 +1424,54 @@ export func load_dialog(Window host, string path): UiWindow {
     string real = _resolve_ui_path(path)
     ui.path = real
     _dialog_build(ui)     // 先建好控件：load 后即可 bind / find
+    return ui
+}
+
+// ==================== .ui 片段（内容页/子布局）★ 2026-12-31 反哺 ====================
+// 用途：主窗口的**某个内容页**单独放一个 .ui 文件（如 ui/page_about.ui），由代码
+//   `var pg = SDL3.load_ui_fragment("ui/page_about.ui")` 载入，再 `pg.mount(panel)` 挂进占位 Panel。
+// 格式：文件本身就是一个控件节点（"type"/"children"/键，同 main.ui 里的单个节点），**不是**整窗文档
+//   （不建窗、不读 title/w/h/bg 根级窗口键）。控件事件照常 pending + pg.bind({...}) 兑现；
+//   颜色 token 也照常记录 —— 换肤时记得对片段也调一次 pg.applyTheme(t)（它没有自己的窗口）✓
+func _build_fragment_node(Dict d, UiWindow ui): Widget? {
+    string typ = _str(d.get("type", ""))
+    var o = _widget_opts(d)
+    Widget? w = _create(typ, o)
+    if w == null { return null }
+    _record_tokens(d, typ, w, ui)
+    if d.has("w") or d.has("h") {
+        float dw = _num(d.get("w", null), w.get_w())
+        float dh = _num(d.get("h", null), w.get_h())
+        w.set_size(dw, dh)
+    }
+    string id = _str(d.get("id", ""))
+    if id != "" { ui.byId.set(id, w) }
+    var onv = d.get("on", null)
+    if id != "" and onv is Dict {
+        Dict ond = onv as Dict
+        for ond.keys() to ev {
+            string hname = _str(ond.get(ev, ""))
+            if hname != "" { ui.pending.add([id, ev, hname]) }
+        }
+    }
+    var kids = d.get("children", null)
+    if kids is Array { _build_children(kids as Array, w, ui) }
+    return w
+}
+
+export func load_ui_fragment(string path): UiWindow {
+    var ui = new UiWindow()
+    string real = _resolve_ui_path(path)
+    ui.path = real
+    Dict doc = _read_ui_doc(real, ui)
+    if ui.loadError != "" { return ui }
+    _apply_doc_bg(ui, doc)
+    var w = _build_fragment_node(doc, ui)
+    if w == null {
+        ui.loadError = "UI 片段根节点创建失败：" + real
+        print("[LenoSDL3] " + ui.loadError + "\n")
+        return ui
+    }
+    ui.root = w
     return ui
 }

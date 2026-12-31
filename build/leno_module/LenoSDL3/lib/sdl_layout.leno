@@ -215,6 +215,15 @@ export struct HBox impl Widget, HitTest, Tickable, Visible {
         clear()
     }
     func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
+    // ★ 2026-12-31 反哺：重新量一遍子项的固有尺寸 —— add() 时把 get_w()/get_h() 快照进了
+    //   _natW/_natH；之后代码给控件 set_text / 换行（尤其 .ui 片段建完再填动态文案）不会自动更新，
+    //   不重新量的话 VBox 仍按旧高度排版 ⇒ 多行标签互相重叠 ✗（About 页实测踩到）
+    func remeasure() {
+        for _c.len() to i {
+            _natW[i] = _c[i].get_w()
+            _natH[i] = _c[i].get_h()
+        }
+    }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）
@@ -527,6 +536,15 @@ export struct VBox impl Widget, HitTest, Tickable, Visible {
         clear()
     }
     func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
+    // ★ 2026-12-31 反哺：重新量一遍子项的固有尺寸 —— add() 时把 get_w()/get_h() 快照进了
+    //   _natW/_natH；之后代码给控件 set_text / 换行（尤其 .ui 片段建完再填动态文案）不会自动更新，
+    //   不重新量的话 VBox 仍按旧高度排版 ⇒ 多行标签互相重叠 ✗（About 页实测踩到）
+    func remeasure() {
+        for _c.len() to i {
+            _natW[i] = _c[i].get_w()
+            _natH[i] = _c[i].get_h()
+        }
+    }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）
@@ -790,6 +808,15 @@ export struct AnchorBox impl Widget, HitTest, Tickable, Visible {
         clear()
     }
     func clear() { _c = []; _opt = []; _natW = []; _natH = []; _lx = []; _ly = [] }
+    // ★ 2026-12-31 反哺：重新量一遍子项的固有尺寸 —— add() 时把 get_w()/get_h() 快照进了
+    //   _natW/_natH；之后代码给控件 set_text / 换行（尤其 .ui 片段建完再填动态文案）不会自动更新，
+    //   不重新量的话 VBox 仍按旧高度排版 ⇒ 多行标签互相重叠 ✗（About 页实测踩到）
+    func remeasure() {
+        for _c.len() to i {
+            _natW[i] = _c[i].get_w()
+            _natH[i] = _c[i].get_h()
+        }
+    }
     // 绑定窗口句柄：记录自身，并把已添加的子控件一并下发
     func _bind_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd      // 形参遮蔽字段 ⇒ 必须显式 self.（裸写法等于什么都没做 ✗）

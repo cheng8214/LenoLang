@@ -102,6 +102,12 @@ export struct Panel impl Widget, HitTest, Themeable, Tickable, Visible {
         bgColor = color
         core.markFrameRedraw()
     }
+    // ★ 2026-12-31 反哺：补边框色 setter（.ui 主题 token 切主题重刷；与 set_bg_color 对称 ✓）
+    func set_border_color(Color color) {
+        if color == bdrColor { return }
+        bdrColor = color
+        core.markFrameRedraw()
+    }
     func set_enabled(bool e) { enabled = e }
     func set_visible(bool v) { visible = v }
     func is_visible(): bool { return visible }

@@ -123,6 +123,10 @@ export struct ProgressBar impl Widget, HitTest, Themeable, Visible {
     func get_h(): float          { return h }
     func set_pos(float px, float py) { x = px; y = py }
     func set_size(float sw, float sh) { w = sw; h = sh }
+    // ★ 2026-12-31 反哺：颜色 setter（.ui 主题 token 切主题重刷用，原来只有 set() 能写 ✓）
+    func set_track_color(Color c) { trkColor = c; core.markFrameRedraw() }
+    func set_fill_color(Color c)  { fillColor = c; core.markFrameRedraw() }
+    func set_text_color(Color c)  { txtColor = c; core.markFrameRedraw() }
 
     func on_change(func(float):void cb) { onChange = cb }
     // 悬停位置回调（值 = 光标处的进度值，离开时为 -1；x/y = 鼠标位置，供提示气泡定位 ✓）

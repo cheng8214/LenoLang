@@ -167,6 +167,53 @@ Theme _theme = new Theme()
 export func getTheme(): Theme { return _theme }
 export func setTheme(Theme t) { _theme = t }
 
+// ==================== .ui 主题色 token（★ 2026-12-31 反哺）====================
+// 为什么补：.ui 是静态 JSON，颜色写死 hex 后**无法跟随运行期换肤** ——
+//   Window.applyThemeAll 会把每个控件的颜色统一重设为主题字段（Label→txt、Panel→bgAlt、
+//   Button→btnPrimary…），`UiWindow` 又没有重算颜色的入口 ⇒ .ui 里精心配的卡片/侧栏配色
+//   一切主题就被冲掉，只能维护两份 .ui（明/暗）或干脆不支持切主题。
+// 口径：.ui 的颜色值可以写 `@bg` / `@accent` 这类**角色名**；加载时按当前主题解析，
+//   切主题时 `UiWindow.applyTheme(t)` 先 applyThemeAll 再把 token 绑定逐条重算 ⇒ 一份 .ui 两套主题 ✓
+// 不认识的名字返回 0（调用方回退默认色，并在加载处不记绑定）。
+export func isToken(string s): bool {
+    return s.len() >= 2 and s.starts_with("@")
+}
+
+export func tokenColor(string token, Theme t): Color {
+    switch token {
+        case "@bg"             { return t.bg }
+        case "@bg_alt"         { return t.bgAlt }
+        case "@bg_input"       { return t.bgInput }
+        case "@bg_hover"       { return t.bgHover }
+        case "@bg_sel"         { return t.bgSel }
+        case "@bg_zebra"       { return t.bgZebra }
+        case "@bg_header"      { return t.bgHeader }
+        case "@txt"            { return t.txt }
+        case "@txt_input"      { return t.txtInput }
+        case "@txt_on_accent"  { return t.txtOnAccent }
+        case "@txt_dim"        { return t.txtDim }
+        case "@txt_header"     { return t.txtHeader }
+        case "@accent"         { return t.accent }
+        case "@accent_focus"   { return t.accentFocus }
+        case "@accent_bright"  { return t.accentBright }
+        case "@border"         { return t.border }
+        case "@sep"            { return t.sep }
+        case "@sb"             { return t.sb }
+        case "@primary"        { return t.btnPrimary }
+        case "@danger"         { return t.btnDanger }
+        case "@success"        { return t.btnSuccess }
+        case "@warning"        { return t.btnWarning }
+        case "@btn_dark"       { return t.btnDark }
+        case "@tip_bg"         { return t.tipBg }
+        case "@tip_txt"        { return t.tipTxt }
+        case "@tip_brd"        { return t.tipBrd }
+        case "@toast_bg"       { return t.toastBg }
+        case "@toast_txt"      { return t.toastTxt }
+        case "@toast_brd"      { return t.toastBrd }
+    }
+    return 0
+}
+
 // ==================== 预设主题 ====================
 
 // 深色主题（默认值已匹配，返回全新实例以便用户进一步微调）

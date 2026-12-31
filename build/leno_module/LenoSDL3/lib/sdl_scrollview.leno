@@ -233,6 +233,9 @@ export struct ScrollView impl Widget, HitTest, Themeable, Tickable, Visible {
         return c.get_h()
     }
     func set_bg_color(Color color) { bgColor = color }
+    // ★ 2026-12-31 反哺：边框色 / 滚动条色 setter（.ui 主题 token 切主题重刷用 ✓）
+    func set_border_color(Color color) { bdrColor = color }
+    func set_bar_color(Color color) { sbColor = color }
 
     // ---- 滚动范围与约束 ----
     // ★ 2026-11-01：`if x < 0 then 0` 这类写法统一换成 maths.max / maths.clamp，

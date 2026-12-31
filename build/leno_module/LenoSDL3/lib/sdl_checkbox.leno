@@ -80,6 +80,12 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
 
     // ==================== 设置方法 ====================
     func set_text(string t)     { text = t }
+    // ★ 2026-12-31 反哺：补颜色 setter —— .ui 的主题 token（`UiWindow.applyTheme`）切主题时要能重刷颜色，
+    //   原来这几个色只有 `set()` 能写、切主题只能走 applyTheme 统一重置 ✓
+    func set_text_color(Color c)      { txtColor = c }
+    func set_checked_color(Color c)   { checkedColor = c }
+    func set_unchecked_color(Color c) { uncheckedColor = c }
+    func set_border_color(Color c)    { brdColor = c }
     func set_tip(string t)       { _tip = t }
     func set_checked(bool c)     { checked = c }
     func is_checked(): bool     { return checked }
