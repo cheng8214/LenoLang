@@ -279,9 +279,11 @@ export func dialogTitleBarEx(Window dlg, string title, any style): TitleBar {
     //   "msg 弹窗居然能改变大小" ✗（标题栏那套**手动边缘缩放**也会跟着生效，连光标都变 ✗）
     //   ⇒ 弹窗这里显式声明"不可缩放" ✓；显式选项见 sdl_titlebar 的 `resizable` ✓
     Dict o = {title: title, h: _float(DIALOG_TB_H), font_size: 13,
-              title_icon: tbar.appTitleIcon(),
               resizable: false,
-              show_minimize: false, show_maximize: false}
+              show_minimize: false, show_maximize: false,
+              show_close: _os() != "macos",
+              title_icon: if _os() == "macos" then "" else tbar.appTitleIcon(),
+              title_pad: if _os() == "macos" then 36.0 else 12.0}
     // 调用方给了颜色就覆盖（没给就保持控件默认 ✓）
     if style is Dict[string, any] => st {
         // ★ 2026-12-08：允许覆盖标题栏高度（.ui 对话框与设计器预览的 40px 标题行对齐）

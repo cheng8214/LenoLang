@@ -351,6 +351,8 @@ bool _drawBorder = true          // 是否绘制边框（嵌入 ComboBox 时设�
     // ★ 2026-12-29：IME 组词态（TEXT_EDITING 持续期间 = true ✓ 提交/清空即复位 ✓）
     //   组词中回车/空格是"提交候选"，不能触发 on_enter（中文输入法选词误触发搜索 ✗）
     bool composing = false
+    func set_comp_text(string t) { if compText != t { compText = t; composing = t != ""; core.markFrameRedraw() } }
+    string compText = ""
     // ★ 2026-12-06：失焦回调（属性面板"改完不按回车、点别处也应该生效"）
     pri func():void onBlur
     // ★ 2026-12-06：按键钩子（返回 true = 已消费，不再走默认处理）。
@@ -2307,11 +2309,13 @@ _drawBorder = opts.get("border", true)
         //   （实测：搜索框打中文，候选还没选完搜索就自己跑起来了 ✗）
         //   组词串非空 = 组词中；空串（含提交后的清空）= 组词结束 ✓
         if ev.isTextEditing() {
-            composing = ev.text() != ""
+            compText = ev.text()
+            composing = compText != ""
+            core.markFrameRedraw()
             return
         }
         // 提交（TEXT_INPUT）到达 ⇒ 组词结束 ✓（此后按回车才是真的"提交输入"✓）
-        if ev.isTextInput() { composing = false }
+        if ev.isTextInput() { composing = false; compText = "" }
         // ★ 2026-10-29 反哺：补 hover 状态（输入框做"悬停边框高亮 / 显示清除按钮"要用 ✓）
         if ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() {
             var[float, float](hmx, hmy) = ev.mousePos()
@@ -4144,6 +4148,13 @@ _drawBorder = opts.get("border", true)
             r.drawText(_font, placeholder, r.snapX(x + pad), r.snapY(py), _phTextColor())
         } else if text != "" {
             r.drawText(_font, display, r.snapX(x + pad - scrollX), r.snapY(ty), txtColor)
+        }
+        if compText != "" {
+            float compX = x + pad + text_width_to(cursorPos) - scrollX
+            r.drawText(_font, compText, r.snapX(compX), r.snapY(ty), txtColor)
+            var[float, float](_cw, _ch) = _font.measureString(compText)
+            r.setColor(theme.withAlpha(txtColor, 160))
+            r.fillRect(r.snapX(compX), r.snapY(ty + textH - 1.0), _cw, 1.0)
         }
 
         // 光标（与文字同高、垂直对齐；画在裁剪区域内，与 _render_ml 行为一致，
