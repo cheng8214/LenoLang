@@ -2143,6 +2143,39 @@ int vm_ensure_module_initialized(ObjModule* module) {
     return 0;
 }
 
+// 动态模块 call 的标量实参校验（★ 2026-12-31 压测发现）：
+//   modules.call 是运行期调用边界，没有编译期类型检查 ⇒ 这里兜底。
+//   标量类型不匹配（int/float/bool/string/bigint/array/dict）直接拒，避免静默产出错误结果；
+//   复杂类型（struct/face/指针/枚举等）运行期判定成本高，暂放行（数量错由 arity 校验挡掉）。
+static int module_arg_type_ok(Value v, TypeKind want) {
+    switch (want) {
+        case TYPE_ANY: case TYPE_UNKNOWN: case TYPE_INFER: case TYPE_NULL: case TYPE_GENERIC_PARAM:
+            return 1;
+        case TYPE_INT:
+            // 与 call() 的隐式转换同口径（bool/float → int 会转，不能算错）
+            return val_is_int(v) || val_is_bool(v) || val_is_float(v);
+        case TYPE_FLOAT:
+            return val_is_float(v) || val_is_int(v) || val_is_bool(v) ||
+                   (val_is_obj(v) && val_as_obj(v)->type == OBJ_BIGINT);
+        case TYPE_BOOL:
+            return val_is_bool(v);
+        case TYPE_STRING:
+            return val_is_string(v);
+        case TYPE_BIGINT:
+            return val_is_obj(v) && val_as_obj(v)->type == OBJ_BIGINT;
+        case TYPE_ARRAY:
+            return val_is_obj(v) && val_as_obj(v)->type == OBJ_ARRAY;
+        case TYPE_DICT:
+            return val_is_obj(v) && val_as_obj(v)->type == OBJ_DICT;
+        case TYPE_FUNCTION:
+            return val_is_obj(v) && (val_as_obj(v)->type == OBJ_FUNCTION ||
+                                     val_as_obj(v)->type == OBJ_CLOSURE ||
+                                     val_as_obj(v)->type == OBJ_NATIVE);
+        default:
+            return 1;   // 复杂类型暂不拦
+    }
+}
+
 int vm_call_module_export(ObjModule* module, const char* name, int argc, Value* argv, Value* out) {
     if (out) *out = val_null();
     if (!module || !name) return 0;
@@ -2177,6 +2210,32 @@ int vm_call_module_export(ObjModule* module, const char* name, int argc, Value* 
         snprintf(msg, sizeof(msg), "模块导出项 '%s' 不是可调用函数", name);
         native_throw_error(msg);
         return 0;
+    }
+
+    // 运行期实参校验（动态 call 无编译期检查 ⇒ 这里兜底，★ 2026-12-31）
+    ObjFunction* sig = NULL;
+    if (ft == OBJ_CLOSURE) sig = ((ObjClosure*)val_as_obj(fn))->function;
+    else if (ft == OBJ_FUNCTION) sig = (ObjFunction*)val_as_obj(fn);
+    if (sig) {
+        if (argc != sig->arity) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "模块导出项 '%s' 期望 %d 个实参，实际 %d",
+                     name, sig->arity, argc);
+            native_throw_error(msg);
+            return 0;
+        }
+        if (sig->param_types) {
+            for (int i = 0; i < argc && i < sig->arity; i++) {
+                if (!module_arg_type_ok(argv[i], sig->param_types[i])) {
+                    char msg[256];
+                    snprintf(msg, sizeof(msg),
+                             "模块导出项 '%s' 的第 %d 个实参类型不匹配（期望 %s）",
+                             name, i + 1, type_kind_to_string(sig->param_types[i]));
+                    native_throw_error(msg);
+                    return 0;
+                }
+            }
+        }
     }
 
     VM* vm_ptr = current_exec_vm ? current_exec_vm : &vm;

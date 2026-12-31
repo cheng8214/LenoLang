@@ -13,8 +13,10 @@
 //   modules.load_file(string path)             → any
 //   modules.verify(string data)                → bool（只校验格式/版本/字节码，不注册不执行）
 //   modules.call(any mod, string name, Array[any] args) → any
+//   modules.get(any mod, string name)          → any（读导出值；不存在给 null）
 //   modules.has(any mod, string name)          → bool
 //   modules.exports(any mod)                   → Array[string]
+//   modules.unload(any mod)                    → bool（从缓存移除，解除 GC 根引用）
 //   modules.abi()                              → int
 //
 // 设计边界
@@ -24,6 +26,10 @@
 // · 加载/初始化必须在**主线程**（init_chunk 走 vm_run_chunk，内部使用全局 vm）；
 //   加载完成后的 modules.call 可在任意线程调用（worker 线程很常见）✓
 // · 同一份字节（按 FNV-1a 64 哈希）重复 load 直接返回已加载模块，不会重复反序列化 ✓
+//   （缓存里的模块被 GC 标成根 ⇒ 只要不 unload、进程不结束就一直在；要释放请调 unload ✓）
+// · ★ 线程安全契约：模块**全局变量**是同一份共享可变状态。modules.call 本身不加锁——
+//   多线程并发调同一个「会写全局变量」的导出存在数据竞争。约定：导出函数应是**纯函数
+//   或只读全局**；确需跨线程共享可变状态，请在模块内自行用 Atomic / 锁保护。
 // · 跨模块 ABI：LENO_MODULE_ABI_VERSION 变化 ⇒ 旧 .lenm 一律拒载（fail-closed）；
 //   LENO_BIN_VERSION 变化同理（字节码/序列化格式变了必须重编 ✓）。
 // ============================================================================
@@ -250,21 +256,19 @@ static Value modules_call_func(int argc, Value* args) {
 
     int nargs = 0;
     Value* argv = NULL;
-    if (val_is_obj(args[2])) {
-        if (val_as_obj(args[2])->type != OBJ_ARRAY) {
-            native_throw_error("modules.call: 第 3 个参数需要 Array（实参列表）");
+    if (!val_is_obj(args[2]) || val_as_obj(args[2])->type != OBJ_ARRAY) {
+        native_throw_error("modules.call: 第 3 个参数需要 Array（实参列表）");
+        return val_null();
+    }
+    ObjArray* arr = (ObjArray*)val_as_obj(args[2]);
+    nargs = arr->count;
+    if (nargs > 0) {
+        argv = (Value*)malloc(sizeof(Value) * (size_t)nargs);
+        if (!argv) {
+            native_throw_error("modules.call: 内存不足");
             return val_null();
         }
-        ObjArray* arr = (ObjArray*)val_as_obj(args[2]);
-        nargs = arr->count;
-        if (nargs > 0) {
-            argv = (Value*)malloc(sizeof(Value) * (size_t)nargs);
-            if (!argv) {
-                native_throw_error("modules.call: 内存不足");
-                return val_null();
-            }
-            for (int i = 0; i < nargs; i++) argv[i] = arr->elements[i];
-        }
+        for (int i = 0; i < nargs; i++) argv[i] = arr->elements[i];
     }
 
     Value out = val_null();
@@ -356,6 +360,29 @@ static Value modules_exports_func(int argc, Value* args) {
     return av;
 }
 
+// modules.unload(mod) -> bool
+// 从缓存移除并解除对该模块的 GC 根引用。语义：
+//   · 之后同一份字节再 load_bytes/load_file 会**重新反序列化**（新模块、新状态）；
+//   · 若调用方也不再持有句柄，模块对象可被 GC 回收（否则缓存会一直 root 住它，
+//     长驻进程热更新会只涨不降 ✗ —— 这是本接口存在的原因）。
+static Value modules_unload_func(int argc, Value* args) {
+    (void)argc;
+    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_MODULE) {
+        native_throw_error("modules.unload: 参数不是模块句柄（请用 modules.load_* 的返回值）");
+        return val_bool(false);
+    }
+    ObjModule* mod = (ObjModule*)val_as_obj(args[0]);
+    for (int i = 0; i < g_bundle_count; i++) {
+        if (g_bundles[i].mod == mod) {
+            // 用最后一个元素填补，保持数组紧凑
+            g_bundles[i] = g_bundles[g_bundle_count - 1];
+            g_bundle_count--;
+            return val_bool(true);
+        }
+    }
+    return val_bool(false);
+}
+
 // modules.abi() -> int
 static Value modules_abi_func(int argc, Value* args) {
     (void)argc; (void)args;
@@ -382,6 +409,8 @@ void modules_init_module(void) {
                                   &NATIVE_T_BOOL, NATIVE_FIXED(any_str_t));
     native_register_module_method("modules", "exports", modules_exports_func,
                                   &NATIVE_T_ARR_STRING, NATIVE_FIXED(any_t));
+    native_register_module_method("modules", "unload", modules_unload_func,
+                                  &NATIVE_T_BOOL, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "abi", modules_abi_func,
                                   &NATIVE_T_INT, NATIVE_FIXED_NONE(0));
 }

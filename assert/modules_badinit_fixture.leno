@@ -1,0 +1,2 @@
+// modules_badinit_fixture.leno —— 模块顶层就抛错（init 失败场景）
+throw "init-failed"

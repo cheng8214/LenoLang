@@ -55,6 +55,13 @@ main() {
     check("GC 后重载仍是同一模块（bump 续到 2）", _str(modules.call(m2, "bump", [])) == "2")
     check("GC 后 tag 仍可用", _str(modules.call(m2, "tag", [])) == "alive")
 
+    // ①.5 unload：从缓存移除后重载 = 全新模块（状态重置），且解除根引用允许回收
+    var mu = modules.load_bytes(bin)   // 命中缓存（与 m2 同一模块）
+    check("unload 命中缓存返回 true", modules.unload(mu) == true)
+    check("重复 unload 返回 false", modules.unload(mu) == false)
+    var m3 = modules.load_bytes(bin)   // 已移除 → 重新反序列化，bump 重新从 1 开始
+    check("unload 后重载 = 全新模块（bump=1）", _str(modules.call(m3, "bump", [])) == "1")
+
     // ② 超出缓存上限：加载 20 个不同内容的包，逐个都能用、互不串号
     Array[any] mods = []
     int i = 0

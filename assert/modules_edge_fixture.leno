@@ -1,0 +1,13 @@
+// modules_edge_fixture.leno —— test_modules_edge 的被测模块
+export func add2(int a, int b): int {
+    return a + b
+}
+
+export func noarg(): string {
+    return "hi"
+}
+
+export func boom(): int {
+    throw "boom-from-module"
+    return 0
+}

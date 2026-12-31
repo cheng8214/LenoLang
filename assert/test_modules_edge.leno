@@ -1,0 +1,87 @@
+// test_modules_edge.leno —— modules 边界：实参数量/类型、异常态、init 失败、非句柄参数
+import dirs
+import files
+import Sys
+import modules
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+func build(string fixture): string {
+    string script_dir = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(script_dir, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    _exec("\"" + exe + "\" -m \"" + dirs.join(script_dir, fixture) + "\"", 60000)
+    return dirs.join(script_dir, fixture.replace(".leno", ".lenm"))
+}
+
+main() {
+    string ba = build("modules_edge_fixture.leno")
+    string bb = build("modules_badinit_fixture.leno")
+    if not files.exists(ba) or not files.exists(bb) {
+        print("[FAIL] 未能生成 .lenm")
+        _exit(1)
+    }
+    var m = modules.load_bytes(files.read(ba))
+
+    // ① 实参数不足 / 多余 / 类型错 —— 都不该崩，且要能被 catch
+    bool c1 = false
+    try { modules.call(m, "add2", [1]) } catch e { c1 = true }
+    check("实参不足抛错可捕获", c1)
+
+    bool c2 = false
+    try { modules.call(m, "add2", [1, 2, 3]) } catch e { c2 = true }
+    check("实参多余抛错可捕获", c2)
+
+    bool c3 = false
+    try { modules.call(m, "add2", ["a", "b"]) } catch e { c3 = true }
+    check("实参类型错抛错可捕获", c3)
+
+    bool c4 = false
+    try { modules.call(m, "add2", null) } catch e { c4 = true }
+    check("实参传 null 抛错可捕获", c4)
+
+    bool c5 = false
+    try { modules.call(m, "add2", 42) } catch e { c5 = true }
+    check("实参传非数组抛错可捕获", c5)
+
+    // ② 导出抛异常后，模块仍可继续用（异常态要清干净）
+    bool e1 = false
+    try { modules.call(m, "boom", []) } catch e { e1 = true }
+    check("导出 throw 可捕获", e1)
+    check("throw 之后仍可 call add2(2,3)=5", _str(modules.call(m, "add2", [2, 3])) == "5")
+    check("throw 之后 has('add2') 仍为 true", modules.has(m, "add2"))
+    check("throw 之后 get('add2') 非 null", modules.get(m, "add2") != null)
+
+    // ③ 非模块句柄参数
+    bool h1 = false
+    try { modules.has(123, "x") } catch e { h1 = true }
+    check("has(非句柄) 抛错可捕获", h1)
+    bool h2 = false
+    try { modules.exports("str") } catch e { h2 = true }
+    check("exports(非句柄) 抛错可捕获", h2)
+    bool h3 = false
+    try { modules.call(null, "add2", []) } catch e { h3 = true }
+    check("call(null句柄) 抛错可捕获", h3)
+
+    // ④ init 失败：load 应抛错，且不影响后续加载别的包
+    bool i1 = false
+    try { modules.load_bytes(files.read(bb)) } catch e { i1 = true }
+    check("init 抛错的包 load 可捕获", i1)
+    check("init 失败后仍可 load 正常包", modules.load_bytes(files.read(ba)) != null)
+
+    try { files.delete(ba) } catch e { print("[清理] " + _str(e)) }
+    try { files.delete(bb) } catch e { print("[清理] " + _str(e)) }
+
+    print("test_modules_edge: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}
