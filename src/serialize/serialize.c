@@ -1384,6 +1384,11 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         //   否则写 0；ret_type_count ∈ {0, return_count}。
         if (arity > MAX_ARITY) { free(name); return 0; }
         if (ret_type_count > 0 && ret_type_count != return_count) { free(name); return 0; }
+        // ★ 2026-12-31（压测发现）：布尔标记只能是 0/1。变异成其它字节（如 0x58/0x30）会让
+        //   普通函数变成 is_async=1（truthy）⇒ OP_CALL 走 vm_start_async_call，在宿主 VM 里
+        //   塞进永远不运行的协程并留下 pending 计数（退时报"还有 N 个协程/异步 IO 未完成"）。
+        //   非 0/1 一律按损坏包拒绝。
+        if (has_try > 1 || is_ctor > 1 || is_async > 1) { free(name); return 0; }
         ObjFunction* func = (ObjFunction*)gc_alloc(sizeof(ObjFunction), OBJ_FUNCTION);
         if (!func) { free(name); return 0; }
         func->arity = (int)arity;
