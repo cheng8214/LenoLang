@@ -411,6 +411,16 @@
                 frame = &vm.frames[vm.frame_cnt - 1];                                  \
                 DISPATCH();                                                            \
             }                                                                          \
+            /* ★ 2026-12-31（压测发现）：操作数必须是 int/bigint（与 BITAND_BODY 同口径）。  \
+               变异/畸形字节码把非数值（如 string）送进来时，promote_to_bigint 把指针位当  \
+               数字、VM_IO(cv) 取到的"移位量"是 NaN-box 载荷位（巨大）⇒ bigint 移位按巨量  \
+               分配/越界访问崩溃（实测 .lenm 变异后 modules.call 崩在 SHL）✗ */           \
+            if ((!val_is_int(bv) && !VM_IS_BIG(bv)) || (!val_is_int(cv) && !VM_IS_BIG(cv))) { \
+                if (!throw_runtime_error_with_operands("左移运算: 操作数必须是整数",      \
+                        "SHL (<<)", bv, cv, GET_CURRENT_LINE())) return -1;            \
+                frame = &vm.frames[vm.frame_cnt - 1];                                  \
+                DISPATCH();                                                            \
+            }                                                                          \
             /* ★ 2026-10-24：**负移位量**明确报错（原来静默钳到 0）。                     \
                下面 bigint 路径里是 `(int)(sh < 0 ? 0 : sh)` ⇒ `8 << -1` 算出 0、      \
                一声不吭。负移位量本身就是笔误，应当场报错。                            \
@@ -465,6 +475,13 @@
                 frame = &vm.frames[vm.frame_cnt - 1];                                  \
                 DISPATCH();                                                            \
             }                                                                          \
+            /* ★ 2026-12-31（压测发现）：同 SHL —— 非 int/bigint 操作数进 bigint 路径会崩 */ \
+            if ((!val_is_int(bv) && !VM_IS_BIG(bv)) || (!val_is_int(cv) && !VM_IS_BIG(cv))) { \
+                if (!throw_runtime_error_with_operands("右移运算: 操作数必须是整数",      \
+                        "SHR (>>)", bv, cv, GET_CURRENT_LINE())) return -1;            \
+                frame = &vm.frames[vm.frame_cnt - 1];                                  \
+                DISPATCH();                                                            \
+            }                                                                          \
             /* ★ 2026-10-24：负移位量报错（同 SHL，原来静默钳到 0）*/                    \
             if (val_is_int(cv) && VM_IO(cv) < 0) {                                     \
                 if (!throw_runtime_error_with_operands("移位量不能为负", "SHR (>>)",    \
@@ -503,6 +520,15 @@
         if (unlikely(!val_is_int(vb) || !val_is_int(vc))) {   /* 见 BITAND_BODY */      \
             if (val_is_null(vb) || val_is_null(vc)) {                                  \
                 if (!throw_runtime_error_with_operands("逻辑右移运算: null 不能参与运算", \
+                        "USHR (>>>)", vb, vc, GET_CURRENT_LINE())) return -1;          \
+                frame = &vm.frames[vm.frame_cnt - 1];                                  \
+                DISPATCH();                                                            \
+            }                                                                          \
+            /* ★ 2026-12-31（压测发现）：操作数必须是 int/bigint —— 原来只有"非 int 且非 bigint" \
+               兜底报错放在 bigint 分支**之后**，因此 string+bigint 这类组合会先掉进    \
+               bigint 分支：promote_to_bigint(string) 把指针位当数字 ⇒ 崩溃 ✗ */        \
+            if ((!val_is_int(vb) && !VM_IS_BIG(vb)) || (!val_is_int(vc) && !VM_IS_BIG(vc))) { \
+                if (!throw_runtime_error_with_operands("逻辑右移运算: 操作数必须是整数",   \
                         "USHR (>>>)", vb, vc, GET_CURRENT_LINE())) return -1;          \
                 frame = &vm.frames[vm.frame_cnt - 1];                                  \
                 DISPATCH();                                                            \

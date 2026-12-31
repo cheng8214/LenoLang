@@ -407,6 +407,23 @@ static const char* meta_value_type_name(Value v) {
     return "any";
 }
 
+// 签名拼接：安全追加（截断时不越界；off 始终 clamp 在 [0, cap-1]）
+// ★ 2026-12-31：原实现用 `off += snprintf(buf+off, sizeof(buf)-off, ...)` —— snprintf 返回
+//   "本该写入的长度"，一旦截断 off 会超过 sizeof(buf)，下一轮 `sizeof - off` 无符号下溢
+//   成巨大 size ⇒ buf+off 越界写（导出名/参数很多或畸形元数据时崩溃）。
+static void meta_cat(char* buf, int cap, int* off, const char* s) {
+    if (!s) s = "";
+    int cur = *off;
+    if (cur < 0) cur = 0;
+    if (cur >= cap - 1) { *off = cap - 1; return; }
+    size_t avail = (size_t)(cap - cur);
+    size_t n = strlen(s);
+    if (n >= avail) n = avail - 1;
+    if (n > 0) memcpy(buf + cur, s, n);
+    buf[cur + (int)n] = '\0';
+    *off = cur + (int)n;
+}
+
 // 把一个导出值渲染成签名串：函数 → `name(t1, t2): ret`，原生/绑定 → `name(...)`，
 // 值导出 → `name = type`。（param_types / return_types 已随 .lenm 序列化 ✓）
 static ObjString* meta_signature(const char* name, Value ev) {
@@ -422,26 +439,34 @@ static ObjString* meta_signature(const char* name, Value ev) {
     }
 
     if (fn) {
-        off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%s(", name);
+        meta_cat(buf, (int)sizeof(buf), &off, name);
+        meta_cat(buf, (int)sizeof(buf), &off, "(");
+        // ★ 2026-12-31：正常包 arity ≤ MAX_ARITY（反序列化已校验），这里再兜一层，
+        //   防止异常 arity（如被变异的 .lenm）带着循环跑到 param_types 之外
+        int np = fn->arity;
+        if (np > MAX_ARITY) np = MAX_ARITY;
         if (fn->param_types) {
-            for (int i = 0; i < fn->arity; i++) {
-                off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%s%s",
-                                i > 0 ? ", " : "", type_kind_to_string(fn->param_types[i]));
+            for (int i = 0; i < np; i++) {
+                if (i > 0) meta_cat(buf, (int)sizeof(buf), &off, ", ");
+                meta_cat(buf, (int)sizeof(buf), &off, type_kind_to_string(fn->param_types[i]));
             }
         }
-        off += snprintf(buf + off, sizeof(buf) - (size_t)off, ")");
+        meta_cat(buf, (int)sizeof(buf), &off, ")");
         if (fn->return_count == 0) {
-            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": void");
+            meta_cat(buf, (int)sizeof(buf), &off, ": void");
         } else if (fn->return_count >= 1 && fn->return_types) {
-            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": %s",
-                            type_kind_to_string(fn->return_types[0]));
+            meta_cat(buf, (int)sizeof(buf), &off, ": ");
+            meta_cat(buf, (int)sizeof(buf), &off, type_kind_to_string(fn->return_types[0]));
         } else {
-            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": any");
+            meta_cat(buf, (int)sizeof(buf), &off, ": any");
         }
     } else if (is_native_like) {
-        off += snprintf(buf, sizeof(buf), "%s(...)", name);
+        meta_cat(buf, (int)sizeof(buf), &off, name);
+        meta_cat(buf, (int)sizeof(buf), &off, "(...)");
     } else {
-        off += snprintf(buf, sizeof(buf), "%s = %s", name, meta_value_type_name(ev));
+        meta_cat(buf, (int)sizeof(buf), &off, name);
+        meta_cat(buf, (int)sizeof(buf), &off, " = ");
+        meta_cat(buf, (int)sizeof(buf), &off, meta_value_type_name(ev));
     }
     return str_new(buf, off);
 }

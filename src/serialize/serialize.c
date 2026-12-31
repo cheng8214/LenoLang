@@ -1377,6 +1377,13 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         if ((int)upvalue_count < 0 || (int)upvalue_count > MAX_UPVALUES) { free(name); return 0; }
         // 寄存器高水位；编译端上限是 256（8 位寄存器号）。损坏的值会让建帧按 8*local_count 巨量 malloc
         if ((int)local_count < 0 || (int)local_count > 256) { free(name); return 0; }
+        // ★ 2026-12-31（压测发现）：arity 与 param_count / ret_type_count 必须自洽且受限。
+        //   1 字节变异能把 arity 改成 1476395010（实测）→ modules.meta 的
+        //   `for (i < fn->arity) fn->param_types[i]` 越界读崩溃；GC 释放按 arity 遍历
+        //   param_generic_names 也会越界。合法编译产物：param_types 非空时 param_count==arity，
+        //   否则写 0；ret_type_count ∈ {0, return_count}。
+        if (arity > MAX_ARITY) { free(name); return 0; }
+        if (ret_type_count > 0 && ret_type_count != return_count) { free(name); return 0; }
         ObjFunction* func = (ObjFunction*)gc_alloc(sizeof(ObjFunction), OBJ_FUNCTION);
         if (!func) { free(name); return 0; }
         func->arity = (int)arity;
@@ -1410,6 +1417,13 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             free(name);
             return 0;
         }
+        // ★ 2026-12-31（压测发现）：param_count 必须 == arity 或 0（正常编译产物语义，
+        //   见写端 `param_count = (arity > 0 && param_types) ? arity : 0`）——否则
+        //   `for (i < arity) param_types[i]` 类遍历越界（meta_signature 等）。
+        if (param_count > 0 && param_count != arity) {
+            free(name);
+            return 0;
+        }
 
         if (param_count > 0) {
             if (!ctx_count_fits(ctx, param_count, 1)) { free(name); return 0; }
@@ -1435,6 +1449,7 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         }
         func->type_param_count = (int)tp_count;
         func->type_param_names = NULL;
+        if (tp_count > MAX_ARITY) { free(name); return 0; }
         if (tp_count > 0) {
             // 每个条目是一个字符串：u32 长度 + 载荷 ⇒ 至少 4 字节
             if (!ctx_count_fits(ctx, tp_count, 4)) { free(name); return 0; }
@@ -1462,6 +1477,10 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         // 参数级泛型类型参数名
         uint32_t pgn_count;
         if (!ctx_read_u32(ctx, &pgn_count)) {
+            free(name);
+            return 0;
+        }
+        if (pgn_count > 0 && pgn_count != arity) {
             free(name);
             return 0;
         }
@@ -1495,6 +1514,13 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         }
         uint32_t pgeneric_count;
         if (!ctx_read_u32(ctx, &pgeneric_count)) {
+            free_pgnames(func->param_generic_names, (int)pgn_count);
+            func->param_generic_names = NULL;
+            free(name);
+            return 0;
+        }
+        // 有泛型参数名的参数数量（语义上是 ≤ arity 的计数，不是数组长度）
+        if (pgeneric_count > arity) {
             free_pgnames(func->param_generic_names, (int)pgn_count);
             func->param_generic_names = NULL;
             free(name);
