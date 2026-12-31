@@ -235,6 +235,14 @@ func _widget_opts(Dict d): Dict[string, any] {
             o.set("align", _int(_num(d.get("text_align", null), 0.0)))
         }
     }
+    // ★ 2026-12-31 反哺：Button 的 align 同样是布局交叉轴 + 文字对齐双语义（scope both）——
+    //   侧栏导航按钮要"VBox 里撑满宽度(align:3)"+"图标+文字整块居中(textAlign:1)"，同一键做不到；
+    //   这里让 text_align 单独覆盖 Button 的文字对齐（默认居中 1）✓
+    if typ == "Button" {
+        if d.has("text_align") {
+            o.set("align", _int(_num(d.get("text_align", null), 1.0)))
+        }
+    }
     // 数组键：ComboBox / ListBox 的 items、TabControl 的 tabs
     for ["items", "tabs"] to ak {
         if not d.has(ak) { continue }
