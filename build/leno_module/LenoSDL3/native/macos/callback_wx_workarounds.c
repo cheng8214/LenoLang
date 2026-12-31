@@ -34,8 +34,18 @@ static long l3_append(char** buf,long* len,long* cap,const char* data,long n){
 }
 static long l3_write_cb(void* data,long sz,long nm,void* ud){ return l3_append(&l3_body,&l3_body_len,&l3_body_cap,data,sz*nm); }
 static long l3_hdr_cb(void* data,long sz,long nm,void* ud){ return l3_append(&l3_hdr,&l3_hdr_len,&l3_hdr_cap,data,sz*nm); }
+static void* l3_open_curl(void){
+  const char* env=getenv("LENO_CURL_LIB");
+  void* c=0;
+  if(env && *env) c=dlopen(env,1);
+  if(!c) c=dlopen("@loader_path/libcurl.dylib",1);
+  if(!c) c=dlopen("@rpath/libcurl.dylib",1);
+  if(!c) c=dlopen("libcurl.dylib",1);
+  if(!c) c=dlopen("/usr/lib/libcurl.4.dylib",1);
+  return c;
+}
 int l3_curl_perform_collect(void* h){
-  void* c=dlopen("/usr/lib/libcurl.4.dylib",1); if(!c) return -1;
+  void* c=l3_open_curl(); if(!c) return -1;
   typedef int (*setopt_fn)(void*,int,...);
   setopt_fn setopt=dlsym(c,"curl_easy_setopt");
   int (*perform)(void*)=dlsym(c,"curl_easy_perform");
