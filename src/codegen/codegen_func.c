@@ -151,6 +151,18 @@ ObjFunction* gen_func_proto(CodeGen* gen, Ast* ast) {
     func->is_async = ast->u.func.is_async;
     func->return_count = 0;
     func->return_types = NULL;
+    // ★ 2026-12-31：把声明返回类型落到运行期函数对象 —— 此前 return_count/return_types
+    //   恒为 0/NULL（死字段），modules.meta 的导出签名 manifest 因此读不到返回类型。
+    //   .lenm 序列化本就有这两个字段（读/写都兼容），这里只是开始真正填值；
+    //   旧 .lenm 仍是 return_count=0，加载后 meta 返回类型退化为 any，不影响加载 ✓
+    if (ast->u.func.return_type &&
+        ast->u.func.return_type->kind != TYPE_UNKNOWN &&
+        ast->u.func.return_type->kind != TYPE_INFER &&
+        ast->u.func.return_type->kind != TYPE_NULL) {
+        func->return_count = 1;
+        func->return_types = (TypeKind*)malloc(sizeof(TypeKind));
+        if (func->return_types) func->return_types[0] = ast->u.func.return_type->kind;
+    }
 
     // 设置参数类型
     if (ast->u.func.param_types) {

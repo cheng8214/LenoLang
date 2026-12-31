@@ -16,6 +16,7 @@
 //   modules.get(any mod, string name)          → any（读导出值；不存在给 null）
 //   modules.has(any mod, string name)          → bool
 //   modules.exports(any mod)                   → Array[string]
+//   modules.meta(any mod)                      → Dict{name, exports}（导出签名 manifest）
 //   modules.unload(any mod)                    → bool（从缓存移除，解除 GC 根引用）
 //   modules.abi()                              → int
 //
@@ -360,6 +361,119 @@ static Value modules_exports_func(int argc, Value* args) {
     return av;
 }
 
+// 运行期值 → 类型名（meta 的值导出用，尽力而为）
+static const char* meta_value_type_name(Value v) {
+    if (val_is_null(v)) return "null";
+    if (val_is_bool(v)) return "bool";
+    if (val_is_int(v)) return "int";
+    if (val_is_float(v)) return "float";
+    if (val_is_string(v)) return "string";
+    if (val_is_obj(v)) {
+        switch (val_as_obj(v)->type) {
+            case OBJ_BIGINT:   return "bigint";
+            case OBJ_ARRAY:    return "array";
+            case OBJ_DICT:     return "dict";
+            case OBJ_FUNCTION: case OBJ_CLOSURE: return "function";
+            case OBJ_NATIVE:   return "native";
+            case OBJ_BOUND_METHOD: return "method";
+            case OBJ_STRUCT:   return "struct";
+            case OBJ_STRUCT_DEF: return "struct_type";
+            case OBJ_ENUM_DEF: return "enum_type";
+            default: return "object";
+        }
+    }
+    return "any";
+}
+
+// 把一个导出值渲染成签名串：函数 → `name(t1, t2): ret`，原生/绑定 → `name(...)`，
+// 值导出 → `name = type`。（param_types / return_types 已随 .lenm 序列化 ✓）
+static ObjString* meta_signature(const char* name, Value ev) {
+    char buf[512];
+    int off = 0;
+    ObjFunction* fn = NULL;
+    int is_native_like = 0;
+    if (val_is_obj(ev)) {
+        ObjType t = val_as_obj(ev)->type;
+        if (t == OBJ_FUNCTION) fn = (ObjFunction*)val_as_obj(ev);
+        else if (t == OBJ_CLOSURE) fn = ((ObjClosure*)val_as_obj(ev))->function;
+        else if (t == OBJ_NATIVE || t == OBJ_BOUND_METHOD) is_native_like = 1;
+    }
+
+    if (fn) {
+        off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%s(", name);
+        if (fn->param_types) {
+            for (int i = 0; i < fn->arity; i++) {
+                off += snprintf(buf + off, sizeof(buf) - (size_t)off, "%s%s",
+                                i > 0 ? ", " : "", type_kind_to_string(fn->param_types[i]));
+            }
+        }
+        off += snprintf(buf + off, sizeof(buf) - (size_t)off, ")");
+        if (fn->return_count == 0) {
+            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": void");
+        } else if (fn->return_count >= 1 && fn->return_types) {
+            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": %s",
+                            type_kind_to_string(fn->return_types[0]));
+        } else {
+            off += snprintf(buf + off, sizeof(buf) - (size_t)off, ": any");
+        }
+    } else if (is_native_like) {
+        off += snprintf(buf, sizeof(buf), "%s(...)", name);
+    } else {
+        off += snprintf(buf, sizeof(buf), "%s = %s", name, meta_value_type_name(ev));
+    }
+    return str_new(buf, off);
+}
+
+// modules.meta(mod) -> Dict{ name:string, exports:Array[string] }
+// 导出签名 manifest（运行时从已加载模块的函数 param_types/return_types 提取，
+// **不改 .lenm 格式**）。给 IDE / 静态检查 / 未来的 load_pkg 版本协商用。
+static Value modules_meta_func(int argc, Value* args) {
+    (void)argc;
+    ObjModule* mod = as_module(args[0], "modules.meta");
+    if (!mod) return val_null();
+    if (vm_ensure_module_initialized(mod) != 0) return val_null();
+
+    // 先建好要用的键/值，全部挂根，再组装 dict（dict_set 扩容 malloc 失败会触发 GC）
+    ObjString* k_name = str_new("name", 4);
+    ObjString* k_exports = str_new("exports", 7);
+    Value namev = val_obj((Object*)str_copy(mod->name ? mod->name : "",
+                                           (int)(mod->name ? strlen(mod->name) : 0)));
+    ObjArray* arr = arr_new(8);
+    Value arrv = val_obj((Object*)arr);
+    gc_push_root(&arrv);
+    gc_push_root(&namev);
+
+    ObjDict* d = mod->exports;
+    if (d) {
+        for (int i = 0; i < d->order_count; i++) {
+            Value key = d->order[i];
+            if (val_is_null(key)) continue;
+            Value ev = dict_get(d, key);
+            if (val_is_null(ev)) continue;
+            if (!val_is_obj(key) || val_as_obj(key)->type != OBJ_STRING) continue;
+            const char* ename = ((ObjString*)val_as_obj(key))->chars;
+            ObjString* sig = meta_signature(ename, ev);
+            if (sig) mb_arr_push(arr, val_obj((Object*)sig));
+        }
+    }
+    // 组装 dict：meta、键都先 root 再 dict_set（dict_set 扩容 malloc 失败会触发 GC）
+    ObjDict* meta = dict_new(4);
+    Value metav = val_obj((Object*)meta);
+    Value k_name_v = val_obj((Object*)k_name);
+    Value k_exports_v = val_obj((Object*)k_exports);
+    gc_push_root(&metav);
+    gc_push_root(&k_name_v);
+    gc_push_root(&k_exports_v);
+    dict_set(meta, k_name_v, namev);
+    dict_set(meta, k_exports_v, arrv);
+    gc_pop_root();   // k_exports_v
+    gc_pop_root();   // k_name_v
+    gc_pop_root();   // metav
+    gc_pop_root();   // namev
+    gc_pop_root();   // arrv
+    return metav;
+}
+
 // modules.unload(mod) -> bool
 // 从缓存移除并解除对该模块的 GC 根引用。语义：
 //   · 之后同一份字节再 load_bytes/load_file 会**重新反序列化**（新模块、新状态）；
@@ -409,6 +523,8 @@ void modules_init_module(void) {
                                   &NATIVE_T_BOOL, NATIVE_FIXED(any_str_t));
     native_register_module_method("modules", "exports", modules_exports_func,
                                   &NATIVE_T_ARR_STRING, NATIVE_FIXED(any_t));
+    native_register_module_method("modules", "meta", modules_meta_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "unload", modules_unload_func,
                                   &NATIVE_T_BOOL, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "abi", modules_abi_func,

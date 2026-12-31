@@ -79,6 +79,22 @@ main() {
         for ex to e { if e == "add" { has_add = true } }
         check("exports 含 'add'", has_add)
 
+        // meta：导出签名 manifest（name + 每个导出的签名串）
+        var meta = modules.meta(m) as Dict[string, any]
+        check("meta.name = 模块名", _str(meta["name"]) == "modules_bundle_fixture")
+        Array[string] msig = meta["exports"] as Array[string]
+        bool has_add_sig = false
+        bool has_ans_sig = false
+        bool has_upper_sig = false
+        for msig to s {
+            if s == "add(int, int): int" { has_add_sig = true }
+            if s == "ANSWER = int" { has_ans_sig = true }
+            if s == "upper(string): string" { has_upper_sig = true }
+        }
+        check("meta.exports 含 'add(int, int): int'", has_add_sig)
+        check("meta.exports 含常量 'ANSWER = int'", has_ans_sig)
+        check("meta.exports 含 'upper(string): string'", has_upper_sig)
+
         // 未导出项调用抛错且之后仍可正常调用
         bool noexp_caught = false
         try {
