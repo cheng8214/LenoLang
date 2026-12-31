@@ -94,6 +94,8 @@ main() {
         check("meta.exports 含 'add(int, int): int'", has_add_sig)
         check("meta.exports 含常量 'ANSWER = int'", has_ans_sig)
         check("meta.exports 含 'upper(string): string'", has_upper_sig)
+        check("meta.version 默认空（未传 --module-version）", _str(meta["version"]) == "")
+        check("modules.version 默认空", modules.version(m) == "")
 
         // 未导出项调用抛错且之后仍可正常调用
         bool noexp_caught = false

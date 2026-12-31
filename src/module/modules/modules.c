@@ -16,7 +16,8 @@
 //   modules.get(any mod, string name)          → any（读导出值；不存在给 null）
 //   modules.has(any mod, string name)          → bool
 //   modules.exports(any mod)                   → Array[string]
-//   modules.meta(any mod)                      → Dict{name, exports}（导出签名 manifest）
+//   modules.meta(any mod)                      → Dict{name, version, exports}（导出签名 manifest）
+//   modules.version(any mod)                   → string（header 版本字符串，旧包给 ""）
 //   modules.unload(any mod)                    → bool（从缓存移除，解除 GC 根引用）
 //   modules.abi()                              → int
 //
@@ -50,6 +51,7 @@ extern VM vm;   // 主 VM（modules.load_* 只允许在主线程执行，见 vm_
 typedef struct {
     uint64_t hash;
     ObjModule* mod;
+    char* version;      // .lenm header 里的版本字符串（malloc，unload/覆盖时释放）
 } LoadedBundle;
 // 按需扩容（不再写死 16）：同一份字节重复 load 必须稳定命中同一模块（状态延续）——
 // 固定上限会**静默**丢弃缓存，第 17 个包起「同一字节 → 不同模块」，状态悄悄重置 ✗。
@@ -73,7 +75,14 @@ static ObjModule* find_cached_bundle(uint64_t hash) {
     return NULL;
 }
 
-static void remember_bundle(uint64_t hash, ObjModule* mod) {
+static int find_bundle_index(ObjModule* mod) {
+    for (int i = 0; i < g_bundle_count; i++) {
+        if (g_bundles[i].mod == mod) return i;
+    }
+    return -1;
+}
+
+static void remember_bundle(uint64_t hash, ObjModule* mod, char* version) {
     if (g_bundle_count >= g_bundle_cap) {
         int nc = g_bundle_cap ? g_bundle_cap * 2 : 16;
         LoadedBundle* nb = (LoadedBundle*)realloc(g_bundles, (size_t)nc * sizeof(LoadedBundle));
@@ -83,6 +92,7 @@ static void remember_bundle(uint64_t hash, ObjModule* mod) {
     }
     g_bundles[g_bundle_count].hash = hash;
     g_bundles[g_bundle_count].mod = mod;
+    g_bundles[g_bundle_count].version = version;
     g_bundle_count++;
 }
 
@@ -123,8 +133,10 @@ static ObjModule* load_bundle_bytes(const unsigned char* data, size_t size, cons
     if (cached) return cached;
 
     ObjModule* mod = NULL;
-    SerializeResult r = module_bundle_deserialize_from_memory(data, size, &mod);
+    char* version = NULL;
+    SerializeResult r = module_bundle_deserialize_from_memory(data, size, &mod, &version);
     if (r != SERIALIZE_OK || !mod) {
+        free(version);
         char msg[512];
         char detail[320];
         bundle_error_text(r != SERIALIZE_OK ? r : SERIALIZE_ERR_FORMAT, detail, sizeof(detail));
@@ -134,9 +146,10 @@ static ObjModule* load_bundle_bytes(const unsigned char* data, size_t size, cons
     }
     if (vm_ensure_module_initialized(mod) != 0) {
         // 初始化异常已挂在当前 VM 上（native_throw_error / 运行期异常）
+        free(version);
         return NULL;
     }
-    remember_bundle(hash, mod);
+    remember_bundle(hash, mod, version);
     return mod;
 }
 
@@ -436,12 +449,17 @@ static Value modules_meta_func(int argc, Value* args) {
     // 先建好要用的键/值，全部挂根，再组装 dict（dict_set 扩容 malloc 失败会触发 GC）
     ObjString* k_name = str_new("name", 4);
     ObjString* k_exports = str_new("exports", 7);
+    ObjString* k_version = str_new("version", 7);
     Value namev = val_obj((Object*)str_copy(mod->name ? mod->name : "",
                                            (int)(mod->name ? strlen(mod->name) : 0)));
+    int bidx = find_bundle_index(mod);
+    const char* bver = (bidx >= 0 && g_bundles[bidx].version) ? g_bundles[bidx].version : "";
+    Value versionv = val_obj((Object*)str_copy(bver, (int)strlen(bver)));
     ObjArray* arr = arr_new(8);
     Value arrv = val_obj((Object*)arr);
     gc_push_root(&arrv);
     gc_push_root(&namev);
+    gc_push_root(&versionv);
 
     ObjDict* d = mod->exports;
     if (d) {
@@ -461,17 +479,35 @@ static Value modules_meta_func(int argc, Value* args) {
     Value metav = val_obj((Object*)meta);
     Value k_name_v = val_obj((Object*)k_name);
     Value k_exports_v = val_obj((Object*)k_exports);
+    Value k_version_v = val_obj((Object*)k_version);
     gc_push_root(&metav);
     gc_push_root(&k_name_v);
     gc_push_root(&k_exports_v);
+    gc_push_root(&k_version_v);
     dict_set(meta, k_name_v, namev);
     dict_set(meta, k_exports_v, arrv);
+    dict_set(meta, k_version_v, versionv);
+    gc_pop_root();   // k_version_v
     gc_pop_root();   // k_exports_v
     gc_pop_root();   // k_name_v
     gc_pop_root();   // metav
+    gc_pop_root();   // versionv
     gc_pop_root();   // namev
     gc_pop_root();   // arrv
     return metav;
+}
+
+// modules.version(mod) -> string（.lenm header 里的版本字符串；旧包/未缓存给 ""）
+static Value modules_version_func(int argc, Value* args) {
+    (void)argc;
+    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_MODULE) {
+        native_throw_error("modules.version: 参数不是模块句柄（请用 modules.load_* 的返回值）");
+        return val_null();
+    }
+    ObjModule* mod = (ObjModule*)val_as_obj(args[0]);
+    int idx = find_bundle_index(mod);
+    const char* v = (idx >= 0 && g_bundles[idx].version) ? g_bundles[idx].version : "";
+    return val_obj((Object*)str_copy(v, (int)strlen(v)));
 }
 
 // modules.unload(mod) -> bool
@@ -486,15 +522,13 @@ static Value modules_unload_func(int argc, Value* args) {
         return val_bool(false);
     }
     ObjModule* mod = (ObjModule*)val_as_obj(args[0]);
-    for (int i = 0; i < g_bundle_count; i++) {
-        if (g_bundles[i].mod == mod) {
-            // 用最后一个元素填补，保持数组紧凑
-            g_bundles[i] = g_bundles[g_bundle_count - 1];
-            g_bundle_count--;
-            return val_bool(true);
-        }
-    }
-    return val_bool(false);
+    int idx = find_bundle_index(mod);
+    if (idx < 0) return val_bool(false);
+    // 释放版本字符串，再用最后一个元素填补，保持数组紧凑
+    free(g_bundles[idx].version);
+    g_bundles[idx] = g_bundles[g_bundle_count - 1];
+    g_bundle_count--;
+    return val_bool(true);
 }
 
 // modules.abi() -> int
@@ -525,6 +559,8 @@ void modules_init_module(void) {
                                   &NATIVE_T_ARR_STRING, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "meta", modules_meta_func,
                                   &NATIVE_T_ANY, NATIVE_FIXED(any_t));
+    native_register_module_method("modules", "version", modules_version_func,
+                                  &NATIVE_T_STRING, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "unload", modules_unload_func,
                                   &NATIVE_T_BOOL, NATIVE_FIXED(any_t));
     native_register_module_method("modules", "abi", modules_abi_func,

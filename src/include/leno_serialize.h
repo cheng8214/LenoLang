@@ -733,11 +733,12 @@ char* serialize_get_bin_path(const char* source_path);
 // ============================================================================
 // 可加载模块包（.lenm）—— ★ 2026-12-30 运行时动态加载外部模块
 // ----------------------------------------------------------------------------
-// 文件布局: Header (16 bytes) + body
+// 文件布局: Header + body
 //   Magic:   "LENM" (u32)
-//   Version: 模块包格式版本（LENO_BUNDLE_VERSION）
+//   Version: 模块包格式版本（LENO_BUNDLE_VERSION；v2 起 header 末尾带 version 字符串）
 //   BinVer:  对应 LENO_BIN_VERSION（字节码/序列化格式，变则重编）
 //   AbiVer:  对应 LENO_MODULE_ABI_VERSION（模块调用约定/初始化行为）
+//   VerStr:  [u32 len][len 字节] 版本号字符串（v2 起；可为空，供 load_pkg 版本协商）
 //   body:    serialize_constant 写出的一个完整 CONST_TAG_MODULE（依赖模块递归内联 ✓）
 //
 // 为什么复用 `CONST_TAG_MODULE` 序列化：它已覆盖 globals / exports / native_imports /
@@ -747,15 +748,16 @@ char* serialize_get_bin_path(const char* source_path);
 //   同名模块（同源文件路径）在 loaded_modules 里相撞 ✓
 // ============================================================================
 #define LENO_BUNDLE_MAGIC       0x4D4E454C   // "LENM" little-endian
-#define LENO_BUNDLE_VERSION     0x00000001
+#define LENO_BUNDLE_VERSION     0x00000002   // v2（2026-12-31）：header 增加 version 字符串
 #define LENO_MODULE_ABI_VERSION 1
 #define LENO_BUNDLE_EXT         ".lenm"
 
-// 把模块（连同内联依赖）序列化为 .lenm 模块包
-SerializeResult module_bundle_serialize(const char* path, ObjModule* mod);
-// 从内存 / 文件反序列化模块包（含 ABI / 版本校验 + fix_single_module）
+// 把模块（连同内联依赖）序列化为 .lenm 模块包；version 为版本号字符串（可为 NULL/空）
+SerializeResult module_bundle_serialize(const char* path, ObjModule* mod, const char* version);
+// 从内存 / 文件反序列化模块包（含 ABI / 版本校验 + fix_single_module）；out_version 输出
+// header 里的版本字符串（调用方负责 free；不需要可传 NULL）
 SerializeResult module_bundle_deserialize_from_memory(const uint8_t* data, size_t size,
-                                                      ObjModule** out_mod);
+                                                      ObjModule** out_mod, char** out_version);
 SerializeResult module_bundle_deserialize(const char* path, ObjModule** out_mod);
 // 只校验模块包能否被本 VM 加载（不注册定义、不初始化模块；modules.verify 用）
 SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t size);

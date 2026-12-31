@@ -3353,6 +3353,23 @@ static SerializeResult bundle_check_header(const uint8_t* data, size_t size) {
     return SERIALIZE_OK;
 }
 
+// 读 header 之后的 version 字符串（[u32 len][bytes]，v2 起）；返回 body 起始偏移（失败 0）。
+// out_version 非 NULL 时输出新分配字符串（调用方 free）；长度为 0 时输出空串而非 NULL。
+static size_t bundle_read_version(const uint8_t* data, size_t size, char** out_version) {
+    if (out_version) *out_version = NULL;
+    if (!data || size < BUNDLE_HEADER_SIZE + 4) return 0;
+    uint32_t vlen = bundle_read_be32(data + BUNDLE_HEADER_SIZE);
+    size_t off = (size_t)BUNDLE_HEADER_SIZE + 4;
+    if (off + vlen > size) return 0;
+    if (out_version) {
+        *out_version = (char*)malloc((size_t)vlen + 1);
+        if (!*out_version) return 0;
+        if (vlen) memcpy(*out_version, data + off, vlen);
+        (*out_version)[vlen] = '\0';
+    }
+    return off + (size_t)vlen;
+}
+
 // 给本包内所有模块的 source_path 加 `bundle://<id>/` 前缀：
 //   避免与宿主程序已加载的同名模块（如两处都編了 songrow.leno）在 loaded_modules 相撞 ✗
 static void bundle_namespace_module_paths(const char* path) {
@@ -3375,7 +3392,7 @@ static void bundle_namespace_module_paths(const char* path) {
     }
 }
 
-SerializeResult module_bundle_serialize(const char* path, ObjModule* mod) {
+SerializeResult module_bundle_serialize(const char* path, ObjModule* mod, const char* version) {
     if (!path || !mod) return SERIALIZE_ERR_FILE;
     dce_set_active(0);
     clear_serialized_modules();
@@ -3394,6 +3411,11 @@ SerializeResult module_bundle_serialize(const char* path, ObjModule* mod) {
     wb_write_u32(&wb, LENO_BUNDLE_VERSION);
     wb_write_u32(&wb, LENO_BIN_VERSION);
     wb_write_u32(&wb, LENO_MODULE_ABI_VERSION);
+    // v2：版本号字符串（[u32 len][bytes]，不用 wb_write_string —— 那会走字符串去重，
+    // header 读端是独立的 be32 直读，读不懂引用格式 ✗）
+    uint32_t vlen = version ? (uint32_t)strlen(version) : 0;
+    wb_write_u32(&wb, vlen);
+    if (vlen) wb_write(&wb, version, vlen);
     wb_write(&wb, wb_body.data, wb_body.size);
     wb_free(&wb_body);
 
@@ -3413,10 +3435,12 @@ SerializeResult module_bundle_serialize(const char* path, ObjModule* mod) {
 SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t size) {
     SerializeResult hr = bundle_check_header(data, size);
     if (hr != SERIALIZE_OK) return hr;
+    size_t body_pos = bundle_read_version(data, size, NULL);
+    if (!body_pos) return SERIALIZE_ERR_FORMAT;
     DeserializeCtx ctx;
     ctx.data = (uint8_t*)data;
     ctx.size = size;
-    ctx.pos = BUNDLE_HEADER_SIZE;
+    ctx.pos = body_pos;
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
@@ -3438,15 +3462,18 @@ SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t siz
 }
 
 SerializeResult module_bundle_deserialize_from_memory(const uint8_t* data, size_t size,
-                                                      ObjModule** out_mod) {
+                                                      ObjModule** out_mod, char** out_version) {
     if (!out_mod) return SERIALIZE_ERR_FORMAT;
     *out_mod = NULL;
+    if (out_version) *out_version = NULL;
     SerializeResult hr = bundle_check_header(data, size);
     if (hr != SERIALIZE_OK) return hr;
+    size_t body_pos = bundle_read_version(data, size, out_version);
+    if (!body_pos) return SERIALIZE_ERR_FORMAT;
     DeserializeCtx ctx;
     ctx.data = (uint8_t*)data;
     ctx.size = size;
-    ctx.pos = BUNDLE_HEADER_SIZE;
+    ctx.pos = body_pos;
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
@@ -3495,7 +3522,7 @@ SerializeResult module_bundle_deserialize(const char* path, ObjModule** out_mod)
         free(data);
         return SERIALIZE_ERR_READ;
     }
-    SerializeResult r = module_bundle_deserialize_from_memory(data, (size_t)sz, out_mod);
+    SerializeResult r = module_bundle_deserialize_from_memory(data, (size_t)sz, out_mod, NULL);
     free(data);
     return r;
 }

@@ -204,6 +204,7 @@ int debugMode = 0;
 static int pauseMode = 0;
 static int compileMode = 0;
 static int moduleMode = 0;   // ★ 2026-12-30：-m/--module 编译为可动态加载的模块包（.lenm）
+static const char* g_module_version = NULL;   // ★ 2026-12-31：--module-version= 写入 .lenm header
 static int packMode = 0;
 static int checkMode = 0;   // --check：完整编译检查（parse + 语义 + codegen，含被 import 的模块），不产出 .lenb、不执行（B12；2026-10-20 修范围）
 static int initMode = 0;
@@ -1118,7 +1119,7 @@ int lenolang_compile_module(const char* source_path, const char* output_path) {
         return -1;
     }
 
-    SerializeResult sr = module_bundle_serialize(output_path, root);
+    SerializeResult sr = module_bundle_serialize(output_path, root, g_module_version);
     if (sr != SERIALIZE_OK) {
         fprintf(stderr, "写入模块包失败: %s (错误码: %d)\n", output_path, sr);
         gc_free_all();
@@ -2745,6 +2746,10 @@ static int main_logic(int argc, char** argv) {
         } else if (strcmp(argv[i], "--module") == 0 || strcmp(argv[i], "-m") == 0) {
             // ★ 2026-12-30：编译为可动态加载的模块包（.lenm），运行期由 modules.load_* 加载
             moduleMode = 1;
+            continue;
+        } else if (strncmp(argv[i], "--module-version=", 17) == 0) {
+            // ★ 2026-12-31：写入 .lenm header 的版本字符串（modules.version / load_pkg 用）
+            g_module_version = argv[i] + 17;
             continue;
         } else if (strcmp(argv[i], "--check") == 0) {
             // 完整编译检查：parse + 语义 + codegen（**含被 import 的模块**），有错非零退出，
