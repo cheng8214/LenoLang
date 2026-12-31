@@ -117,6 +117,7 @@ static void bundle_error_text(SerializeResult r, char* out, size_t osz) {
         case SERIALIZE_ERR_FILE:    base = "文件打不开"; break;
         case SERIALIZE_ERR_MAGIC:   base = "不是有效的模块包（魔数不符）"; break;
         case SERIALIZE_ERR_VERSION: base = "模块包版本/ABI 与当前运行时不一致（请重编）"; break;
+        case SERIALIZE_ERR_CHECKSUM: base = "模块包校验和不符（下载不完整/磁盘损坏/被篡改）"; break;
         case SERIALIZE_ERR_FORMAT:  base = "模块包结构损坏"; break;
         case SERIALIZE_ERR_MEMORY:  base = "内存不足"; break;
         case SERIALIZE_ERR_READ:    base = "读取文件失败"; break;

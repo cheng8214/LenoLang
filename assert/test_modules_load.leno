@@ -5,6 +5,7 @@
 import dirs
 import files
 import threads
+import strings
 import Sys
 import modules
 import "helpers/modules_holder.leno" as holder_set
@@ -44,6 +45,28 @@ main() {
         check("verify 好包 = true", modules.verify(bin))
         check("verify 垃圾串 = false", not modules.verify("not a lenm bundle"))
         check("verify 篡改魔数 = false", not modules.verify("XXXX" + bin.byte_slice(4, bin.byte_len() - 1)))
+
+        // v3 校验和（2027-01-01，lenm 压测发现）：截断与字节翻转都必须被拒。
+        //   ⚠ byte_slice 是闭区间 ⇒ 截断到 byte_len()-2 才真的少了字节；
+        //     翻转要挑**非 0**字节（0→0 等于没改，测不出校验和）。
+        int blen = bin.byte_len()
+        check("verify 截断 = false", not modules.verify(bin.byte_slice(0, blen / 2)))
+        var flip = blen / 2
+        while flip < blen and strings.byte(bin, flip) == 0 {
+            flip = flip + 1
+        }
+        if flip < blen {
+            var repl = strings.char((strings.byte(bin, flip) + 1) % 256)
+            var corrupted = bin.byte_slice(0, flip - 1) + repl + bin.byte_slice(flip + 1, blen - 1)
+            check("verify 字节翻转 = false", not modules.verify(corrupted))
+            var flip_caught = false
+            try {
+                modules.load_bytes(corrupted)
+            } catch e {
+                flip_caught = true
+            }
+            check("字节翻转 load 抛错可捕获", flip_caught)
+        }
 
         // 坏包 load_bytes 报错可被 try 捕获
         bool bad_caught = false

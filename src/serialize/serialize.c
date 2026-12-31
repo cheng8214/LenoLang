@@ -3391,10 +3391,38 @@ ObjModule* module_cache_deserialize(const char* cache_path, const char* full_pat
 // 单个文件自包含，运行期由 modules.load_bytes / load_file 反序列化并初始化 ✓
 // ============================================================================
 
-#define BUNDLE_HEADER_SIZE 16
+// ★ v3（2027-01-01）：header 增加 8 字节 body 校验和（BodyHash @ offset 16）
+//   动机（lenm 压测实测）：无校验和时，body 中间某字节翻转（落在字符串常量里）能被
+//   静默接受并正常加载——包损坏只能靠运气发现 ✗。FNV-1a64 覆盖 BodyHash 之后全部字节。
+#define BUNDLE_HEADER_SIZE 24
+#define BUNDLE_HASH_OFFSET 16
 
 static uint32_t bundle_read_be32(const uint8_t* p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t bundle_read_be64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        v = (v << 8) | (uint64_t)p[i];
+    }
+    return v;
+}
+
+static void bundle_write_be64(uint8_t* p, uint64_t v) {
+    for (int i = 7; i >= 0; i--) {
+        p[i] = (uint8_t)(v & 0xFF);
+        v >>= 8;
+    }
+}
+
+static uint64_t bundle_fnv1a64(const uint8_t* data, size_t len) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 static SerializeResult bundle_check_header(const uint8_t* data, size_t size) {
@@ -3403,6 +3431,10 @@ static SerializeResult bundle_check_header(const uint8_t* data, size_t size) {
     if (bundle_read_be32(data + 4) != LENO_BUNDLE_VERSION) return SERIALIZE_ERR_VERSION;
     if (bundle_read_be32(data + 8) != LENO_BIN_VERSION) return SERIALIZE_ERR_VERSION;
     if (bundle_read_be32(data + 12) != LENO_MODULE_ABI_VERSION) return SERIALIZE_ERR_VERSION;
+    // v3：body 校验和（覆盖 BodyHash 之后的版本串 + body）
+    uint64_t stored = bundle_read_be64(data + BUNDLE_HASH_OFFSET);
+    uint64_t actual = bundle_fnv1a64(data + BUNDLE_HEADER_SIZE, size - BUNDLE_HEADER_SIZE);
+    if (stored != actual) return SERIALIZE_ERR_CHECKSUM;
     return SERIALIZE_OK;
 }
 
@@ -3464,6 +3496,9 @@ SerializeResult module_bundle_serialize(const char* path, ObjModule* mod, const 
     wb_write_u32(&wb, LENO_BUNDLE_VERSION);
     wb_write_u32(&wb, LENO_BIN_VERSION);
     wb_write_u32(&wb, LENO_MODULE_ABI_VERSION);
+    // v3：BodyHash 占位 8 字节（body 写完后回填 FNV-1a64）
+    uint8_t hash_placeholder[8] = {0};
+    wb_write(&wb, hash_placeholder, 8);
     // v2：版本号字符串（[u32 len][bytes]，不用 wb_write_string —— 那会走字符串去重，
     // header 读端是独立的 be32 直读，读不懂引用格式 ✗）
     uint32_t vlen = version ? (uint32_t)strlen(version) : 0;
@@ -3471,6 +3506,10 @@ SerializeResult module_bundle_serialize(const char* path, ObjModule* mod, const 
     if (vlen) wb_write(&wb, version, vlen);
     wb_write(&wb, wb_body.data, wb_body.size);
     wb_free(&wb_body);
+
+    // 回填 BodyHash：覆盖 header（24 字节）之后的全部字节
+    bundle_write_be64(wb.data + BUNDLE_HASH_OFFSET,
+                      bundle_fnv1a64(wb.data + BUNDLE_HEADER_SIZE, wb.size - BUNDLE_HEADER_SIZE));
 
     FILE* file = leno_fopen(path, "wb");
     if (!file) {

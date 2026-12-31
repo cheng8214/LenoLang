@@ -675,6 +675,7 @@ typedef enum {
     SERIALIZE_ERR_FORMAT,
     SERIALIZE_ERR_MEMORY,
     SERIALIZE_ERR_TYPE,
+    SERIALIZE_ERR_CHECKSUM,   // v3（2027-01-01）：body 校验和不符（截断/损坏/被篡改）
 } SerializeResult;
 
 // 反序列化上下文
@@ -735,9 +736,13 @@ char* serialize_get_bin_path(const char* source_path);
 // ----------------------------------------------------------------------------
 // 文件布局: Header + body
 //   Magic:   "LENM" (u32)
-//   Version: 模块包格式版本（LENO_BUNDLE_VERSION；v2 起 header 末尾带 version 字符串）
+//   Version: 模块包格式版本（LENO_BUNDLE_VERSION）
 //   BinVer:  对应 LENO_BIN_VERSION（字节码/序列化格式，变则重编）
 //   AbiVer:  对应 LENO_MODULE_ABI_VERSION（模块调用约定/初始化行为）
+//   BodyHash: [u64] body 的 FNV-1a64 校验和（v3 起，2027-01-01）——覆盖 BodyHash 之后
+//             的全部字节（版本串 + body），检测下载不完整/磁盘损坏/被篡改的包；
+//             实测动机：压测发现「中间字节翻转」能被静默接受（字符串常量里的坏字节
+//             不影响结构解析）⇒ 无校验和的包格式无法发现这类损坏 ✗
 //   VerStr:  [u32 len][len 字节] 版本号字符串（v2 起；可为空，供 load_pkg 版本协商）
 //   body:    serialize_constant 写出的一个完整 CONST_TAG_MODULE（依赖模块递归内联 ✓）
 //
@@ -748,7 +753,7 @@ char* serialize_get_bin_path(const char* source_path);
 //   同名模块（同源文件路径）在 loaded_modules 里相撞 ✓
 // ============================================================================
 #define LENO_BUNDLE_MAGIC       0x4D4E454C   // "LENM" little-endian
-#define LENO_BUNDLE_VERSION     0x00000002   // v2（2026-12-31）：header 增加 version 字符串
+#define LENO_BUNDLE_VERSION     0x00000003   // v3（2027-01-01）：header 增加 body 校验和
 #define LENO_MODULE_ABI_VERSION 1
 #define LENO_BUNDLE_EXT         ".lenm"
 
