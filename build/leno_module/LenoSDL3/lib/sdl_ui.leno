@@ -226,7 +226,15 @@ func _widget_opts(Dict d): Dict[string, any] {
     // ★ 2026-12-08：`.ui` 的 x/y/w/h 是**控件框坐标** ⇒ Label 的 居中/靠右 必须按框宽算
     //   （手写代码里 Label 的 x 是文字锚点，给固定宽度的标签设居中会跑到框左边 ✗）。
     //   只在 .ui 场景默认打开 align_box；手写 createLabel 保持锚点语义 ⇒ 老程序零变化 ✓
-    if typ == "Label" and d.has("align") { o.set("align_box", true) }
+    // ★ 2026-12-31 反哺：`align` 在布局里是交叉轴对齐、在 Label 里又是文字对齐（scope both）⇒
+    //   同一键管两件事，".ui 里想行内垂直居中 + 文字左对齐"做不到（写 align:1 文字也居中了）。
+    //   新增独立键 `text_align`：只管 Label 自己的文字对齐；布局交叉轴仍由 `align` 决定 ✓
+    if typ == "Label" {
+        if d.has("align") or d.has("text_align") { o.set("align_box", true) }
+        if d.has("text_align") {
+            o.set("align", _int(_num(d.get("text_align", null), 0.0)))
+        }
+    }
     // 数组键：ComboBox / ListBox 的 items、TabControl 的 tabs
     for ["items", "tabs"] to ak {
         if not d.has(ak) { continue }
