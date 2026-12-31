@@ -399,6 +399,9 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
     }
     pri func in_close(float mx, float my): bool {
         if not showClose or _title_h() <= 0.0 { return false }
+        if _os() == "macos" {
+            return mx >= px and mx <= px + closeW and my >= py and my <= py + titleH
+        }
         return mx >= px + pw - closeW and mx <= px + pw and my >= py and my <= py + titleH
     }
     // 标题行热区（✕ 之外）：拖动浮层用
@@ -593,23 +596,35 @@ export struct OverlayDialog impl Widget, HitTest, Tickable, Themeable, Visible {
                 float ty = py + dy + (th - thh) * 0.5
                 // 标题只画一行、不做省略号（要折行/省略请把标题交给 body 里的 Label ✓）；
                 //   超长时会被 ✕ 压住 —— 调用方该给短标题（设置页那种两个字就够）
-                r.drawText(_ft, title, px + 14.0, ty, txColor)
+                float tx0 = if _os() == "macos" and showClose then px + closeW + 2.0 else px + 14.0
+                r.drawText(_ft, title, tx0, ty, txColor)
             }
             if showClose {
-                float bw = closeW - 8.0
-                if hoverClose {
-                    r.setColor(closeHoverColor)
-                    r.fillRoundedRect(px + pw - closeW + 4.0, py + dy + 6.0, bw, th - 12.0, 6.0)
-                }
-                // ✕ 用矢量两笔（与 TitleBar 同一画法；不引字形、不怕字体缺符号 ✓）
-                float cx = px + pw - closeW * 0.5
                 float cy = py + dy + th * 0.5
-                float sz = th * 0.17
-                Color ic = txColor
-                if hoverClose { ic = #FFFFFFFF }
-                r.setColor(ic)
-                r.drawLine(cx - sz, cy - sz, cx + sz, cy + sz)
-                r.drawLine(cx + sz, cy - sz, cx - sz, cy + sz)
+                if _os() == "macos" {
+                    // macOS 红绿灯同款：红圆点，悬停显示深红 ✕
+                    float cx = px + 20.0
+                    r.setColor(#FF5F57FF)
+                    r.fillRoundedRect(cx - 6.0, cy - 6.0, 12.0, 12.0, 6.0)
+                    if hoverClose {
+                        r.setColor(#7A1F1AFF)
+                        r.drawLine(cx - 3.0, cy - 3.0, cx + 3.0, cy + 3.0)
+                        r.drawLine(cx + 3.0, cy - 3.0, cx - 3.0, cy + 3.0)
+                    }
+                } else {
+                    float bw = closeW - 8.0
+                    if hoverClose {
+                        r.setColor(closeHoverColor)
+                        r.fillRoundedRect(px + pw - closeW + 4.0, py + dy + 6.0, bw, th - 12.0, 6.0)
+                    }
+                    float cx = px + pw - closeW * 0.5
+                    float sz = th * 0.17
+                    Color ic = txColor
+                    if hoverClose { ic = #FFFFFFFF }
+                    r.setColor(ic)
+                    r.drawLine(cx - sz, cy - sz, cx + sz, cy + sz)
+                    r.drawLine(cx + sz, cy - sz, cx - sz, cy + sz)
+                }
             }
             if title != "" or showClose {
                 r.setColor(#00000018)

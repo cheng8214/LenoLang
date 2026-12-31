@@ -223,8 +223,8 @@ export struct Font {
                 cands = ["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoColorEmoji.ttf"]
             }
             case "macos" {
-                cands = ["/System/Library/Fonts/PingFang.ttc",
-                         "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                cands = ["/System/Library/Fonts/Hiragino Sans GB.ttc",
+                         "/System/Library/Fonts/PingFang.ttc",
                          "/System/Library/Fonts/STHeiti Medium.ttc",
                          "/System/Library/Fonts/Apple Color Emoji.ttc",
                          "/System/Library/Fonts/Apple Symbols.ttf"]
