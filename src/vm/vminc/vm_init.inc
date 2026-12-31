@@ -336,10 +336,22 @@ int vm_run_chunk(Chunk* chunk) {
     int prev_stop = vm.stop_frame_cnt;
     vm.stop_frame_cnt = prev_frame_cnt;
 
+    // ★ 2026-12-31（动态模块压测发现）：模块 init 里的异常**不许**展开到调用方帧去。
+    //   不设 host_floor 时，init_chunk 的未捕获 `throw` 会一路扫到外层 main 的 try/catch，
+    //   把 main 的 frame->ip 改到 catch 并在**本层 vm_run 里**继续把 main 剩下的字节码跑完；
+    //   随后 vm_run_chunk 把 frame_cnt/ip 恢复成"调用前"、外层 vm_run 再从原地继续 ⇒
+    //   同一段 main 被执行两遍/帧错位（实测：load 一个 init 会抛错的模块后，脚本能正常
+    //   打印结束，但进程在退出清理时访问违例；`--gc-stress` 下报"模块变量访问: 不在模块
+    //   上下文中"/"for 循环槽位越界"/栈溢出 0xC00000FD）。与 vm_call_value 的 f6 同法处理：
+    //   撞 host_floor 就保持 has_exception 交回 C 侧，由原生调用边界派发给外层 catch。
+    int prev_host_floor = vm.host_floor;
+    if (prev_frame_cnt > vm.host_floor) vm.host_floor = prev_frame_cnt;
+
     // 执行 chunk
     int result = vm_run();
 
     // 恢复状态
+    vm.host_floor = prev_host_floor;
     vm.stop_frame_cnt = prev_stop;
     // ★ 释放本帧的动态 locals —— **只在这个帧还挂在栈上时**（错误/异常退出）：
     //   正常 RETURN 时 `REG_FINISH_RETURN` 的三个分支**各自已经 free 过** `_dyn` 的 locals

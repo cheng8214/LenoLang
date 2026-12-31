@@ -1202,8 +1202,12 @@ void gc_scan_children(Object* obj) {
             if (module->exports) {
                 gc_mark_object((Object*)module->exports);
             }
-            for (int i = 0; i < module->global_count; i++) {
-                gc_mark_value(module->globals[i]);
+            // ★ 2026-12-31（压测发现）：反序列化失败留下的半成品模块可能 global_count > 0
+            //   而 globals == NULL（ctx_count_fits/malloc 失败时先设了 count 后分配）⇒ 直接下标会空指针崩
+            if (module->globals) {
+                for (int i = 0; i < module->global_count; i++) {
+                    gc_mark_value(module->globals[i]);
+                }
             }
             // ★ 2026-10-24：槽位→导出名反查表里的 ObjString 也要标（它们只被这张表持有）
             if (module->slot_export_names) {
@@ -1238,21 +1242,27 @@ void gc_scan_children(Object* obj) {
         // 结构体定义：标记字段默认值和方法（闭包或函数）
         case OBJ_STRUCT_DEF: {
             ObjStructDef* def = (ObjStructDef*)obj;
-            for (int i = 0; i < def->field_count; i++) {
-                if (def->fields[i].has_default) {
-                    gc_mark_value(def->fields[i].default_value);
+            if (def->fields) {
+                for (int i = 0; i < def->field_count; i++) {
+                    if (def->fields[i].has_default) {
+                        gc_mark_value(def->fields[i].default_value);
+                    }
                 }
             }
-            for (int i = 0; i < def->method_count; i++) {
-                if (def->methods[i].closure) {
-                    gc_mark_object((Object*)def->methods[i].closure);
-                } else if (def->methods[i].func) {
-                    gc_mark_object((Object*)def->methods[i].func);
+            if (def->methods) {
+                for (int i = 0; i < def->method_count; i++) {
+                    if (def->methods[i].closure) {
+                        gc_mark_object((Object*)def->methods[i].closure);
+                    } else if (def->methods[i].func) {
+                        gc_mark_object((Object*)def->methods[i].func);
+                    }
                 }
             }
-            // 标记关联常量值
-            for (int i = 0; i < def->const_count; i++) {
-                gc_mark_value(def->const_values[i]);
+            // 标记关联常量值（半成品对象可能 const_names/const_values 为 NULL）
+            if (def->const_values) {
+                for (int i = 0; i < def->const_count; i++) {
+                    gc_mark_value(def->const_values[i]);
+                }
             }
             break;
         }

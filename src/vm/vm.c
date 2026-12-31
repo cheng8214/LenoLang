@@ -2052,6 +2052,16 @@ int vm_ensure_module_initialized(ObjModule* module) {
     VM* vm_ptr = current_exec_vm ? current_exec_vm : &vm;
     module->initialized = 1;
 
+    // ★ 2026-12-31（动态模块压测发现）：新反序列化出来的模块在初始化完成前可能**还不在**
+    //   modules 的 g_bundles 缓存里（load_bundle_bytes 要等本函数返回才 remember_bundle），
+    //   而 init_chunk 末尾的 OP_RETURN 是 GC 安全点：执行 init 时的分配一旦把强制回收请求
+    //   挂上，就会在此回收 ⇒ module 不在任何根上（只在 C 局部变量）→ 整个模块（含函数/chunk）
+    //   被扫掉，随后 remember_bundle 把**已释放**的指针挂进缓存并返回给调用方 ⇒ 野指针/静默退出。
+    //   --gc-stress=64 必现；普通模式大模块 init 分配够多同样会撞上。
+    //   用 gc_push_root 保护到本函数返回（返回后调用方马上 remember_bundle，中间无安全点）。
+    Value mroot = val_obj((Object*)module);
+    gc_push_root(&mroot);
+
     // ① 模块依赖的原生模块
     if (module->native_imports && module->native_import_count > 0) {
         for (int i = 0; i < module->native_import_count; i++) {
@@ -2060,6 +2070,7 @@ int vm_ensure_module_initialized(ObjModule* module) {
                 snprintf(nmsg, sizeof(nmsg), "未知的原生模块: %s", module->native_imports[i]);
                 native_throw_error(nmsg);
                 module->initialized = 0;
+                gc_pop_root();
                 return -1;
             }
         }
@@ -2071,6 +2082,7 @@ int vm_ensure_module_initialized(ObjModule* module) {
         ModuleFrame* mod_frame = module_frame_new(module);
         if (!mod_frame) {
             native_throw_error("模块初始化: 无法创建模块帧");
+            gc_pop_root();
             return -1;
         }
         module_frame_enter(mod_frame);
@@ -2078,7 +2090,7 @@ int vm_ensure_module_initialized(ObjModule* module) {
         module_frame_exit();
         free(mod_frame);
         vm_stack_drop(vm_ptr, saved_sp);
-        if (result < 0) return -1;
+        if (result < 0) { gc_pop_root(); return -1; }
     }
 
     // ③ 导出映射：把模块内全局变量/类型补进 exports（同 OP_INIT_LENOMODULE）
@@ -2140,6 +2152,7 @@ int vm_ensure_module_initialized(ObjModule* module) {
             }
         }
     }
+    gc_pop_root();
     return 0;
 }
 

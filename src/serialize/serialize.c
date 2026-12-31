@@ -1369,13 +1369,17 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             return 0;
         }
 
-        ObjFunction* func = (ObjFunction*)gc_alloc(sizeof(ObjFunction), OBJ_FUNCTION);
-        func->arity = (int)arity;
+        // ★ 2026-12-31（动态模块压测发现）：合法性检查必须在 gc_alloc 前做（失败时不能留下
+        //   半成品对象）；`func->name = name` 推迟到成功返回前 —— 否则中间失败路径的
+        //   free(name) 会和 GC 回收 ObjFunction 时的 free(func->name) **双重释放**
+        //   （对 .lenm 做 1 字节变异必现：失败后下一次 GC 回收半成品函数时堆损坏/进程静默退出）。
         // upvalue 个数是 ObjClosure.upvalues[MAX_UPVALUES] 的循环上限 ⇒ 超过就会越界写
         if ((int)upvalue_count < 0 || (int)upvalue_count > MAX_UPVALUES) { free(name); return 0; }
         // 寄存器高水位；编译端上限是 256（8 位寄存器号）。损坏的值会让建帧按 8*local_count 巨量 malloc
         if ((int)local_count < 0 || (int)local_count > 256) { free(name); return 0; }
-        func->name = name;
+        ObjFunction* func = (ObjFunction*)gc_alloc(sizeof(ObjFunction), OBJ_FUNCTION);
+        if (!func) { free(name); return 0; }
+        func->arity = (int)arity;
         func->upvalue_count = (int)upvalue_count;
         func->local_count = (int)local_count;
         func->has_try = has_try;
@@ -1504,6 +1508,7 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         // 函数 chunk 的寄存器容量在 func->local_count（chunk->local_count 恒为 0）
         if (!verify_chunk_report(func->chunk, func->local_count)) return 0;
 
+        func->name = name;   // 到这里才把名字交给 func（失败路径自己 free(name) 才安全）
         *out_val = val_obj((Object*)func);
         return 1;
     }
@@ -1720,7 +1725,8 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         sdef->impl_count = (int)impl_count;
         if (impl_count > 0) {
             if (!ctx_count_fits(ctx, impl_count, 4)) return 0;
-            sdef->impl_names = (char**)malloc(sizeof(char*) * impl_count);
+            sdef->impl_names = (char**)calloc(impl_count, sizeof(char*));
+            if (!sdef->impl_names) return 0;
             for (uint32_t i = 0; i < impl_count; i++) {
                 uint32_t iname_len;
                 sdef->impl_names[i] = ctx_read_string(ctx, &iname_len);
@@ -1735,8 +1741,9 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         if (const_count > 0) {
             // 每个条目 = 名字字符串（≥4 字节）+ 一个常量
             if (!ctx_count_fits(ctx, const_count, 5)) return 0;
-            sdef->const_names = (char**)malloc(sizeof(char*) * const_count);
+            sdef->const_names = (char**)calloc(const_count, sizeof(char*));
             sdef->const_values = (Value*)calloc(const_count, sizeof(Value));
+            if (!sdef->const_names || !sdef->const_values) return 0;
             for (uint32_t i = 0; i < const_count; i++) {
                 uint32_t cname_len;
                 sdef->const_names[i] = ctx_read_string(ctx, &cname_len);
@@ -1833,8 +1840,10 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             }
             face->methods[i].param_types = NULL;
             if (param_count > 0) {
-                if (!ctx_count_fits(ctx, param_count, 1)) { free(mname); return 0; }
-                face->methods[i].param_types = (TypeInfo**)malloc(sizeof(TypeInfo*) * param_count);
+                if (!ctx_count_fits(ctx, param_count, 1)) return 0;   // mname 已交给 face->methods[i].name，不能 free
+                // calloc：读取中途失败时未填槽为 NULL，GC 回收半成品 face 时 type_free(NULL) 安全
+                face->methods[i].param_types = (TypeInfo**)calloc(param_count, sizeof(TypeInfo*));
+                if (!face->methods[i].param_types) return 0;
                 for (uint32_t j = 0; j < param_count; j++) {
                     uint8_t ptk;
                     if (!ctx_read_u8(ctx, &ptk)) return 0;
@@ -1957,6 +1966,11 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         if (global_count > 0) {
             if (!ctx_count_fits(ctx, global_count, 1)) return 0;
             mod->globals = (Value*)malloc(sizeof(Value) * global_count);
+            if (!mod->globals) return 0;
+            // ★ 2026-12-31（压测发现）：先整体置 null 再逐项反序列化 —— 中途失败时 mod 是
+            //   已在 GC 堆上的半成品对象，未填槽位若保持 malloc 垃圾，GC 标记/验图会把它
+            //   当 Value 读（野指针）；失败后 mod 交给 GC 回收，必须保证所有槽位是合法值。
+            for (uint32_t i = 0; i < global_count; i++) mod->globals[i] = val_null();
             for (uint32_t i = 0; i < global_count; i++) {
                 if (!deserialize_constant(ctx, &mod->globals[i])) return 0;
             }
@@ -1984,7 +1998,9 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             mod->native_imports = NULL;
             if (ni_count > 0) {
                 if (!ctx_count_fits(ctx, ni_count, 4)) return 0;
-                mod->native_imports = (char**)malloc(ni_count * sizeof(char*));
+                // calloc：失败时未填项为 NULL，GC 回收半成品模块时 free(NULL) 安全
+                mod->native_imports = (char**)calloc(ni_count, sizeof(char*));
+                if (!mod->native_imports) return 0;
                 for (uint32_t i = 0; i < ni_count; i++) {
                     uint32_t name_len;
                     mod->native_imports[i] = ctx_read_string(ctx, &name_len);
@@ -2034,7 +2050,9 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             if (em_count > 0) {
                 // 每个条目 = 名称字符串（≥4）+ global_index u32
                 if (!ctx_count_fits(ctx, em_count, 8)) return 0;
-                mod->export_mappings = (ExportGlobalMapping*)malloc(em_count * sizeof(ExportGlobalMapping));
+                // calloc：失败时未填条目的 name 为 NULL，GC 回收半成品模块时 free(NULL) 安全
+                mod->export_mappings = (ExportGlobalMapping*)calloc(em_count, sizeof(ExportGlobalMapping));
+                if (!mod->export_mappings) return 0;
                 for (uint32_t i = 0; i < em_count; i++) {
                     uint32_t name_len;
                     mod->export_mappings[i].name = ctx_read_string(ctx, &name_len);
@@ -2063,8 +2081,10 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             if (ur_count > 0) {
                 // 每个条目 = 名称字符串（≥4）+ kind i32 ⇒ 至少 8 字节
                 if (!ctx_count_fits(ctx, ur_count, 8)) return 0;
-                mod->use_reexport_names = (char**)malloc(ur_count * sizeof(char*));
-                mod->use_reexport_kinds = (int*)malloc(ur_count * sizeof(int));
+                // calloc：失败时未填项为 NULL，GC 回收半成品模块时 free(NULL) 安全
+                mod->use_reexport_names = (char**)calloc(ur_count, sizeof(char*));
+                mod->use_reexport_kinds = (int*)calloc(ur_count, sizeof(int));
+                if (!mod->use_reexport_names || !mod->use_reexport_kinds) return 0;
                 for (uint32_t i = 0; i < ur_count; i++) {
                     uint32_t nlen;
                     mod->use_reexport_names[i] = ctx_read_string(ctx, &nlen);
@@ -2108,6 +2128,8 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         if (!deserialize_constant(ctx, &func_val)) return 0;
         uint32_t upvalue_count;
         if (!ctx_read_u32(ctx, &upvalue_count)) return 0;
+        // 闭包的 upvalues[] 只有 MAX_UPVALUES 个槽：越界会让 GC 遍历/调用时越界读写
+        if ((int)upvalue_count < 0 || upvalue_count > MAX_UPVALUES) return 0;
         ObjFunction* func = NULL;
         if (val_is_obj(func_val) && val_as_obj(func_val)->type == OBJ_FUNCTION) {
             func = (ObjFunction*)val_as_obj(func_val);

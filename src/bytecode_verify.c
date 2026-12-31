@@ -969,6 +969,7 @@ int bytecode_verify_chunk_ex(const Chunk* chunk, int local_count, int* bad_offse
 
     // ---- pass 1：指令边界 ----
     int pos = 0;
+    int last_pos = 0;
     while (pos < len) {
         int sz = verify_one(chunk, pos, cap, NULL, 0, bad_offset, reason, reason_cap);
         if (sz <= 0 || pos + sz > len) {
@@ -976,11 +977,38 @@ int bytecode_verify_chunk_ex(const Chunk* chunk, int local_count, int* bad_offse
             return 0;
         }
         starts[pos >> 3] |= (uint8_t)(1u << (pos & 7));
+        last_pos = pos;
         pos += sz;
     }
     if (pos != len) {
         free(starts);
         return 0;
+    }
+
+    // ★ 2026-12-31（压测发现）：最后一条指令必须**不可顺序落入 chunk 末尾之外**。
+    //   原实现只校验指令边界/操作数/跳转目标，不检查末尾终止性 ⇒ 把最后的 OP_RETURN
+    //   单字节改成空操作（如 OP_GET_MODULE_CONST）仍能通过 verify 与反序列化，
+    //   随后 init_chunk 执行完最后一条后 ip 越过 code 末尾，按 chunk 外的垃圾字节
+    //   解码成指令 → 访问违例（.lenm 字节变异模糊测试 1000 次内必现，不可 try/catch）。
+    //   合法编译器产物末尾总是 OP_RETURN / 无条件跳转，因此这里只收终止类；
+    //   跳转目标已由 pass 2 校验落在 [0, len) 的指令边界内。
+    switch (chunk->code[last_pos]) {
+        case OP_RETURN:
+        case OP_RETURN_MULTI:
+        case OP_TAIL_CALL:
+        case OP_THROW:
+        case OP_JMP:
+        case OP_FIN_GOTO:
+            break;
+        default:
+            if (bad_offset) *bad_offset = last_pos;
+            if (reason && reason_cap > 0) {
+                snprintf(reason, (size_t)reason_cap,
+                         "末尾指令（偏移 %d）不是终止指令（opcode=%u），执行时会越过 chunk 末尾",
+                         last_pos, (unsigned)chunk->code[last_pos]);
+            }
+            free(starts);
+            return 0;
     }
 
     // ---- pass 2：跳转目标 / 常量 / 寄存器 ----

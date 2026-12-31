@@ -537,11 +537,21 @@ typedef struct {
 
 // 数字点分版本比较：a<b → -1，a==b → 0，a>b → 1。
 // 只比较数字段（缺失段按 0）；遇 '-'（预发布）或结尾即停 —— 预发布后缀不参与数值比较。
+// ★ 2026-12-31 修复：版本串含非数字非 '.' 非 '-' 的字符（如 `ver@1.a.lenm`）时，
+//   旧实现两边指针都不前进 ⇒ 死循环（`load_pkg(name, dir, ">=1.b")` 直接挂死）。
+//   现在遇到非法字符按剩余串字典序定序并返回，保证每轮要么前进、要么返回。
+//   同时数字段累加做饱和（≥1e15 后不再放大），避免超长数字版本触发 long 溢出 UB。
 static int pkg_ver_cmp(const char* a, const char* b) {
     while (1) {
         long na = 0, nb = 0;
-        while (*a >= '0' && *a <= '9') { na = na * 10 + (long)(*a - '0'); a++; }
-        while (*b >= '0' && *b <= '9') { nb = nb * 10 + (long)(*b - '0'); b++; }
+        while (*a >= '0' && *a <= '9') {
+            if (na < 100000000000000L) na = na * 10 + (long)(*a - '0');
+            a++;
+        }
+        while (*b >= '0' && *b <= '9') {
+            if (nb < 100000000000000L) nb = nb * 10 + (long)(*b - '0');
+            b++;
+        }
         if (na < nb) return -1;
         if (na > nb) return 1;
         int a_end = (*a == '\0' || *a == '-');
@@ -549,8 +559,14 @@ static int pkg_ver_cmp(const char* a, const char* b) {
         if (a_end && b_end) return 0;
         if (a_end) return -1;   // a 已结束 / 预发布，b 还有数字段 → a < b
         if (b_end) return 1;
-        if (*a == '.') a++;
-        if (*b == '.') b++;
+        int a_dot = (*a == '.');
+        int b_dot = (*b == '.');
+        if (a_dot) a++;
+        if (b_dot) b++;
+        if (!a_dot && !b_dot) {
+            int c = strcmp(a, b);
+            return c < 0 ? -1 : (c > 0 ? 1 : 0);
+        }
     }
 }
 
