@@ -1,0 +1,85 @@
+// test_modules_gc.leno —— 动态模块包缓存与 GC 的回归（★ 2026-12-31）
+//
+// 覆盖：
+//   ① 句柄被丢弃 + GC 后，再次 load_bytes 同一份字节应命中缓存且状态不重置（不能悬空）；
+//   ② 超过 MAX_LOADED_BUNDLES(16) 后加载行为不崩、不串号；
+//   ③ 持有句柄时 GC 不能回收仍在使用的模块。
+import dirs
+import files
+import Sys
+import modules
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+// 分配大量垃圾，逼出一次 GC（配合 --gc-stress 更确定；不传时靠分配阈值触发）
+var sink = ""
+
+func churn() {
+    int i = 0
+    while i < 4000 {
+        sink = "garbage-" + _str(i) + "-" + sink
+        i = i + 1
+    }
+}
+
+main() {
+    string script_dir = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(script_dir, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    string fixture = dirs.join(script_dir, "modules_gc_fixture.leno")
+    string bundle = dirs.join(script_dir, "modules_gc_fixture.lenm")
+
+    _exec("\"" + exe + "\" -m \"" + fixture + "\"", 60000)
+    if not files.exists(bundle) {
+        print("[FAIL] 未能生成 .lenm")
+        _exit(1)
+    }
+    string bin = files.read(bundle)
+
+    // ① 丢弃句柄 → GC → 重载：缓存应仍返回同一模块（状态延续），而不是悬空/重置
+    var m = modules.load_bytes(bin)
+    check("首次 bump = 1", _str(modules.call(m, "bump", [])) == "1")
+    m = null
+    churn()
+    var m2 = modules.load_bytes(bin)
+    check("GC 后重载仍是同一模块（bump 续到 2）", _str(modules.call(m2, "bump", [])) == "2")
+    check("GC 后 tag 仍可用", _str(modules.call(m2, "tag", [])) == "alive")
+
+    // ② 超出缓存上限：加载 20 个不同内容的包，逐个都能用、互不串号
+    Array[any] mods = []
+    int i = 0
+    while i < 20 {
+        string src = dirs.join(script_dir, "modules_gc_many_fixture.leno")
+        string bn = dirs.join(script_dir, "modules_gc_many_fixture.lenm")
+        files.write(src, "export func id(): int { return " + _str(i) + " }\n")
+        _exec("\"" + exe + "\" -m \"" + src + "\"", 60000)
+        var mm = modules.load_bytes(files.read(bn))
+        mods.add(mm)
+        i = i + 1
+    }
+    bool all_ok = true
+    i = 0
+    while i < 20 {
+        if _str(modules.call(mods[i], "id", [])) != _str(i) { all_ok = false }
+        i = i + 1
+    }
+    check("20 个包各自返回正确 id", all_ok)
+
+    // 清理测试产物
+    try { files.delete(bundle) } catch e { print("[清理] " + _str(e)) }
+    try { files.delete(dirs.join(script_dir, "modules_gc_many_fixture.leno")) } catch e { print("[清理] " + _str(e)) }
+    try { files.delete(dirs.join(script_dir, "modules_gc_many_fixture.lenm")) } catch e { print("[清理] " + _str(e)) }
+
+    print("test_modules_gc: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}

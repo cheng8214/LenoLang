@@ -1963,6 +1963,10 @@ static void mark_roots(void) {
     extern void loaded_modules_mark_all(void);
     loaded_modules_mark_all();
 
+    // 13.6 标记动态模块包缓存（modules.load_* 的 g_bundles，裸指针需显式成根）
+    extern void modules_mark_bundles(void);
+    modules_mark_bundles();
+
     // 14. 标记当前协程
     if (gc.vm->current_coroutine) {
         gc_mark_object((Object*)gc.vm->current_coroutine);

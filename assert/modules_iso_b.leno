@@ -1,0 +1,14 @@
+// modules_iso_b.leno —— test_modules_isolate 的 bundle B（同名 struct Pair 默认 10/20）
+struct Pair {
+    int a = 10
+    int b = 20
+}
+
+export func sumB(): int {
+    Pair p = new Pair()
+    return p.a + p.b
+}
+
+export func who(): string {
+    return "B"
+}

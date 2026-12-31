@@ -40,13 +40,15 @@
 extern VM vm;   // 主 VM（modules.load_* 只允许在主线程执行，见 vm_ensure_module_initialized）
 
 // ---------------- 已加载模块包缓存（按内容哈希） ----------------
-#define MAX_LOADED_BUNDLES 16
 typedef struct {
     uint64_t hash;
     ObjModule* mod;
 } LoadedBundle;
-static LoadedBundle g_bundles[MAX_LOADED_BUNDLES];
+// 按需扩容（不再写死 16）：同一份字节重复 load 必须稳定命中同一模块（状态延续）——
+// 固定上限会**静默**丢弃缓存，第 17 个包起「同一字节 → 不同模块」，状态悄悄重置 ✗。
+static LoadedBundle* g_bundles = NULL;
 static int g_bundle_count = 0;
+static int g_bundle_cap = 0;
 
 static uint64_t fnv1a64(const unsigned char* data, size_t len) {
     uint64_t h = 1469598103934665603ULL;
@@ -65,10 +67,27 @@ static ObjModule* find_cached_bundle(uint64_t hash) {
 }
 
 static void remember_bundle(uint64_t hash, ObjModule* mod) {
-    if (g_bundle_count >= MAX_LOADED_BUNDLES) return;
+    if (g_bundle_count >= g_bundle_cap) {
+        int nc = g_bundle_cap ? g_bundle_cap * 2 : 16;
+        LoadedBundle* nb = (LoadedBundle*)realloc(g_bundles, (size_t)nc * sizeof(LoadedBundle));
+        if (!nb) return;   // 内存不足：这轮不缓存（下次重载重新反序列化，正确性不受影响）
+        g_bundles = nb;
+        g_bundle_cap = nc;
+    }
     g_bundles[g_bundle_count].hash = hash;
     g_bundles[g_bundle_count].mod = mod;
     g_bundle_count++;
+}
+
+// GC 标记钩子：g_bundles 里存的是**裸 ObjModule\* 指针**，本身不是 GC 根。
+// 若不把它们标成根，用户丢弃句柄（m = null）后模块会被回收，缓存留下悬空指针，
+// 下一次 load_bytes 命中缓存时就是 use-after-free（★ 2026-12-31 修复）。
+void modules_mark_bundles(void) {
+    for (int i = 0; i < g_bundle_count; i++) {
+        if (g_bundles[i].mod) {
+            gc_mark_object((Object*)g_bundles[i].mod);
+        }
+    }
 }
 
 static void bundle_error_text(SerializeResult r, char* out, size_t osz) {

@@ -1,0 +1,86 @@
+// test_modules_isolate.leno —— 跨 bundle 同名 struct 类型隔离 + 并发调用（★ 2026-12-31）
+//
+// 覆盖：
+//   ① 两个 bundle 都定义 `struct Pair`（同名字段、不同默认值），各自的 `new Pair`
+//      必须用各自的定义，不能串到全局 struct 注册表；
+//   ② 加载顺序（先 A 后 B / 先 B 后 A）不影响结果；
+//   ③ 工作线程里并发调用不同 bundle 的导出。
+import dirs
+import files
+import Sys
+import threads
+import modules
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+var g_a = null
+var g_b = null
+
+func worker(any ch, string which) {
+    var r = ""
+    if which == "A" { r = _str(modules.call(g_a, "sumA", [])) }
+    if which == "B" { r = _str(modules.call(g_b, "sumB", [])) }
+    if ch is Channel => c { c.try_send(r) }
+}
+
+func build(string fixture): string {
+    string script_dir = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(script_dir, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    _exec("\"" + exe + "\" -m \"" + dirs.join(script_dir, fixture) + "\"", 60000)
+    return dirs.join(script_dir, fixture.replace(".leno", ".lenm"))
+}
+
+main() {
+    string ba = build("modules_iso_a.leno")
+    string bb = build("modules_iso_b.leno")
+    if not files.exists(ba) or not files.exists(bb) {
+        print("[FAIL] 未能生成 .lenm")
+        _exit(1)
+    }
+    string bina = files.read(ba)
+    string binb = files.read(bb)
+
+    var a = modules.load_bytes(bina)
+    var b = modules.load_bytes(binb)
+
+    check("A.sumA = 3", _str(modules.call(a, "sumA", [])) == "3")
+    check("B.sumB = 30", _str(modules.call(b, "sumB", [])) == "30")
+    check("A.who = A", _str(modules.call(a, "who", [])) == "A")
+    check("B.who = B", _str(modules.call(b, "who", [])) == "B")
+
+    // 反序加载（重新反序列化，走 bundle-local 解析）：结果仍各归各
+    var b2 = modules.load_bytes(binb)
+    var a2 = modules.load_bytes(bina)
+    check("反序后 B2.sumB = 30", _str(modules.call(b2, "sumB", [])) == "30")
+    check("反序后 A2.sumA = 3", _str(modules.call(a2, "sumA", [])) == "3")
+
+    // 并发：两条线程分别调 A / B，结果互不串
+    g_a = a
+    g_b = b
+    var ch = threads.channel(4)
+    var t1 = threads.start(worker, ch, "A")
+    var t2 = threads.start(worker, ch, "B")
+    var r1 = ch.receive()
+    var r2 = ch.receive()
+    t1.join()
+    t2.join()
+    bool conc = (r1 == "3" and r2 == "30") or (r1 == "30" and r2 == "3")
+    check("并发调用 A/B 结果各归各", conc)
+
+    try { files.delete(ba) } catch e { print("[清理] " + _str(e)) }
+    try { files.delete(bb) } catch e { print("[清理] " + _str(e)) }
+
+    print("test_modules_isolate: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}

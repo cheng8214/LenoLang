@@ -690,6 +690,13 @@ typedef struct {
     struct { uint32_t off; uint32_t len; }* in_refs;
     uint32_t in_ref_count;
     uint32_t in_ref_cap;
+    // ---- 模块包（.lenm）自包含解析 —— ★ 2026-12-31 ----
+    //   bundle_local = 1 时，CONST_TAG_MODULE / CONST_TAG_MODULE_REF 走本 ctx 的 local_mods
+    //   表解析，**不碰全局 loaded_modules**：.lenm 是自包含、按内容寻址的模块包，
+    //   两个「同名/同路径」的 bundle 不能互相复用模块（会覆盖 exports、串状态）；
+    //   .lenomc 静态模块缓存仍走全局表（那里按路径去重才是对的）。默认 0 = 老行为。
+    int bundle_local;
+    struct { char** paths; ObjModule** mods; int count; int cap; } local_mods;
 } DeserializeCtx;
 
 // ============================================================================

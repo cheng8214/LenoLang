@@ -1,0 +1,11 @@
+// modules_gc_fixture.leno —— 供 test_modules_gc.leno 生成 .lenm 的被测模块
+var hits = 0
+
+export func bump(): int {
+    hits = hits + 1
+    return hits
+}
+
+export func tag(): string {
+    return "alive"
+}

@@ -1233,6 +1233,50 @@ static ContainerTypeMeta* deserialize_container_meta(DeserializeCtx* ctx) {
     return m;
 }
 
+// ---- 模块包（.lenm）自包含解析的 bundle-local 模块表 —— ★ 2026-12-31 ----
+// 与全局 loaded_modules 的区别：这张表挂在 DeserializeCtx 上、随单次 bundle 反序列化生灭，
+// 让「两个同名/同路径的不同 bundle」互不复用模块（否则后一个会覆盖前一个的 exports/状态）。
+static ObjModule* bundle_local_find(DeserializeCtx* ctx, const char* path) {
+    if (!ctx || !path) return NULL;
+    for (int i = 0; i < ctx->local_mods.count; i++) {
+        if (ctx->local_mods.paths[i] && strcmp(ctx->local_mods.paths[i], path) == 0) {
+            return ctx->local_mods.mods[i];
+        }
+    }
+    return NULL;
+}
+
+static void bundle_local_add(DeserializeCtx* ctx, const char* path, ObjModule* mod) {
+    if (!ctx || !path || !mod) return;
+    if (ctx->local_mods.count >= ctx->local_mods.cap) {
+        int new_cap = ctx->local_mods.cap ? ctx->local_mods.cap * 2 : 8;
+        // 先扩 mods 再扩 paths，两次都成功才提交（realloc 成功后原指针已失效，不能半途提交）
+        ObjModule** nm = (ObjModule**)realloc(ctx->local_mods.mods, (size_t)new_cap * sizeof(ObjModule*));
+        if (!nm) return;
+        char** np = (char**)realloc(ctx->local_mods.paths, (size_t)new_cap * sizeof(char*));
+        if (!np) { free(nm); return; }
+        ctx->local_mods.mods = nm;
+        ctx->local_mods.paths = np;
+        ctx->local_mods.cap = new_cap;
+    }
+    ctx->local_mods.paths[ctx->local_mods.count] = strdup(path);
+    ctx->local_mods.mods[ctx->local_mods.count] = mod;
+    ctx->local_mods.count++;
+}
+
+static void bundle_local_free(DeserializeCtx* ctx) {
+    if (!ctx) return;
+    for (int i = 0; i < ctx->local_mods.count; i++) {
+        free(ctx->local_mods.paths[i]);
+    }
+    free(ctx->local_mods.paths);
+    free(ctx->local_mods.mods);
+    ctx->local_mods.paths = NULL;
+    ctx->local_mods.mods = NULL;
+    ctx->local_mods.count = 0;
+    ctx->local_mods.cap = 0;
+}
+
 static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
     uint8_t tag;
     if (!ctx_read_u8(ctx, &tag)) return 0;
@@ -1820,7 +1864,8 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         }
         ObjModule* mod = NULL;
         if (source_path) {
-            mod = find_loaded_module(source_path);
+            mod = ctx->bundle_local ? bundle_local_find(ctx, source_path)
+                                    : find_loaded_module(source_path);
         }
         if (source_path && !mod) {
             // verify 模式（g_bundle_verify_only）：只为校验字节流，不注册/不解析跨模块引用 ✓
@@ -1861,7 +1906,8 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
         }
         ObjModule* mod = NULL;
         if (source_path && !g_bundle_verify_only) {
-            mod = find_loaded_module(source_path);
+            mod = ctx->bundle_local ? bundle_local_find(ctx, source_path)
+                                    : find_loaded_module(source_path);
         }
         if (!mod) {
             mod = (ObjModule*)gc_alloc(sizeof(ObjModule), OBJ_MODULE);
@@ -1887,7 +1933,11 @@ static int deserialize_constant(DeserializeCtx* ctx, Value* out_val) {
             mod->use_reexport_kinds = NULL;
             mod->use_reexport_count = 0;
             if (source_path && !g_bundle_verify_only) {
-                add_loaded_module_public(source_path, mod);
+                if (ctx->bundle_local) {
+                    bundle_local_add(ctx, source_path, mod);
+                } else {
+                    add_loaded_module_public(source_path, mod);
+                }
             }
         } else {
             free(name);
@@ -2432,6 +2482,7 @@ SerializeResult chunk_deserialize(const char* path, Chunk* out_chunk, Scope** ou
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
+    ctx.bundle_local = 0;   // 非 bundle 路径：模块解析走全局 loaded_modules（老行为）
 
     uint32_t magic, version, flags;
     uint64_t src_hash;
@@ -2554,6 +2605,7 @@ SerializeResult chunk_deserialize_from_memory(uint8_t* data, size_t size,
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
+    ctx.bundle_local = 0;   // 非 bundle 路径：模块解析走全局 loaded_modules（老行为）
 
     uint32_t magic, version, flags;
     uint64_t src_hash;
@@ -3138,6 +3190,7 @@ ObjModule* module_cache_deserialize(const char* cache_path, const char* full_pat
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
+    ctx.bundle_local = 0;   // 非 bundle 路径：模块解析走全局 loaded_modules（老行为）
 
     // 读 header（§8.112 起末尾多一个 bin_fp = 运行中 exe 的指纹）
     uint32_t magic, version;
@@ -3367,12 +3420,18 @@ SerializeResult module_bundle_verify_from_memory(const uint8_t* data, size_t siz
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
+    ctx.bundle_local = 1;
+    ctx.local_mods.paths = NULL;
+    ctx.local_mods.mods = NULL;
+    ctx.local_mods.count = 0;
+    ctx.local_mods.cap = 0;
     ctx_intern_reset(&ctx);
     Value val;
     g_bundle_verify_only = 1;
     int ok = deserialize_constant(&ctx, &val);
     g_bundle_verify_only = 0;
     ctx_intern_free(&ctx);
+    bundle_local_free(&ctx);
     if (!ok) return SERIALIZE_ERR_FORMAT;
     if (!val_is_obj(val) || val_as_obj(val)->type != OBJ_MODULE) return SERIALIZE_ERR_FORMAT;
     return SERIALIZE_OK;
@@ -3391,13 +3450,20 @@ SerializeResult module_bundle_deserialize_from_memory(const uint8_t* data, size_
     ctx.in_refs = NULL;
     ctx.in_ref_count = 0;
     ctx.in_ref_cap = 0;
+    ctx.bundle_local = 1;
+    ctx.local_mods.paths = NULL;
+    ctx.local_mods.mods = NULL;
+    ctx.local_mods.count = 0;
+    ctx.local_mods.cap = 0;
     ctx_intern_reset(&ctx);
     Value val;
     if (!deserialize_constant(&ctx, &val)) {
         ctx_intern_free(&ctx);
+        bundle_local_free(&ctx);
         return SERIALIZE_ERR_FORMAT;
     }
     ctx_intern_free(&ctx);
+    bundle_local_free(&ctx);
     if (!val_is_obj(val) || val_as_obj(val)->type != OBJ_MODULE) return SERIALIZE_ERR_FORMAT;
     ObjModule* mod = (ObjModule*)val_as_obj(val);
     // 修复模块指针 + 注册 struct/face/cstruct/enum 定义 + 初始化 native_imports（同 .lenomc ✓）
