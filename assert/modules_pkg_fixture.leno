@@ -1,0 +1,2 @@
+// modules_pkg_fixture.leno —— test_modules_pkg 的被测包源码（模块名 = 文件名 = 包名）
+export func tag(): string { return "pkg" }

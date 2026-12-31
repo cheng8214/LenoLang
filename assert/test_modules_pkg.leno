@@ -1,0 +1,76 @@
+// test_modules_pkg.leno —— modules.load_pkg 按包名+版本选 .lenm（★ 2026-12-31）
+//
+// 覆盖：目录里 `<name>@<version>.lenm` 的收集、version_req（"" 最新 / 精确 / ">=最低"）、
+//       数字点分版本比较（1.10 > 1.9）、找不到/无匹配抛错、header 版本与文件名不符抛错。
+import dirs
+import files
+import Sys
+import modules
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+func publish(string exe, string fixture, string base, string d, string ver) {
+    _exec("\"" + exe + "\" -m --module-version=" + ver + " \"" + fixture + "\"", 60000)
+    files.copy(base, dirs.join(d, "modules_pkg_fixture@" + ver + ".lenm"))
+}
+
+main() {
+    string sd = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(sd, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    string fixture = dirs.join(sd, "modules_pkg_fixture.leno")
+    string base = dirs.join(sd, "modules_pkg_fixture.lenm")
+    string d = dirs.join(sd, "_pkg_test")
+    dirs.mkdir_p(d)
+
+    // 造 4 个正常版本
+    publish(exe, fixture, base, d, "1.0.0")
+    publish(exe, fixture, base, d, "1.5.0")
+    publish(exe, fixture, base, d, "1.9")
+    publish(exe, fixture, base, d, "1.10")
+
+    // ① 最新（数字比较，非字典序）
+    var m1 = modules.load_pkg("modules_pkg_fixture", d, "")
+    check("latest = 1.10（1.10 > 1.9 数字比较）", modules.version(m1) == "1.10")
+
+    // ② 精确
+    check("exact 1.5.0 = 1.5.0", modules.version(modules.load_pkg("modules_pkg_fixture", d, "1.5.0")) == "1.5.0")
+
+    // ③ >= 最低
+    check(">=1.9 取 1.10", modules.version(modules.load_pkg("modules_pkg_fixture", d, ">=1.9")) == "1.10")
+    check(">=1.10 取 1.10（不取 1.9）", modules.version(modules.load_pkg("modules_pkg_fixture", d, ">=1.10")) == "1.10")
+
+    // ④ 无匹配 / 找不到
+    bool c1 = false
+    try { modules.load_pkg("modules_pkg_fixture", d, "9.9.9") } catch e { c1 = true }
+    check("无匹配版本抛错", c1)
+    bool c2 = false
+    try { modules.load_pkg("no_such_pkg", d, "") } catch e { c2 = true }
+    check("找不到包抛错", c2)
+
+    // ⑤ header 版本与文件名不符抛错（此时 base 是 1.10，错名成 3.0.0）
+    files.copy(base, dirs.join(d, "modules_pkg_fixture@3.0.0.lenm"))
+    bool c3 = false
+    try { modules.load_pkg("modules_pkg_fixture", d, "3.0.0") } catch e { c3 = true }
+    check("header 版本(1.10) 与文件名(3.0.0) 不符抛错", c3)
+
+    // ⑥ 加载后能正常调用
+    check("load_pkg 后 call tag() = pkg", _str(modules.call(m1, "tag", [])) == "pkg")
+
+    // 清理
+    try { files.delete(base) } catch e { print("[清理] " + _str(e)) }
+    dirs.delete(d)
+
+    print("test_modules_pkg: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}

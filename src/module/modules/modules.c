@@ -11,6 +11,7 @@
 // ----------------------------------------------------------------------------
 //   modules.load_bytes(string data)            → any（模块句柄）
 //   modules.load_file(string path)             → any
+//   modules.load_pkg(name, dir, version_req)   → any（按包名+版本在目录选 .lenm）
 //   modules.verify(string data)                → bool（只校验格式/版本/字节码，不注册不执行）
 //   modules.call(any mod, string name, Array[any] args) → any
 //   modules.get(any mod, string name)          → any（读导出值；不存在给 null）
@@ -44,6 +45,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <dirent.h>   // load_pkg 目录扫描（POSIX）
+#endif
 
 extern VM vm;   // 主 VM（modules.load_* 只允许在主线程执行，见 vm_ensure_module_initialized）
 
@@ -179,16 +183,10 @@ static Value modules_load_bytes_func(int argc, Value* args) {
     return val_obj((Object*)mod);
 }
 
-// modules.load_file(path) -> 模块句柄（any）
-static Value modules_load_file_func(int argc, Value* args) {
-    (void)argc;
-    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_STRING) {
-        native_throw_error("modules.load_file: 需要文件路径字符串");
-        return val_null();
-    }
-    const char* path = ((ObjString*)val_as_obj(args[0]))->chars;
+// 从磁盘路径读 .lenm 并加载（load_file / load_pkg 共用）
+static Value load_file_by_path(const char* path) {
     if (current_exec_vm && current_exec_vm != &vm) {
-        native_throw_error("modules.load_file: 只能在主线程加载模块包");
+        native_throw_error("只能在主线程加载模块包（modules.load_*）");
         return val_null();
     }
 #ifdef _WIN32
@@ -231,6 +229,17 @@ static Value modules_load_file_func(int argc, Value* args) {
     free(buf);
     if (!mod) return val_null();
     return val_obj((Object*)mod);
+}
+
+// modules.load_file(path) -> 模块句柄（any）
+static Value modules_load_file_func(int argc, Value* args) {
+    (void)argc;
+    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_STRING) {
+        native_throw_error("modules.load_file: 需要文件路径字符串");
+        return val_null();
+    }
+    const char* path = ((ObjString*)val_as_obj(args[0]))->chars;
+    return load_file_by_path(path);
 }
 
 // modules.verify(data) -> bool
@@ -510,6 +519,207 @@ static Value modules_version_func(int argc, Value* args) {
     return val_obj((Object*)str_copy(v, (int)strlen(v)));
 }
 
+// ---------------- modules.load_pkg：按包名 + 版本在目录里选 .lenm ----------------
+// 目录里放 `<name>@<version>.lenm`，load_pkg 按 version_req 挑一个加载。
+//   version_req: "" / "*" = 最新；"1.2.3" = 精确；">=1.2.3" = 最低。
+// 加载后核对 meta.name / meta.version 与请求一致（fail-closed）。
+
+#ifdef _WIN32
+#define PKG_PATH_SEP '\\'
+#else
+#define PKG_PATH_SEP '/'
+#endif
+
+typedef struct {
+    char* path;      // 完整路径（malloc）
+    char* version;   // 从文件名解析出的版本（malloc）
+} PkgCandidate;
+
+// 数字点分版本比较：a<b → -1，a==b → 0，a>b → 1。
+// 只比较数字段（缺失段按 0）；遇 '-'（预发布）或结尾即停 —— 预发布后缀不参与数值比较。
+static int pkg_ver_cmp(const char* a, const char* b) {
+    while (1) {
+        long na = 0, nb = 0;
+        while (*a >= '0' && *a <= '9') { na = na * 10 + (long)(*a - '0'); a++; }
+        while (*b >= '0' && *b <= '9') { nb = nb * 10 + (long)(*b - '0'); b++; }
+        if (na < nb) return -1;
+        if (na > nb) return 1;
+        int a_end = (*a == '\0' || *a == '-');
+        int b_end = (*b == '\0' || *b == '-');
+        if (a_end && b_end) return 0;
+        if (a_end) return -1;   // a 已结束 / 预发布，b 还有数字段 → a < b
+        if (b_end) return 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+    }
+}
+
+// version_req 是否接受 ver："" / "*" = 任意；">=x" = 最低；否则精确相等
+static int pkg_req_ok(const char* req, const char* ver) {
+    if (!req || !req[0] || strcmp(req, "*") == 0) return 1;
+    if (strncmp(req, ">=", 2) == 0) return pkg_ver_cmp(ver, req + 2) >= 0;
+    return strcmp(req, ver) == 0;
+}
+
+// 扫描 dir 下 `<name>@*.lenm`，收集候选（返回 1 = 有候选；候选数组由调用方释放）
+static int pkg_collect(const char* dir, const char* name, PkgCandidate** out, int* out_count) {
+    *out = NULL; *out_count = 0;
+    int cap = 0, cnt = 0;
+    PkgCandidate* arr = NULL;
+
+    size_t dlen = strlen(dir);
+    int has_sep = (dlen > 0 && (dir[dlen-1] == '/' || dir[dlen-1] == '\\'));
+    char sep[2] = { (char)PKG_PATH_SEP, '\0' };
+    const char* seps = has_sep ? "" : sep;
+    char pattern[MAX_PATH_LEN];
+    snprintf(pattern, sizeof(pattern), "%s%s%s@*.lenm", dir, seps, name);
+
+#ifdef _WIN32
+    wchar_t* wp = utf8_to_utf16(pattern);
+    if (!wp) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(wp, &fd);
+    free(wp);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char fname[MAX_PATH_LEN];
+        WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, fname, sizeof(fname), NULL, NULL);
+        const char* at = strchr(fname, '@');
+        if (!at) continue;
+        const char* vstart = at + 1;
+        size_t vlen = strlen(vstart);
+        if (vlen > 5 && strcmp(vstart + vlen - 5, ".lenm") == 0) vlen -= 5;
+        if (vlen == 0) continue;
+        if (cnt >= cap) {
+            int nc = cap ? cap * 2 : 8;
+            PkgCandidate* na = (PkgCandidate*)realloc(arr, (size_t)nc * sizeof(PkgCandidate));
+            if (!na) break;
+            arr = na; cap = nc;
+        }
+        char full[MAX_PATH_LEN];
+        snprintf(full, sizeof(full), "%s%s%s", dir, seps, fname);
+        arr[cnt].path = strdup(full);
+        arr[cnt].version = (char*)malloc(vlen + 1);
+        if (arr[cnt].version) { memcpy(arr[cnt].version, vstart, vlen); arr[cnt].version[vlen] = '\0'; }
+        cnt++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+#else
+    DIR* d = opendir(dir);
+    if (!d) return 0;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        const char* at = strchr(ent->d_name, '@');
+        if (!at) continue;
+        const char* vstart = at + 1;
+        size_t vlen = strlen(vstart);
+        if (vlen > 5 && strcmp(vstart + vlen - 5, ".lenm") == 0) vlen -= 5;
+        if (vlen == 0) continue;
+        if (cnt >= cap) {
+            int nc = cap ? cap * 2 : 8;
+            PkgCandidate* na = (PkgCandidate*)realloc(arr, (size_t)nc * sizeof(PkgCandidate));
+            if (!na) break;
+            arr = na; cap = nc;
+        }
+        char full[MAX_PATH_LEN];
+        snprintf(full, sizeof(full), "%s%s%s", dir, seps, ent->d_name);
+        arr[cnt].path = strdup(full);
+        arr[cnt].version = (char*)malloc(vlen + 1);
+        if (arr[cnt].version) { memcpy(arr[cnt].version, vstart, vlen); arr[cnt].version[vlen] = '\0'; }
+        cnt++;
+    }
+    closedir(d);
+#endif
+    *out = arr; *out_count = cnt;
+    return cnt > 0;
+}
+
+static void pkg_candidates_free(PkgCandidate* arr, int cnt) {
+    for (int i = 0; i < cnt; i++) { free(arr[i].path); free(arr[i].version); }
+    free(arr);
+}
+
+// 从候选里挑最合适的版本（返回下标；-1 = 没有满足 req 的）
+static int pkg_select(PkgCandidate* arr, int cnt, const char* req) {
+    int best = -1;
+    for (int i = 0; i < cnt; i++) {
+        if (!pkg_req_ok(req, arr[i].version)) continue;
+        if (best < 0 || pkg_ver_cmp(arr[i].version, arr[best].version) > 0) best = i;
+    }
+    return best;
+}
+
+// modules.load_pkg(name, dir, version_req) -> any
+static Value modules_load_pkg_func(int argc, Value* args) {
+    (void)argc;
+    if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_STRING ||
+        !val_is_obj(args[1]) || val_as_obj(args[1])->type != OBJ_STRING ||
+        !val_is_obj(args[2]) || val_as_obj(args[2])->type != OBJ_STRING) {
+        native_throw_error("modules.load_pkg: 需要 (name, dir, version_req) 三个字符串参数");
+        return val_null();
+    }
+    const char* name = ((ObjString*)val_as_obj(args[0]))->chars;
+    const char* dir  = ((ObjString*)val_as_obj(args[1]))->chars;
+    const char* req  = ((ObjString*)val_as_obj(args[2]))->chars;
+
+    PkgCandidate* arr = NULL;
+    int cnt = 0;
+    if (!pkg_collect(dir, name, &arr, &cnt)) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "modules.load_pkg: 目录 '%s' 下找不到包 '%s' 的 .lenm（需形如 %s@<version>.lenm）",
+                 dir, name, name);
+        native_throw_error(msg);
+        return val_null();
+    }
+    int idx = pkg_select(arr, cnt, req);
+    if (idx < 0) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "modules.load_pkg: 包 '%s' 没有满足版本要求 '%s' 的版本（可用: ",
+                 name, req);
+        size_t off = strlen(msg);
+        for (int i = 0; i < cnt && off + 32 < sizeof(msg); i++) {
+            off += (size_t)snprintf(msg + off, sizeof(msg) - off, "%s%s", i ? "," : "", arr[i].version);
+        }
+        off += (size_t)snprintf(msg + off, sizeof(msg) - off, "）");
+        pkg_candidates_free(arr, cnt);
+        native_throw_error(msg);
+        return val_null();
+    }
+    char* chosen = arr[idx].path;
+    char* ver = arr[idx].version;
+    arr[idx].path = NULL; arr[idx].version = NULL;   // 借出，稍后自释放
+    pkg_candidates_free(arr, cnt);
+
+    Value h = load_file_by_path(chosen);
+    free(chosen);
+    if (val_is_null(h)) { free(ver); return val_null(); }   // 异常已挂起
+
+    // 核对 name / version 与请求一致（fail-closed）
+    ObjModule* mod = (ObjModule*)val_as_obj(h);
+    if (mod->name && strcmp(mod->name, name) != 0) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "modules.load_pkg: 包 '%s' 的模块名是 '%s'，与请求不符",
+                 name, mod->name ? mod->name : "?");
+        free(ver);
+        native_throw_error(msg);
+        return val_null();
+    }
+    int bidx = find_bundle_index(mod);
+    const char* bver = (bidx >= 0 && g_bundles[bidx].version) ? g_bundles[bidx].version : "";
+    if (strcmp(bver, ver) != 0) {
+        char msg[320];
+        snprintf(msg, sizeof(msg), "modules.load_pkg: 包 '%s' 的版本 '%s' 与文件名版本 '%s' 不符",
+                 name, bver, ver);
+        free(ver);
+        native_throw_error(msg);
+        return val_null();
+    }
+    free(ver);
+    return h;
+}
+
 // modules.unload(mod) -> bool
 // 从缓存移除并解除对该模块的 GC 根引用。语义：
 //   · 之后同一份字节再 load_bytes/load_file 会**重新反序列化**（新模块、新状态）；
@@ -542,11 +752,14 @@ void modules_init_module(void) {
     TypeKind any_t[] = { TYPE_ANY };
     TypeKind any_str_t[] = { TYPE_ANY, TYPE_STRING };
     TypeKind call_t[] = { TYPE_ANY, TYPE_STRING, TYPE_ANY };
+    TypeKind pkg_t[] = { TYPE_STRING, TYPE_STRING, TYPE_STRING };
 
     native_register_module_method("modules", "load_bytes", modules_load_bytes_func,
                                   &NATIVE_T_ANY, NATIVE_FIXED(str_t));
     native_register_module_method("modules", "load_file", modules_load_file_func,
                                   &NATIVE_T_ANY, NATIVE_FIXED(str_t));
+    native_register_module_method("modules", "load_pkg", modules_load_pkg_func,
+                                  &NATIVE_T_ANY, NATIVE_FIXED(pkg_t));
     native_register_module_method("modules", "verify", modules_verify_func,
                                   &NATIVE_T_BOOL, NATIVE_FIXED(str_t));
     native_register_module_method("modules", "call", modules_call_func,

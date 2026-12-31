@@ -1,0 +1,77 @@
+// test_modules_pkg_stress.leno —— load_pkg 压测：多版本选择 + 反复加载缓存命中 + unload 循环
+//
+// 目的：把「版本选择」「缓存命中」「unload 后重载」放大到几十个包 / 上百次加载，
+//       验证无串号、无崩溃、状态稳定（★ 2026-12-31）。
+import dirs
+import files
+import Sys
+import modules
+
+var passed = 0
+var failed = 0
+
+func check(string name, bool cond) {
+    if cond {
+        passed = passed + 1
+    } else {
+        failed = failed + 1
+        print("[FAIL] " + name)
+    }
+}
+
+func publish(string exe, string fixture, string base, string d, string ver) {
+    _exec("\"" + exe + "\" -m --module-version=" + ver + " \"" + fixture + "\"", 60000)
+    files.copy(base, dirs.join(d, "stresspkg@" + ver + ".lenm"))
+}
+
+main() {
+    string sd = _str(dirs.script_dir())
+    string root = dirs.abspath(dirs.join(sd, ".."))
+    string exe = dirs.join(dirs.join(root, "build"), if Sys.isWindows() then "leno.exe" else "leno")
+    string fixture = dirs.join(sd, "stresspkg.leno")
+    string base = dirs.join(sd, "stresspkg.lenm")
+    string d = dirs.join(sd, "_pkg_stress")
+    dirs.mkdir_p(d)
+
+    // 造 12 个版本（含 .9/.10 数字序、一个预发布）
+    Array[string] vers = []
+    int i = 0
+    while i < 12 {
+        vers.add("1." + _str(i))
+        publish(exe, fixture, base, d, "1." + _str(i))
+        i = i + 1
+    }
+    publish(exe, fixture, base, d, "1.10-alpha")
+
+    // ① 最新 = 数字序最大（1.11，不是 1.9）
+    check("最新 = 1.11", modules.version(modules.load_pkg("stresspkg", d, "")) == "1.11")
+
+    // ② 每个版本精确加载都正确
+    bool all_ok = true
+    for vers to v {
+        if modules.version(modules.load_pkg("stresspkg", d, v)) != v { all_ok = false }
+    }
+    check("12 个版本逐个精确加载都正确", all_ok)
+
+    // ③ 反复加载最新（缓存命中）：100 次结果一致、可调用
+    var first = modules.load_pkg("stresspkg", d, "")
+    bool stable = true
+    i = 0
+    while i < 100 {
+        var m = modules.load_pkg("stresspkg", d, "")
+        if modules.version(m) != "1.11" or _str(modules.call(m, "tag", [])) != "pkg" { stable = false }
+        i = i + 1
+    }
+    check("100 次 load_pkg 最新稳定", stable)
+
+    // ④ unload 后重载 = 全新模块（状态重置由版本/tag 兜底，这里验证不崩、版本正确）
+    check("unload 命中缓存返回 true", modules.unload(first) == true)
+    check("unload 后重载最新 = 1.11", modules.version(modules.load_pkg("stresspkg", d, "")) == "1.11")
+
+    // 清理
+    try { files.delete(base) } catch e { print("[清理] " + _str(e)) }
+    dirs.delete(d)
+
+    print("test_modules_pkg_stress: " + _str(passed) + " passed / " + _str(failed) + " failed")
+    if failed > 0 { _exit(1) }
+}

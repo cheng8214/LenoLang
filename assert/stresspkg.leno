@@ -1,0 +1,2 @@
+// stresspkg.leno —— test_modules_pkg_stress 的被测包源码（模块名 = 包名 = stresspkg）
+export func tag(): string { return "pkg" }
