@@ -1,0 +1,392 @@
+// test_tls.leno —— 内置 tls 模块的回归测试（2026-12-31）
+//
+// 覆盖：可用性探测、客户端/服务端握手 + 大块双向收发、ClientHello SNI 窥探（不消费数据）、
+//   证书校验成功/失败（自签 CA + 主机名）、非 TLS 数据识别、超时、跨线程 fd 交接做服务端。
+//
+// 内嵌的自签名测试证书（CN=example.test, SAN=DNS:example.test，仅供测试；与仓库内任何真实
+//   密钥无关）：用 openssl req -x509 -newkey rsa:2048 -nodes 生成。
+import sockets
+import tls
+import threads
+import strings
+import times
+import files
+import dirs
+
+var CERT_PEM = "-----BEGIN CERTIFICATE-----\n" +
+    "MIIDKDCCAhCgAwIBAgIUY2otstHr9qec2yM+VsT1NgjBMfwwDQYJKoZIhvcNAQEL\n" +
+    "BQAwFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIzMTE2MzY1NVoXDTM2\n" +
+    "MTIyODE2MzY1NVowFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MIIBIjANBgkqhkiG\n" +
+    "9w0BAQEFAAOCAQ8AMIIBCgKCAQEA291gl8X8VetqW5cYl/8ITZqK/QKAVqJNPuY6\n" +
+    "TCBHNK0Mfbqc+D8ovhDx5YSciOaJOZG11qzU1Pd8UcV31PbwntncSq5+Sa5Taqob\n" +
+    "Nu7QTSE4F1T8hv1YCKAyrsepeDocSZfsMXMm7IZun4xHJnzMMNKhlQhd5YFiRnrb\n" +
+    "54jGEUQ/Br1cFhDkM3OWvWYuqn04gDbmbc7D9BycCkya6rS3J2h7+Mbw9/r1lIo5\n" +
+    "FUn3lecqCkt2zduTh5qgjmhmkizt+XKDng5Oq603ZQCNbfV72iJFq1ZcVGvNunYL\n" +
+    "T+B9ZgBFOx7DekPH35Ytpc3N0k9rsM90buPACfXvJRG0YzwhFQIDAQABo2wwajAd\n" +
+    "BgNVHQ4EFgQUX8t69SDFXzu51qQ2WoHsiEfTWqYwHwYDVR0jBBgwFoAUX8t69SDF\n" +
+    "Xzu51qQ2WoHsiEfTWqYwDwYDVR0TAQH/BAUwAwEB/zAXBgNVHREEEDAOggxleGFt\n" +
+    "cGxlLnRlc3QwDQYJKoZIhvcNAQELBQADggEBAAxKCd171EErIo1+p/ZzewU2BtTG\n" +
+    "M9X9gJXi8l1g1xnWbckHABAAlb+ijwPy0VcGNim2yj6phqPQjlMB3Zfo36S+xFqM\n" +
+    "J+Xyr2fKmyG3769cgCq9W7wz/1e1lSB75oR3A9SULLlBRIDchmXjpGiJ+zJ9Z3cQ\n" +
+    "o0QznbMzzrIUbyQrr4aALOy/ipiQRtWkfAdhP9VpgUEnzET8QdKmmf8YK9Pk7n8H\n" +
+    "GR0Dj/sTKkGQKi2wMCeRP1R0VX57whhvBb+1Hfcz/MdWaTI4z/+vofmYXIVRX4tj\n" +
+    "asbfiOt4Trb6civo8DapaLAZVFDR9hFrWt4v5/WCzTtByQAObvzGiU7V/kE=\n" +
+    "-----END CERTIFICATE-----\n"
+
+var KEY_PEM = "-----BEGIN PRIVATE KEY-----\n" +
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDb3WCXxfxV62pb\n" +
+    "lxiX/whNmor9AoBWok0+5jpMIEc0rQx9upz4Pyi+EPHlhJyI5ok5kbXWrNTU93xR\n" +
+    "xXfU9vCe2dxKrn5JrlNqqhs27tBNITgXVPyG/VgIoDKux6l4OhxJl+wxcybshm6f\n" +
+    "jEcmfMww0qGVCF3lgWJGetvniMYRRD8GvVwWEOQzc5a9Zi6qfTiANuZtzsP0HJwK\n" +
+    "TJrqtLcnaHv4xvD3+vWUijkVSfeV5yoKS3bN25OHmqCOaGaSLO35coOeDk6rrTdl\n" +
+    "AI1t9XvaIkWrVlxUa826dgtP4H1mAEU7HsN6Q8ffli2lzc3ST2uwz3Ru48AJ9e8l\n" +
+    "EbRjPCEVAgMBAAECggEAAZ7RDm1MHcn9X61uZfhgNEo2SgURsxHBJfyGY3c9bxrz\n" +
+    "Y53TeFTm1PfFAJ8IlE22pzD2uR1O+D7WsLeW2X/0aAdNA1Pj5GEfhkK4rp/18wuS\n" +
+    "oUFkFw6Y7n9XwEgCbLto5/XxrK+fktCu0ggzogn7a0SyIioMnxtkAQb4xe0RIKFv\n" +
+    "oh7rRzAFf45kQJXNocjC2bFRR51Un+sBJOh394C4fBU5aznab5HjUtOPOk6iv1t5\n" +
+    "lABC3cHe9AUVFQwwdoYzLnB+fbR2de8FkopJsns6ovzsJFwsJw0qzZTSaTLJjvaE\n" +
+    "6Rkt8STSsrWPfCM4abAvhplUD27FADi5+Q3B+JksBQKBgQDxQBXM0elOd79mltRa\n" +
+    "Oa5TWMqSVQxBqOEoqLKkVBL8KoCL16jLQztPL3EifEyK5q9TPG1qSAvnWAwLCTcG\n" +
+    "cVxO9LrdLU4vKEWYEVFOhRKX1IMq9rOZrvUUv4B2761BrDLslxDm+yadoODmJd12\n" +
+    "itnn0ZWNXHqJmaYEnm+HaFZqqwKBgQDpTpO8yp8BjR7S4RuFJ/yrq9bglpTM5SKB\n" +
+    "vPhfjDJuxODII5+mzoxLYfrZL5aSUdEMnTDNcL/s5/w+hytGTxr65zVNSp0N0ACH\n" +
+    "tUhLwKTQ04DTAMrFLYJ1zQvYNSnSYk69BHhfxTOCee7y20Iz0PJ8kNxFAyFuGHkn\n" +
+    "mERZUCejPwKBgQDGvoq3D37qe9AcTclnAvnQA+fuIU5VkTDcdA2nPvPc9Y6spd+S\n" +
+    "hDKKC4ViaZANJfnt0mw5EF1uGqThOpgwIJdxHEANEdPFGaIroqiezRYCKrpcXJyc\n" +
+    "0PtqOlE0qkLLRXc2XUU5ZFHtralZMHx/uefGCGzx5eu1C/Uu/O7YWGZIvQKBgH/G\n" +
+    "xkkOm9kopeoO2Ziq1spaubuVHPe+wpBVo54I1ZIvB4D1abncw5+BkPYkBw4p+xky\n" +
+    "egj6KFMiltbUBtJh/r/Nozaql6t58OBiW68JWfr460Qk2ej1zM6ht0v5iecsaj1B\n" +
+    "Vn/1LAnYqBKgHPjuBfBNEiZF2ahHhQs3bK+Ro7PXAoGAWJYBuH6SaDFQ6obpoj2B\n" +
+    "x+GyTF0byJn6YOWn/HXJObeiG3YYt3kdpGoBRQ9C2j/Fn+3DPiB1Z3aFr96Aq2KH\n" +
+    "vbi+90HMOrNLlbP78UWnIUY3QMbfGNfLQv1WisFN3d1Y+CKvvrwx7s0a3um7m2q7\n" +
+    "h97tAHhXUaROt3eIeNN/R0M=\n" +
+    "-----END PRIVATE KEY-----\n"
+
+func send_str(any ch, string msg) {
+    if ch is Channel {
+        var c = ch
+        c.send(msg)
+    }
+}
+
+func recv_str(any ch): string {
+    if ch is Channel {
+        var c = ch
+        var v = c.receive()
+        if v is string => s {
+            return s
+        }
+    }
+    return ""
+}
+
+func make_payload(int chars): string {
+    return strings.rep("0123456789abcdef", chars / 16)
+}
+
+// 子线程：客户端 —— connect → tls.client → 发 payload → 收满原样回发 → 报告
+func client_roundtrip(any ch, int port, string host, bool verify, string caFile, int payloadChars) {
+    var out = "ERR:unknown"
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, host, verify, caFile, 5000)
+        if c is Socket => t {
+            var payload = make_payload(payloadChars)
+            if not t.send(payload) {
+                out = "ERR:send"
+            } else {
+                var got = ""
+                var want = strings.len(payload)
+                while strings.len(got) < want {
+                    var chunk = t.recv(65536)
+                    if chunk is string => cs {
+                        got = got + cs
+                    } else {
+                        break
+                    }
+                }
+                if got != payload {
+                    out = "BAD:got=" + _str(strings.len(got)) + ",want=" + _str(want)
+                } else {
+                    var isT = tls.isTls(t)
+                    out = "OK|" + tls.negotiated(t) + "|" + tls.cipher(t) + "|" +
+                          _str(tls.verifyResult(t)) + "|" + _str(isT)
+                }
+            }
+            t.close()
+        } else {
+            out = "ERR:client:" + tls.lastError()
+            conn.close()
+        }
+    } else {
+        out = "ERR:connect-null"
+    }
+    send_str(ch, out)
+}
+
+// 子线程：客户端 —— 期望握手失败（证书/主机名校验不通过）
+func client_expect_fail(any ch, int port, string host, bool verify, string caFile) {
+    var out = "ERR:unknown"
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, host, verify, caFile, 5000)
+        if c is Socket => t {
+            out = "ERR:handshake-unexpectedly-ok"
+            t.close()
+        } else {
+            var err = tls.lastError()
+            if strings.len(err) > 0 {
+                out = "OK|" + err
+            } else {
+                out = "BAD:empty-error"
+            }
+            conn.close()
+        }
+    } else {
+        out = "ERR:connect-null"
+    }
+    send_str(ch, out)
+}
+
+// 子线程：服务端 —— 从主线程接过来的**明文 fd** 上做 tls.server + 收/回显
+func server_from_fd(any ch, int fd, string certPem, string keyPem) {
+    var out = "ERR:unknown"
+    var s = sockets.from_fd(fd)
+    if s is Socket => conn {
+        var srv = tls.server(conn, certPem, keyPem, 5000)
+        if srv is Socket => t {
+            var got = t.recv(1024)
+            var ver = "?"
+            if got is string => gs {
+                if t.send("echo:" + gs) {
+                    ver = gs
+                }
+            }
+            t.close()
+            out = "OK|" + ver
+        } else {
+            out = "ERR:server:" + tls.lastError()
+            conn.close()
+        }
+    }
+    send_str(ch, out)
+}
+
+// 主线程：accept → peekSni → tls.server → 收满 payload → 原样回发 → 等对端关闭
+func serve_echo(Socket listener, string cert, string key, int payloadChars, string expectSni): string {
+    var c = listener.accept()
+    if c is Socket => conn {
+        var sni = tls.peekSni(conn, 5000)
+        var sniStr = ""
+        if sni is string => ss {
+            sniStr = ss
+        } else {
+            conn.close()
+            return "ERR:no-sni"
+        }
+        if sniStr != expectSni {
+            conn.close()
+            return "ERR:sni:" + sniStr
+        }
+        var srv = tls.server(conn, cert, key, 5000)
+        if srv is Socket => t {
+            var sname = tls.serverName(t)
+            var payload = make_payload(payloadChars)
+            var want = strings.len(payload)
+            var got = ""
+            while strings.len(got) < want {
+                var chunk = t.recv(65536)
+                if chunk is string => cs {
+                    got = got + cs
+                } else {
+                    break
+                }
+            }
+            var sentOk = t.send(got)
+            var _tail = t.recv(1024)   // 等客户端 close（应为 null/EOF）
+            var ver = tls.negotiated(t)
+            t.close()
+            if got != payload {
+                return "ERR:echo-bad:" + _str(strings.len(got)) + "/" + _str(want)
+            }
+            if not sentOk {
+                return "ERR:send-failed"
+            }
+            return "OK|" + sname + "|" + ver
+        } else {
+            var err = tls.lastError()
+            conn.close()
+            return "ERR:server:" + err
+        }
+    }
+    return "ERR:accept-null"
+}
+
+// 主线程：服务端 —— 期望握手失败
+func serve_fail_expect(Socket listener, string cert, string key): string {
+    var c = listener.accept()
+    if c is Socket => conn {
+        var srv = tls.server(conn, cert, key, 3000)
+        var out = "BAD"
+        if srv is Socket => t {
+            out = "ERR:server-handshake-ok"
+            t.close()
+        } else {
+            out = "OK|" + tls.lastError()
+        }
+        conn.close()
+        return out
+    }
+    return "ERR:accept-null"
+}
+
+main() {
+    // ① 可用性与版本
+    assert_eq(tls.available(), true, "① tls.available() 应为 true（需要 OpenSSL 动态库）")
+    assert_eq(strings.has(tls.version(), "OpenSSL"), true, "① tls.version() 应包含 OpenSSL")
+
+    // ② 基本往返（200KB 双向）+ SNI 窥探 + 服务端 SNI 记录
+    Socket l1 = sockets.listen("127.0.0.1", 0)
+    if l1 == null { print("E 监听失败"); _exit(1) }
+    int port1 = l1.local_port()
+    var ch1 = threads.channel(8)
+    var t1 = threads.start(client_roundtrip, ch1, port1, "example.test", false, "", 200000)
+    var srv1 = serve_echo(l1, CERT_PEM, KEY_PEM, 200000, "example.test")
+    var cli1 = recv_str(ch1)
+    t1.join()
+    l1.close()
+    assert_eq(strings.starts_with(srv1, "OK|example.test|TLS"), true, "② 服务端握手/回显失败: " + srv1)
+    assert_eq(strings.starts_with(cli1, "OK|TLS"), true, "② 客户端握手/回显失败: " + cli1)
+    // verify=false 不校链：OpenSSL 仍会记录校验码（自签证书为 18），这里只要求 isTls=true
+    assert_eq(strings.ends_with(cli1, "|true"), true, "② 握手后 isTls 应为 true: " + cli1)
+
+    // ③ 证书校验成功（自签证书当作 CA，主机名匹配）
+    var caPath = dirs.join(_tmpdir(), "leno_tls_test_ca.pem")
+    files.write(caPath, CERT_PEM)
+    Socket l2 = sockets.listen("127.0.0.1", 0)
+    int port2 = l2.local_port()
+    var ch2 = threads.channel(8)
+    var t2 = threads.start(client_roundtrip, ch2, port2, "example.test", true, caPath, 4096)
+    var srv2 = serve_echo(l2, CERT_PEM, KEY_PEM, 4096, "example.test")
+    var cli2 = recv_str(ch2)
+    t2.join()
+    l2.close()
+    assert_eq(strings.starts_with(srv2, "OK|example.test|TLS"), true, "③ 服务端失败: " + srv2)
+    assert_eq(strings.starts_with(cli2, "OK|TLS"), true, "③ 客户端失败: " + cli2)
+    assert_eq(strings.ends_with(cli2, "|0|true"), true, "③ 校验通过时 verifyResult 应为 0: " + cli2)
+
+    // ④ 证书校验失败：verify=true 但没有信任这份自签证书
+    Socket l3 = sockets.listen("127.0.0.1", 0)
+    int port3 = l3.local_port()
+    var ch3 = threads.channel(8)
+    var t3 = threads.start(client_expect_fail, ch3, port3, "example.test", true, "")
+    var srv3 = serve_fail_expect(l3, CERT_PEM, KEY_PEM)
+    var cli3 = recv_str(ch3)
+    t3.join()
+    l3.close()
+    assert_eq(strings.starts_with(cli3, "OK|"), true, "④ 客户端应因证书不可信而失败: " + cli3)
+    assert_eq(strings.has(cli3, "校验"), true, "④ 失败原因应说明证书校验: " + cli3)
+    assert_eq(strings.starts_with(srv3, "OK|"), true, "④ 服务端应看到握手失败: " + srv3)
+
+    // ⑤ 主机名不匹配：链可信但主机名对不上 → 失败
+    Socket l4 = sockets.listen("127.0.0.1", 0)
+    int port4 = l4.local_port()
+    var ch4 = threads.channel(8)
+    var t4 = threads.start(client_expect_fail, ch4, port4, "other.test", true, caPath)
+    var srv4 = serve_fail_expect(l4, CERT_PEM, KEY_PEM)
+    var cli4 = recv_str(ch4)
+    t4.join()
+    l4.close()
+    assert_eq(strings.starts_with(cli4, "OK|"), true, "⑤ 主机名不匹配应失败: " + cli4)
+    assert_eq(strings.has(cli4, "校验"), true, "⑤ 失败原因应说明校验: " + cli4)
+    assert_eq(strings.starts_with(srv4, "OK|"), true, "⑤ 服务端应看到握手失败: " + srv4)
+
+    // ⑥ 非 TLS 数据：peekSni 返回 ""，且数据不被消费（随后仍能原样读到）
+    Socket l5 = sockets.listen("127.0.0.1", 0)
+    int port5 = l5.local_port()
+    var pc = sockets.connect("127.0.0.1", port5)
+    if pc is Socket => pcs {
+        assert_eq(pcs.send("GET / HTTP/1.0\r\n\r\n"), true, "⑥ 明文发送失败")
+        var acc = l5.accept()
+        if acc is Socket => sc {
+            assert_eq(tls.isTls(sc), false, "⑥ 明文连接 isTls 应为 false")
+            var r = tls.peekSni(sc, 1000)
+            if r is string => rs {
+                assert_eq(rs, "", "⑥ 非 TLS 数据 peekSni 应返回空串: " + rs)
+            } else {
+                assert_eq("nonstr", "", "⑥ 非 TLS 数据 peekSni 应返回空串而不是 null")
+            }
+            var line = sc.recv(1024)
+            if line is string => ls {
+                assert_eq(strings.has(ls, "GET / HTTP/1.0"), true, "⑥ peek 不应消费数据: " + ls)
+            } else {
+                assert_eq("null", "data", "⑥ peek 后 recv 应仍能读到原数据")
+            }
+            sc.close()
+        } else {
+            assert_eq("null", "accept", "⑥ accept 失败")
+        }
+        pcs.close()
+    } else {
+        assert_eq("null", "connect", "⑥ connect 失败")
+    }
+    l5.close()
+
+    // ⑦ 超时：对端不发数据时 peekSni 应在超时后返回 null
+    Socket l6 = sockets.listen("127.0.0.1", 0)
+    int port6 = l6.local_port()
+    var quiet = sockets.connect("127.0.0.1", port6)
+    if quiet is Socket => qc {
+        var acc6 = l6.accept()
+        if acc6 is Socket => qs {
+            var t0 = times.ms()
+            var r6 = tls.peekSni(qs, 200)
+            var dt = times.ms() - t0
+            var gotNull = true
+            if r6 is string => _rs6 {
+                gotNull = false
+            }
+            assert_eq(gotNull, true, "⑦ 无数据时 peekSni 应返回 null")
+            assert_eq(dt >= 120, true, "⑦ peekSni 应等满超时时间（实际 " + _str(dt) + "ms）")
+            qs.close()
+        }
+        qc.close()
+    }
+    l6.close()
+
+    // ⑧ 跨线程 fd 交接：主线程 accept 后 detach fd，子线程 from_fd 后做 tls.server
+    Socket l7 = sockets.listen("127.0.0.1", 0)
+    int port7 = l7.local_port()
+    var ch7 = threads.channel(8)
+    var cl7 = sockets.connect("127.0.0.1", port7)
+    var acc7 = l7.accept()
+    if acc7 is Socket => fdSock {
+        int fd = fdSock.detach()
+        var th7 = threads.start(server_from_fd, ch7, fd, CERT_PEM, KEY_PEM)
+        l7.close()
+        if cl7 is Socket => csock7 {
+            var c7 = tls.client(csock7, "example.test", false, "", 5000)
+            if c7 is Socket => tc7 {
+                assert_eq(tc7.send("hello-fd"), true, "⑧ 客户端发送失败")
+                var back7 = tc7.recv(1024)
+                if back7 is string => bs7 {
+                    assert_eq(bs7, "echo:hello-fd", "⑧ 回显不一致: " + bs7)
+                } else {
+                    assert_eq("null", "echo", "⑧ 未收到回显")
+                }
+                tc7.close()
+            } else {
+                assert_eq("null", "client", "⑧ 客户端握手失败: " + tls.lastError())
+            }
+        }
+        var srv7 = recv_str(ch7)
+        th7.join()
+        assert_eq(strings.starts_with(srv7, "OK|hello-fd"), true, "⑧ 子线程服务端失败: " + srv7)
+    } else {
+        assert_eq("null", "accept", "⑧ accept 失败")
+        l7.close()
+    }
+
+    files.delete(caPath)
+    print("TLS TESTS PASSED")
+}

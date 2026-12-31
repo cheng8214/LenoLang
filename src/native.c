@@ -26,6 +26,9 @@ static const char* builtin_module_names[] = {
     // 2026-12-30：modules —— 运行期动态加载模块包（.lenm）与动态调用导出。
     //   必须登记在这里，否则 parser 不认 `import modules`。
     "modules",
+    // 2026-12-31：tls —— TLS 客户端/服务端（OpenSSL 运行期动态加载），
+    //   与 sockets 的 Socket 对象配合使用（包一层后 send/recv 走 SSL）。同样必须登记。
+    "tls",
     NULL
 };
 
@@ -57,6 +60,7 @@ extern void regexs_init_module(void);
 extern void reflect_init_module(void);
 extern void bytes_init_module(void);
 extern void modules_init_module(void);
+extern void tls_init_module(void);
 
 // 模块初始化函数映射表
 typedef void (*ModuleInitFunc)(void);
@@ -84,6 +88,7 @@ static ModuleInitEntry module_init_table[] = {
     {"reflect", reflect_init_module},
     {"bytes", bytes_init_module},
     {"modules", modules_init_module},
+    {"tls", tls_init_module},
     {NULL, NULL}
 };
 
@@ -698,6 +703,10 @@ void native_register_all_module_metas(void) {
     //   modules.verify/has 返回 bool、modules.exports 返回 Array[string] ✓）
     extern void modules_init_module(void);
     modules_init_module();
+    // tls：编译期也要注册一遍 —— 语义层靠这张表给 tls.client/tls.server 定出 `Socket`
+    //   （缺了这行，tls.client(s, host) 的返回值是 any，`s.send(...)` 会报找不到方法）
+    extern void tls_init_module(void);
+    tls_init_module();
 }
 
 // ============================================================================

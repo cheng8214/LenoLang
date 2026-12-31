@@ -672,6 +672,15 @@ typedef struct {
     int is_listening;   // TCP 是否在监听
     int is_nonblocking; // 是否非阻塞模式
     int last_error;     // 最后一次错误码
+    // ★ 2026-12-31：TLS 状态（内置 tls 模块，src/module/tls/tls.c）
+    //   为什么挂在 Socket 上而不是新造对象类型：sockets.c 的 send/recv/close/shutdown、
+    //   sockets.select、fd()/from_fd() 等全都只认 Socket ⇒ 包一层 TLS 后**同一套 API 照用**
+    //   （Python ssl.wrap_socket 的思路）。这里用 void* 而不是 OpenSSL 的类型：
+    //   OpenSSL 是**运行期动态加载**的（不链接、不需要头文件），leno_value.h 不依赖它。
+    //   tls_ssl != NULL 时 send/recv 走 SSL_write/SSL_read；GC 回收时 gc.c 调
+    //   tls_socket_free_handles 释放这两个句柄（普通 socket 恒为 NULL，零开销）。
+    void* tls_ssl;      // SSL*
+    void* tls_ctx;      // SSL_CTX*（与 tls_ssl 同生共死，绑定在这个 socket 上）
 } ObjSocket;
 
 // ★ 2026-11-15：字段声明类型的**递归描述**（容器套容器用）。

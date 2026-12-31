@@ -43,6 +43,7 @@
 #include "include/native.h"
 #include "include/leno_vm.h"
 #include "include/leno_frozen.h"   // frozen 图的分配/统计/注册表（2026-11-27）
+#include "include/leno_tls.h"      // 内置 tls 模块：Socket 回收时释放 SSL/SSL_CTX（2026-12-31）
 // guis module removed
 #include <stdlib.h>
 #include <stdio.h>
@@ -2375,6 +2376,12 @@ static void free_object_resources_ex(Object* obj, int remove_intern) {
         // Socket 对象：关闭 socket 描述符
         case OBJ_SOCKET: {
             ObjSocket* sock = (ObjSocket*)obj;
+            // ★ 2026-12-31：先释放 TLS 句柄（SSL_shutdown 需要 fd 还在 ⇒ 必须排在 closesocket 前）
+            if (sock->tls_ssl || sock->tls_ctx) {
+                tls_socket_free_handles(sock->tls_ssl, sock->tls_ctx);
+                sock->tls_ssl = NULL;
+                sock->tls_ctx = NULL;
+            }
             if (sock->fd != INVALID_SOCKET_FD) {
 #ifdef _WIN32
                 closesocket(sock->fd);

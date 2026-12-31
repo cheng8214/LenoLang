@@ -31,6 +31,7 @@
 
 #include "include/native.h"
 #include "include/leno_value.h"
+#include "include/leno_tls.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -386,6 +387,8 @@ static ObjSocket* create_socket_obj(socket_fd_t fd, int type) {
     sock->is_listening = 0;
     sock->is_nonblocking = 0;
     sock->last_error = 0;
+    sock->tls_ssl = NULL;
+    sock->tls_ctx = NULL;
 
     return sock;
 }
@@ -458,6 +461,13 @@ static Value socket_arecv_func(int argc, Value* args) {
             native_throw_error("arecv: 这个 socket 还没连接（aconnect 失败 / 还没建立）—— 先 await sockets.aconnect(...) 成功再收");
             return val_null();
         }
+    }
+
+    // ★ 2026-12-31：已包 TLS 的 socket 不能走这里的裸 recv（会读到密文）
+    if (sock->tls_ssl) {
+        native_throw_error("arecv: 不支持已包 TLS 的 socket —— 请用阻塞 recv()（可先 set_timeout），"
+                           "或在子线程里 tls.server/client 后用普通 recv");
+        return val_null();
     }
 
     if (max_bytes <= 0) {
@@ -658,6 +668,11 @@ static Value socket_send_func(int argc, Value* args) {
         return val_bool(true);
     }
 
+    /* ★ 2026-12-31：已用 tls 包过的 socket 走 SSL_write（src/module/tls/tls.c） */
+    if (sock->tls_ssl) {
+        return tls_socket_send(sock, data);
+    }
+
     /* ★ 2026-10-17：**必须循环发完** —— send() 在 TCP 上只保证"写进去一部分"，
      *   原来单次调用 + 忽略返回值 ⇒ 大响应（静态文件、图片、几十 KB 的 HTML）
      *   会被**静默截断**，而调用方拿到 true 完全看不出来 ✗
@@ -729,6 +744,11 @@ static Value socket_recv_func(int argc, Value* args) {
     // 上限保留静默夹取：这是防"一次 malloc 64MB"的保护，不是参数写错
     if (max_bytes > 65536) max_bytes = 65536;
 
+    /* ★ 2026-12-31：已用 tls 包过的 socket 走 SSL_read（超时/非阻塞语义同明文 recv） */
+    if (sock->tls_ssl) {
+        return tls_socket_recv(sock, max_bytes);
+    }
+
     char* buffer = (char*)malloc(max_bytes + 1);
     if (!buffer) return val_null();
 
@@ -773,11 +793,18 @@ static Value socket_fd_getter(int argc, Value* args) {
 /* sock.detach() -> int
    交出 fd **所有权**：原 Socket 立刻失效（fd = INVALID）⇒ 之后不再 close 它，
    由 `sockets.from_fd(fd)` 造出的新 Socket 负责关闭。
-   为什么必须有它：只调 `fd()` 拿数字、又让原对象被 GC ⇒ 两边都 close 同一个 fd ✗ */
+   为什么必须有它：只调 `fd()` 拿数字、又让原对象被 GC ⇒ 两边都 close 同一个 fd ✗
+   ★ 2026-12-31：TLS 状态不能随 fd 交接（SSL 句柄绑定在本对象上）⇒ 先释放再交出明文 fd；
+     要跨线程做 TLS，正确做法是传**明文 fd**，在目标线程 `from_fd` 后再 `tls.server/client`。 */
 static Value socket_detach_func(int argc, Value* args) {
     (void)argc;
     if (!val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_SOCKET) return val_int(-1);
     ObjSocket* sock = (ObjSocket*)val_as_obj(args[0]);
+    if (sock->tls_ssl || sock->tls_ctx) {
+        tls_socket_free_handles(sock->tls_ssl, sock->tls_ctx);
+        sock->tls_ssl = NULL;
+        sock->tls_ctx = NULL;
+    }
     int64_t fd = (int64_t)sock->fd;
     sock->fd = INVALID_SOCKET_FD;
     sock->is_connected = 0;
@@ -800,6 +827,11 @@ static Value socket_from_fd_func(int argc, Value* args) {
 static Value socket_close_func(int argc, Value* args) {
     (void)argc;
     ObjSocket* sock = (ObjSocket*)val_as_obj(args[0]);
+
+    /* ★ 2026-12-31：TLS socket 先发 close_notify 并释放 SSL/SSL_CTX（在关 fd 之前） */
+    if (sock->tls_ssl || sock->tls_ctx) {
+        tls_socket_close(sock);
+    }
 
     if (sock->fd != INVALID_SOCKET_FD) {
         CLOSE_SOCKET(sock->fd);
@@ -1088,6 +1120,11 @@ static Value socket_shutdown_func(int argc, Value* args) {
     int how = val_as_int(args[1]);
 
     if (!socket_is_valid(sock)) return val_bool(false);
+
+    /* ★ 2026-12-31：TLS socket 先发 close_notify（best effort），再按原逻辑 shutdown fd */
+    if (sock->tls_ssl) {
+        tls_socket_shutdown(sock, how);
+    }
 
     // 限制 how 值范围
     if (how < 0) how = 0;

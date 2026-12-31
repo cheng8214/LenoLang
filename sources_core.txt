@@ -41,6 +41,7 @@ src\module\asyncs\asyncs.c
 src\module\dirs\dirs.c
 src\module\jsons\jsons.c
 src\module\sockets\sockets.c
+src\module\tls\tls.c
 src\module\ffi\ffi.c
 src\module\threads\threads.c
 src\module\reflect\reflect.c
