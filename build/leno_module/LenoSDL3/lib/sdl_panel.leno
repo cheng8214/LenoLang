@@ -93,8 +93,17 @@ export struct Panel impl Widget, HitTest, Themeable, Tickable, Visible {
 
     // 设置自动布局子控件：该控件会每帧自动同步位置/尺寸到 Panel 内部区域（减去 padding）。
     // 典型用法：panel.setLayout(SDL3.createVBox({...}))，Panel 缩放时 VBox 自动跟随。
-    func setLayout(Widget c) { _layoutChild = c; layPad = 0.0 }
-    func setLayoutPadded(Widget c, float pad) { _layoutChild = c; layPad = pad }
+    // ★ 2026-12-31 反哺：换布局子控件时先释放旧的 —— 设置/下载页每次打开都重建并 setLayoutPadded，
+    //   旧控件树不 dispose 会一直漏字体/纹理引用（GC 不会替你调 dispose ✓）
+    pri func _replace_layout(Widget c) {
+        var old = _layoutChild
+        if old is Widget => ow {
+            if ow != c { ow.dispose() }
+        }
+        _layoutChild = c
+    }
+    func setLayout(Widget c) { _replace_layout(c); layPad = 0.0 }
+    func setLayoutPadded(Widget c, float pad) { _replace_layout(c); layPad = pad }
 
     // ★ 2026-11-17：颜色真变了才重绘（见 sdl_label.set_text 的注释 ✓）
     func set_bg_color(Color color) {
