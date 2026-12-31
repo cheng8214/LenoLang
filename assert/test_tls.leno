@@ -1,7 +1,9 @@
 // test_tls.leno —— 内置 tls 模块的回归测试（2026-12-31）
 //
-// 覆盖：可用性探测、客户端/服务端握手 + 大块双向收发、ClientHello SNI 窥探（不消费数据）、
-//   证书校验成功/失败（自签 CA + 主机名）、非 TLS 数据识别、超时、跨线程 fd 交接做服务端。
+// 覆盖：可用性探测、客户端/服务端握手 + 大块双向收发、ClientHello SNI 窥探（不消费数据、
+//   含分片到达的 ClientHello）、证书校验成功/失败（自签 CA + 主机名）、非 TLS 数据识别、
+//   超时（握手与 set_timeout 读超时）、tls.serverFile 磁盘证书、非法 PEM、tls.pending
+//   解密缓冲、跨线程 fd 交接做服务端。
 //
 // 内嵌的自签名测试证书（CN=example.test, SAN=DNS:example.test，仅供测试；与仓库内任何真实
 //   密钥无关）：用 openssl req -x509 -newkey rsa:2048 -nodes 生成。
@@ -240,6 +242,71 @@ func serve_fail_expect(Socket listener, string cert, string key): string {
     return "ERR:accept-null"
 }
 
+// 子线程：客户端 —— 握手后设 200ms 超时读（对端不发数据）→ 应超时返回 null
+func client_recv_timeout(any ch, int port) {
+    var out = "ERR:unknown"
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 5000)
+        if c is Socket => t {
+            t.set_timeout(200)
+            var t0 = times.ms()
+            var r = t.recv(1024)
+            var dt = times.ms() - t0
+            var isNull = true
+            if r is string => _rs {
+                isNull = false
+            }
+            var err = tls.lastError()
+            t.close()
+            out = "OK|null=" + _str(isNull) + "|slow=" + _str(dt >= 120) + "|" + err
+        } else {
+            out = "ERR:client:" + tls.lastError()
+            conn.close()
+        }
+    }
+    send_str(ch, out)
+}
+
+// 子线程：客户端 —— 握手后发一条消息并等待服务端关闭（服务端先读 1 字节测 pending）
+func client_send_wait(any ch, int port, string msg) {
+    var out = "ERR:unknown"
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 5000)
+        if c is Socket => t {
+            if not t.send(msg) {
+                out = "ERR:send"
+            } else {
+                var _r = t.recv(1024)   // 等对端 close
+                out = "OK"
+            }
+            t.close()
+        } else {
+            out = "ERR:client:" + tls.lastError()
+            conn.close()
+        }
+    }
+    send_str(ch, out)
+}
+
+// 子线程：原始 TCP —— 把（手工构造的）ClientHello 分两段延迟发送，测 peekSni 等待半包
+func raw_split_sender(any ch, int port, string hexA, string hexB) {
+    var out = "ERR:unknown"
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var partA = strings.from_hex(hexA)
+        var partB = strings.from_hex(hexB)
+        conn.send(partA)
+        threads.sleep(80)
+        conn.send(partB)
+        threads.sleep(120)
+        conn.close()
+        out = "OK"
+    }
+    send_str(ch, out)
+}
+
 main() {
     // ① 可用性与版本
     assert_eq(tls.available(), true, "① tls.available() 应为 true（需要 OpenSSL 动态库）")
@@ -310,6 +377,10 @@ main() {
         var acc = l5.accept()
         if acc is Socket => sc {
             assert_eq(tls.isTls(sc), false, "⑥ 明文连接 isTls 应为 false")
+            assert_eq(tls.negotiated(sc), "", "⑥ 明文 negotiated 应为空")
+            assert_eq(tls.cipher(sc), "", "⑥ 明文 cipher 应为空")
+            assert_eq(tls.verifyResult(sc), -1, "⑥ 明文 verifyResult 应为 -1")
+            assert_eq(tls.pending(sc), 0, "⑥ 明文 pending 应为 0")
             var r = tls.peekSni(sc, 1000)
             if r is string => rs {
                 assert_eq(rs, "", "⑥ 非 TLS 数据 peekSni 应返回空串: " + rs)
@@ -386,6 +457,153 @@ main() {
         assert_eq("null", "accept", "⑧ accept 失败")
         l7.close()
     }
+
+    // ⑨ serverFile：证书/私钥来自磁盘文件
+    var certPath = dirs.join(_tmpdir(), "leno_tls_test_cert.pem")
+    var keyPath = dirs.join(_tmpdir(), "leno_tls_test_key.pem")
+    files.write(certPath, CERT_PEM)
+    files.write(keyPath, KEY_PEM)
+    Socket l8 = sockets.listen("127.0.0.1", 0)
+    int port8 = l8.local_port()
+    var ch8 = threads.channel(8)
+    var t8 = threads.start(client_roundtrip, ch8, port8, "example.test", false, "", 1024)
+    var sfOut = "ERR:no-accept"
+    var acc8 = l8.accept()
+    if acc8 is Socket => conn8 {
+        var _sni8 = tls.peekSni(conn8, 3000)
+        var s8 = tls.serverFile(conn8, certPath, keyPath, 5000)
+        if s8 is Socket => ts8 {
+            var payload8 = make_payload(1024)
+            var got8 = ""
+            while strings.len(got8) < strings.len(payload8) {
+                var chk8 = ts8.recv(65536)
+                if chk8 is string => c8 {
+                    got8 = got8 + c8
+                } else {
+                    break
+                }
+            }
+            var ok8 = ts8.send(got8)
+            var _tail8 = ts8.recv(1024)
+            ts8.close()
+            if ok8 and got8 == payload8 {
+                sfOut = "OK"
+            } else {
+                sfOut = "BAD:echo"
+            }
+        } else {
+            sfOut = "ERR:serverFile:" + tls.lastError()
+            conn8.close()
+        }
+    }
+    var cli8 = recv_str(ch8)
+    t8.join()
+    l8.close()
+    assert_eq(sfOut, "OK", "⑨ serverFile 服务端失败: " + sfOut)
+    assert_eq(strings.starts_with(cli8, "OK|TLS"), true, "⑨ serverFile 客户端失败: " + cli8)
+    files.delete(certPath)
+    files.delete(keyPath)
+
+    // ⑩ set_timeout 对 TLS 读生效：对端不发数据，200ms 后 recv 应返回 null
+    Socket l9 = sockets.listen("127.0.0.1", 0)
+    int port9 = l9.local_port()
+    var ch9 = threads.channel(8)
+    var t9 = threads.start(client_recv_timeout, ch9, port9)
+    var acc9 = l9.accept()
+    if acc9 is Socket => conn9 {
+        var _sni9 = tls.peekSni(conn9, 3000)
+        var s9 = tls.server(conn9, CERT_PEM, KEY_PEM, 5000)
+        if s9 is Socket => ts9 {
+            var _r9 = ts9.recv(1024)   // 等客户端超时后关闭
+            ts9.close()
+        } else {
+            conn9.close()
+        }
+    }
+    var cli9 = recv_str(ch9)
+    t9.join()
+    l9.close()
+    assert_eq(strings.starts_with(cli9, "OK|null=true|slow=true"), true,
+             "⑩ set_timeout 后 recv 应超时返回 null 且确实等待: " + cli9)
+    assert_eq(strings.has(cli9, "超时"), true, "⑩ lastError 应说明超时: " + cli9)
+
+    // ⑪ tls.pending：读 1 字节后同一条 TLS 记录里剩余的解密字节应留在缓冲里
+    Socket l10 = sockets.listen("127.0.0.1", 0)
+    int port10 = l10.local_port()
+    var ch10 = threads.channel(8)
+    var t10 = threads.start(client_send_wait, ch10, port10, "abcdef")
+    var acc10 = l10.accept()
+    if acc10 is Socket => conn10 {
+        var s10 = tls.server(conn10, CERT_PEM, KEY_PEM, 5000)
+        if s10 is Socket => ts10 {
+            var first = ts10.recv(1)
+            assert_eq(first, "a", "⑪ 先读到 1 字节")
+            var pend = tls.pending(ts10)
+            assert_eq(pend > 0, true, "⑪ 同一记录剩余字节应留在 TLS 缓冲（pending=" + _str(pend) + "）")
+            var rest = ""
+            while strings.len(rest) < 5 {
+                var chnk = ts10.recv(16)
+                if chnk is string => cs {
+                    rest = rest + cs
+                } else {
+                    break
+                }
+            }
+            assert_eq(rest, "bcdef", "⑪ 缓冲剩余应完整读回: " + rest)
+            ts10.close()
+        } else {
+            conn10.close()
+        }
+    }
+    var cli10 = recv_str(ch10)
+    t10.join()
+    l10.close()
+    assert_eq(cli10, "OK", "⑪ 客户端辅助线程失败: " + cli10)
+
+    // ⑫ 非法 PEM：tls.server 应返回 null 且 lastError 非空（不能崩）
+    Socket l11 = sockets.listen("127.0.0.1", 0)
+    int port11 = l11.local_port()
+    var badc = sockets.connect("127.0.0.1", port11)
+    if badc is Socket => bc11 {
+        var acc11 = l11.accept()
+        if acc11 is Socket => conn11 {
+            var badSrv = tls.server(conn11, "not a cert", "not a key", 1000)
+            var badNull = true
+            if badSrv is Socket => _bt11 {
+                badNull = false
+            }
+            assert_eq(badNull, true, "⑫ 非法 PEM 时 tls.server 应返回 null")
+            assert_eq(strings.len(tls.lastError()) > 0, true, "⑫ 非法 PEM 应有 lastError")
+            conn11.close()
+        }
+        bc11.close()
+    }
+    l11.close()
+
+    // ⑭ 分片 ClientHello：peekSni 应等半包补齐后解析出 SNI（不消费数据、不忙等卡死）
+    Socket l12 = sockets.listen("127.0.0.1", 0)
+    int port12 = l12.local_port()
+    var ch12 = threads.channel(8)
+    // 手工构造的最小 ClientHello（73 字节，SNI=frag.example），按 20 + 53 字节分两段发送
+    var hexA = "1603010044010000400303111111111111111111"
+    var hexB = "111111111111111111111111111111111111111111111100000213010100001500000011000f00000c667261672e6578616d706c65"
+    var t12 = threads.start(raw_split_sender, ch12, port12, hexA, hexB)
+    var acc12 = l12.accept()
+    if acc12 is Socket => conn12 {
+        var sni12 = tls.peekSni(conn12, 3000)
+        if sni12 is string => sn12 {
+            assert_eq(sn12, "frag.example", "⑭ 分片 ClientHello 的 SNI 解析错误: " + sn12)
+        } else {
+            assert_eq("null", "frag.example", "⑭ 分片 ClientHello 未解析出 SNI")
+        }
+        conn12.close()
+    } else {
+        assert_eq("null", "accept", "⑭ accept 失败")
+    }
+    var cli12 = recv_str(ch12)
+    t12.join()
+    l12.close()
+    assert_eq(cli12, "OK", "⑭ 辅助线程失败: " + cli12)
 
     files.delete(caPath)
     print("TLS TESTS PASSED")

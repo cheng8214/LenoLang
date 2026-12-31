@@ -25,7 +25,7 @@
 //   tls.client(sock, host, verify = true, caFile = "", timeoutMs = 10000) -> Socket|null
 //                                            客户端握手；host 同时用于 SNI 与证书主机名校验
 //   tls.server(sock, certPem, keyPem, timeoutMs = 10000) -> Socket|null
-//                                            服务端握手（内存 PEM，单张叶证书）
+//                                            服务端握手（内存 PEM；**只取第一张证书** ⇒ 需要中间证书链用 serverFile）
 //   tls.serverFile(sock, certFile, keyFile, timeoutMs = 10000) -> Socket|null
 //                                            服务端握手（磁盘 PEM 文件，支持证书链）
 //   tls.peekSni(sock, timeoutMs = 5000) -> string|null
@@ -36,15 +36,20 @@
 //   tls.verifyResult(sock) -> int            客户端校验结果（0 = 通过；非 TLS 为 -1）
 //   tls.isTls(sock) -> bool                  这个 socket 是否已包 TLS
 //   tls.serverName(sock) -> string           握手后服务端看到的 SNI（没有为 ""）
+//   tls.pending(sock) -> int                 已解密但还没被 recv 取走的字节数（>0 时不必再 select）
 //   tls.lastError() -> string                本线程最近一次 TLS 失败原因
 //
 // 并发 / 超时语义（与 sockets.c 对齐）：
 //   · 握手/收发内部一律"非阻塞 fd + select 等待"，所以 `timeoutMs` 与 `sock.set_timeout(ms)`
 //     真能打断（阻塞在 SSL_read 里会永远等下去，见下面 tls_socket_recv 的说明）；
 //   · 非阻塞 socket（`set_nonblocking(true)`）的 recv 在无数据时返回 null（与明文 recv 一致）；
+//     ⚠ TLS 有自己的**解密缓冲**：如果应用用 `sockets.select()` 等可读再 recv，SSL 内部可能
+//     已经缓存了解密后的数据而内核 fd 上暂时无字节（select 不醒）⇒ 先查 `tls.pending(sock) > 0`
+//     再决定要不要 select；阻塞 recv（推荐）不受影响（SSL_read 直接吐出缓冲数据）。
 //   · 已包 TLS 的 socket **不支持 arecv 异步接口**（sockets.c 会报错）——并发请用
 //     `sock.detach()` 把明文 fd 交给子线程，在子线程 `sockets.from_fd` 后再 tls.server/client。
 //   · SSL_CTX 按连接创建、随 socket 释放（不做跨线程缓存 ⇒ 天然线程安全，OpenSSL 自身线程安全）。
+//   · 各方法的 timeoutMs：> 0 为毫秒上限；<= 0 表示不限时。
 // ============================================================================
 
 #ifdef _WIN32
@@ -104,7 +109,9 @@
 #define TLS_NAMETYPE_HOST_NAME       0    // TLSEXT_NAMETYPE_host_name
 #define TLS_VERIFY_NONE              0
 #define TLS_VERIFY_PEER              1
-#define TLS_FILETYPE_PEM             2
+// ⚠ X509_FILETYPE_PEM 是 1、X509_FILETYPE_ASN1 是 2（曾误写 2 ⇒ PEM 文本被当 DER 解析，
+//   报 "DECODER routines::unsupported / asn1 wrong tag"，新增的 serverFile 测试当场抓住）
+#define TLS_FILETYPE_PEM             1
 
 static int64_t tls_now_ms(void) {
 #ifdef _WIN32
@@ -606,6 +613,7 @@ static void tls_set_ssl_error(const char* what) {
 static int tls_do_handshake(ObjSocket* sock, int is_server, int timeout_ms) {
     void* ssl = sock->tls_ssl;
     socket_fd_t fd = sock->fd;
+    sock->last_error = 0;
     tls_fd_set_nonblocking(fd, 1);
     int64_t deadline = timeout_ms > 0 ? tls_now_ms() + timeout_ms : -1;
     int ok = 0;
@@ -650,14 +658,14 @@ static int tls_do_handshake(ObjSocket* sock, int is_server, int timeout_ms) {
             sock->last_error = TLS_TIMEOUT_ERR;
             tls_set_error("TLS 握手超时（%d ms）", timeout_ms);
         } else {
-            sock->last_error = 1;
+            sock->last_error = tls_os_error();
             tls_set_error("TLS 握手等待失败（select 错误 %d）", tls_os_error());
         }
         break;
     }
     // 恢复 fd 的物理阻塞模式与 Leno 层的标志一致（TLS 收发入口会再次切成非阻塞）
     tls_fd_set_nonblocking(fd, sock->is_nonblocking ? 1 : 0);
-    if (!ok) sock->last_error = sock->last_error ? sock->last_error : 1;
+    if (!ok && sock->last_error == 0) sock->last_error = 1;
     return ok;
 }
 
@@ -685,10 +693,12 @@ void tls_socket_close(ObjSocket* sock) {
 
 void tls_socket_shutdown(ObjSocket* sock, int how) {
     (void)how;
-    if (!sock) return;
-    if (sock->tls_ssl && g_ossl.loaded) {
-        g_ossl.SSL_shutdown(sock->tls_ssl);
-    }
+    if (!sock || !sock->tls_ssl || !g_ossl.loaded) return;
+    // 临时切非阻塞再发 close_notify：阻塞 fd 上对端不收时 SSL_shutdown 可能卡住
+    socket_fd_t fd = sock->fd;
+    if (fd != INVALID_SOCKET_FD) tls_fd_set_nonblocking(fd, 1);
+    g_ossl.SSL_shutdown(sock->tls_ssl);
+    if (fd != INVALID_SOCKET_FD) tls_fd_set_nonblocking(fd, sock->is_nonblocking ? 1 : 0);
 }
 
 // sock.send 的 TLS 分支：返回 bool，语义与明文 send 一致（发完返回 true）
@@ -921,6 +931,16 @@ static int tls_arg_bool(Value v, int fallback) {
     return fallback;
 }
 
+// 可选整数参数：类型不对时用默认值，而不是 val_as_int 的静默 0（0 在这套 API 里意味着
+//   "不限时" ⇒ 传错类型会变成永久阻塞，必须防住）
+static int tls_arg_int(Value v, int fallback) {
+    if (!val_is_int(v)) return fallback;
+    int64_t x = val_as_int(v);
+    if (x > 0x7fffffffLL) x = 0x7fffffffLL;
+    if (x < -0x7fffffffLL) x = -0x7fffffffLL;
+    return (int)x;
+}
+
 // SSL_new + 绑定 fd + 挂到 socket 上 + 握手；失败时清干净并返回 null
 static Value tls_attach_and_handshake(ObjSocket* sock, void* ctx, int is_server, int timeout_ms) {
     void* ssl = g_ossl.SSL_new(ctx);
@@ -939,6 +959,7 @@ static Value tls_attach_and_handshake(ObjSocket* sock, void* ctx, int is_server,
         sock->tls_ctx = NULL;
         return val_null();
     }
+    sock->last_error = 0;
     if (g_ossl.ERR_clear_error) g_ossl.ERR_clear_error();
     return val_obj((Object*)sock);
 }
@@ -970,7 +991,7 @@ static Value tls_client_func(int argc, Value* args) {
     int verify = argc >= 3 ? tls_arg_bool(args[2], 1) : 1;
     const char* ca_file = argc >= 4 ? tls_arg_string(args[3]) : NULL;
     if (ca_file && ca_file[0] == '\0') ca_file = NULL;
-    int timeout_ms = argc >= 5 ? (int)val_as_int(args[4]) : 10000;
+    int timeout_ms = argc >= 5 ? tls_arg_int(args[4], 10000) : 10000;
     g_last_error[0] = '\0';
 
     if (!tls_ensure_loaded()) {
@@ -1029,10 +1050,9 @@ static Value tls_client_func(int argc, Value* args) {
                 g_ossl.SSL_CTX_free(ctx);
                 return val_null();
             }
-        } else {
-            // 老 OpenSSL 没有 SSL_set1_host ⇒ 只能校链、不校主机名，明确告知
-            tls_set_error("提示：当前 OpenSSL 不支持主机名校验（缺少 SSL_set1_host），仅校验了证书链");
         }
+        // 老 OpenSSL（<1.1）没有 SSL_set1_host 时只能校链、不校主机名；不往 lastError 写提示，
+        //   否则握手成功时 tls.lastError() 也会带着一句话，看起来像出过错。
     }
 
     sock->tls_ssl = ssl;
@@ -1043,6 +1063,7 @@ static Value tls_client_func(int argc, Value* args) {
         sock->tls_ctx = NULL;
         return val_null();
     }
+    sock->last_error = 0;
     if (g_ossl.ERR_clear_error) g_ossl.ERR_clear_error();
     return val_obj((Object*)sock);
 }
@@ -1060,7 +1081,7 @@ static Value tls_server_func(int argc, Value* args) {
         native_throw_error("tls.server：certPem / keyPem 必须是 string");
         return val_null();
     }
-    int timeout_ms = argc >= 4 ? (int)val_as_int(args[3]) : 10000;
+    int timeout_ms = argc >= 4 ? tls_arg_int(args[3], 10000) : 10000;
     if (sock->fd == INVALID_SOCKET_FD || sock->type != SOCKET_TYPE_TCP || sock->is_listening) {
         tls_set_error("tls.server：需要一个已 accept 的 TCP 连接");
         return val_null();
@@ -1143,7 +1164,7 @@ static Value tls_server_file_func(int argc, Value* args) {
         native_throw_error("tls.serverFile：certFile / keyFile 必须是 string");
         return val_null();
     }
-    int timeout_ms = argc >= 4 ? (int)val_as_int(args[3]) : 10000;
+    int timeout_ms = argc >= 4 ? tls_arg_int(args[3], 10000) : 10000;
     if (sock->fd == INVALID_SOCKET_FD || sock->type != SOCKET_TYPE_TCP || sock->is_listening) {
         tls_set_error("tls.serverFile：需要一个已 accept 的 TCP 连接");
         return val_null();
@@ -1186,7 +1207,7 @@ static Value tls_peek_sni_func(int argc, Value* args) {
         native_throw_error("tls.peekSni(socket, timeoutMs = 5000)：第 1 个参数必须是 Socket");
         return val_null();
     }
-    int timeout_ms = argc >= 2 ? (int)val_as_int(args[1]) : 5000;
+    int timeout_ms = argc >= 2 ? tls_arg_int(args[1], 5000) : 5000;
     g_last_error[0] = '\0';
 
     // 已经握手过的 socket：直接问 OpenSSL 记录下来的 SNI（若运行时支持）
@@ -1236,7 +1257,6 @@ static Value tls_peek_sni_func(int argc, Value* args) {
             int err = tls_os_error();
             if (err == TLS_WOULDBLOCK_ERR) {
                 tls_sleep_ms(2);
-                if (deadline >= 0 && tls_now_ms() >= deadline) continue;  // 下一轮 wait 判超时
                 continue;
             }
 #ifdef _WIN32
@@ -1363,6 +1383,19 @@ static Value tls_server_name_func(int argc, Value* args) {
     return val_obj((Object*)str_copy(name, (int)strlen(name)));
 }
 
+// 已解密但尚未被 recv 取走的字节数（OpenSSL 内部缓冲）。
+//   select() 只看内核 fd 是否有新字节 ⇒ SSL 缓冲里的数据不会让 select 醒；
+//   用 select 驱动 TLS 的循环要先看这里 > 0。
+static Value tls_pending_func(int argc, Value* args) {
+    ObjSocket* sock = NULL;
+    if (argc < 1 || !tls_arg_is_socket(args[0], &sock)) {
+        native_throw_error("tls.pending(socket)：参数必须是 Socket");
+        return val_int(0);
+    }
+    if (!sock->tls_ssl || !g_ossl.loaded || !g_ossl.SSL_pending) return val_int(0);
+    return val_int((int64_t)g_ossl.SSL_pending(sock->tls_ssl));
+}
+
 static Value tls_last_error_func(int argc, Value* args) {
     (void)argc; (void)args;
     return val_obj((Object*)str_copy(g_last_error, (int)strlen(g_last_error)));
@@ -1373,8 +1406,9 @@ static Value tls_last_error_func(int argc, Value* args) {
 // ============================================================================
 
 void tls_init_module(void) {
-    // 导入时尝试加载（失败不抛错：available() 会返回 false，真正用时再报清晰错误）
-    tls_ensure_loaded();
+    // 不在注册/导入时加载 OpenSSL：
+    //   · 编译器做 `--check` 也会调用本函数注册元信息，那里不该去碰 DLL；
+    //   · 运行期第一次真正用到（available()/client/server/…）再懒加载，失败也只在用时报错。
 
     // 客户端：tls.client(sock, host[, verify, caFile, timeoutMs]) -> Socket|null
     TypeKind client_params[] = {TYPE_SOCKET, TYPE_STRING, TYPE_BOOL, TYPE_STRING};
@@ -1411,6 +1445,8 @@ void tls_init_module(void) {
     native_register_module_method("tls", "isTls", tls_is_tls_func, &NATIVE_T_BOOL,
                                   NATIVE_FIXED(sock1_params));
     native_register_module_method("tls", "serverName", tls_server_name_func, &NATIVE_T_STRING,
+                                  NATIVE_FIXED(sock1_params));
+    native_register_module_method("tls", "pending", tls_pending_func, &NATIVE_T_INT,
                                   NATIVE_FIXED(sock1_params));
     native_register_module_method("tls", "lastError", tls_last_error_func, &NATIVE_T_STRING,
                                   NATIVE_FIXED_NONE(0));
