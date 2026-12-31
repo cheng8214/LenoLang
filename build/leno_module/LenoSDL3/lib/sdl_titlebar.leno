@@ -818,7 +818,7 @@ if ev.isWindowRestored() { maximized = false; if _os() == "macos" and winHandle 
             } else {
                 // 标题栏非按钮区域：双击切换最大化；单击开始拖拽（hit-test 可用时由系统接管拖动）
                 if ev.mouseClicks() >= 2 {
-                    if showMaximize { doToggleMaximize() }
+                    doToggleMaximize()
                 } else if not hitTestActive {
                     _dragging = true
                     _dragMoved = false   // ★ 阈值标记复位：动够了才真搬窗口（见拖拽分支的注释 ✓）
@@ -836,6 +836,16 @@ if ev.isWindowRestored() { maximized = false; if _os() == "macos" and winHandle 
     // ==================== 内部操作 ====================
 
     pri func doToggleMaximize() {
+        if _os() == "macos" and winHandle != null {
+            nat.mac_zoom(winHandle)
+            maximized = not maximized
+            winSizeDirty = true
+            btnHover = BTN_NONE
+            motionSkipCount = 2
+            core.markFrameRedraw()
+            if onMaximize != null { onMaximize() }
+            return
+        }
         if maximized {
             core.lib().SDL_RestoreWindow(winHandle)
             winSizeDirty = true   // 状态切换后刷新窗口尺寸缓存
@@ -1113,7 +1123,7 @@ if ev.isWindowRestored() { maximized = false; if _os() == "macos" and winHandle 
         // 标题文字（在中间控件之后绘制，确保层级正确）
         if _font != null and _font.ok and title != "" {
             var[float, float](tw, th) = _font.measureString(title)
-            float textY = y + (h - _float(_font.height)) * 0.5
+            float textY = y + (h - _float(_font.height)) * 0.5 - (if _os() == "macos" then 6.0 else 0.0)
             // ★ 标题前的**应用图标**（`title_icon`，2026-10-07 新增 ✓）：与文字作为**一个整体**排版
             //   · 尺寸缺省跟 `icon_size` 同档；纹理没加载出来 ⇒ 当"没有图标"，**不留空位** ✓
             //   · 没有图标时 blockW == tw、bx 与旧算法完全一致 ⇒ 老应用逐像素不变 ✓
