@@ -1116,6 +1116,13 @@ func _resolve_ui_path(string path): string {
         string fromRes = dirs.join(rd, path)
         if files.exists(fromRes) { return fromRes }
     }
+    // ★ 2026-12-31 反哺：再试一次**当前工作目录** —— 离线测试脚本在 test/ 里跑、
+    //   但 ui/ 在仓库根（cwd）；只按入口脚本目录找会把 ui/page_*.ui 误判为找不到 ✗
+    string cw = dirs.cwd()
+    if cw != "" and cw != "." {
+        string fromCwd = dirs.join(cw, path)
+        if files.exists(fromCwd) { return fromCwd }
+    }
     return real
 }
 
