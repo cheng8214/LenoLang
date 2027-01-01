@@ -37,7 +37,7 @@ Leno 诞生于对编程语言设计的热爱与探索，虽非完美，但乐在
 
 | | |
 | --- | --- |
-| 版本 | 0.5.5 |
+| 版本 | 0.5.6 |
 | 官网 · 文档 | <https://s4.v100.vip:19416/> （下载页 <https://s4.v100.vip:19416/download.html>） |
 | 许可 | Apache 2.0 |
 | 构建脚本 | Windows `build.bat` / Linux · macOS `build.sh` |
@@ -515,9 +515,9 @@ D:\CLeno\LenoDocsSrc\
 Leno 的成长离不开社区贡献者（不分先后）：
 
 - [@dadada98hu](https://github.com/dadada98hu) — PR #8 / #9：macOS ARM64 FFI ABI 与回调 trampoline 修复、可变参 FFI 支持、8 个原生模块 universal dylib 与 macOS 运行时适配
-- [@skywong-55](https://github.com/skywong-55) — PR #10 / #11 / #12：macOS libcurl 固定签名变参包装、回调 trampoline 规避、原生标题栏与 HiDPI
+- [@skywong-55](https://github.com/skywong-55) — PR #10 / #11 / #12 / #17 / #18：macOS libcurl 固定签名变参包装、回调 trampoline 规避、原生标题栏与 HiDPI、打包 libcurl 加载、IME 输入法组合文本与标题栏缩放
 - [@yxp1257](https://github.com/yxp1257) — PR #6：LenoSDL3 文字图集跨 renderer、物理像素吸附与字形间隔修复
-- [@zimocode](https://github.com/zimocode) — PR #7：Linux 应用身份 `setAppId` / `setAppName` 与任务栏图标解耦
+- [@zimocode](https://github.com/zimocode) — PR #7 / #19：Linux 应用身份 `setAppId` / `setAppName` 与任务栏图标解耦、打包资源通配 `res_expand_pattern` 路径混叠致漏嵌修复
 - 以及所有提交 issue、参与讨论与测试的社区朋友（`@shuizhonglei`、`@1103409364`、`@ywhdzrb`、`@TW-YTFeathered` 等）
 
 ## 许可证
