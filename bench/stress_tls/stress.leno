@@ -1,0 +1,492 @@
+// stress.leno —— 0.5.6 新增能力压测（bench，入库；产物/缓存不入库）
+//
+// ⚠ 证书：tls_test_cert.pem / tls_test_key.pem 是 **测试用自签证书**（CN=example.test，
+//   与 assert/test_tls.leno 里内嵌的那张完全相同，与任何真实密钥无关）——只能用于本地回环压测，
+//   不要拿去放服务。想换成自己的证书，覆盖这两个文件即可（PEM 文本）。
+//
+// 覆盖七项新能力（0.5.6）：
+//   ① 同步 TLS：多线程 × 多次 握手+收发（自签证书，verify=false）
+//   ② 异步 TLS：async aconnect/aclient/aserver/arecv 并发回显
+//   ③ TLS recv 的 per-call 超时：对端不发数据时按给定 ms 返回 null，反复多轮不挂死、不漏 fd
+//   ④ threads.select_channels：多通道公平取数 + 吞吐
+//   ⑤ 连接失败路径：连不上的端口反复 connect，确认快速返回
+//   ⑥ 大块收发：单连接上/下行各 8 MB，量 TLS 吞吐
+//   ⑦ 长连接小往返：单连接 2000 次 ping/pong，量复用路径
+//   收尾统一看 fd / RSS 是否泄漏
+//
+// 用法：build/leno bench/stress_tls/stress.leno [同步连接数] [异步协程数] [超时轮次] [select消息数] [线程数]
+import asyncs
+import sockets
+import tls
+import threads
+import strings
+import times
+import files
+import dirs
+
+string gCert = ""
+string gKey = ""
+
+func load_pems() {
+    string base = dirs.dirname(_script())
+    gCert = files.read(dirs.join(base, "tls_test_cert.pem"))
+    gKey = files.read(dirs.join(base, "tls_test_key.pem"))
+}
+
+func fd_count(): int {
+    var names = dirs.listdir("/proc/self/fd")
+    if names == null { return -1 }
+    return names.len()
+}
+
+func rss_kb(): int {
+    try {
+        // /proc 的 size=0 ⇒ files.read 拿不到内容，走 _exec 读自己的 status
+        var rr = _exec("cat /proc/" + _str(_pid()) + "/status", 3000)
+        if rr == null { return -1 }
+        string s = rr.output
+        for strings.lines(s) to ln {
+            if strings.starts_with(ln, "VmRSS:") {
+                Array[string] parts = strings.split(strings.trim(ln), " ")
+                for parts to p {
+                    if p != "" and p != "VmRSS:" and p != "kB" { return _int(p) }
+                }
+            }
+        }
+    } catch e { return -1 }
+    return -1
+}
+
+func now_ms(): int { return _int(times.ms()) }
+
+func pct(Array[int] v, float q): int {
+    if v.len() == 0 { return 0 }
+    int idx = _int(q * _float(v.len() - 1))
+    if idx < 0 { idx = 0 }
+    if idx >= v.len() { idx = v.len() - 1 }
+    return v[idx]
+}
+
+func sort_ints(Array[int] v) {
+    v.sort(func(int a, int b) {
+        if a < b { return -1 }
+        if a > b { return 1 }
+        return 0
+    })
+}
+
+// ==================== ① 同步 TLS 客户端 worker ====================
+func sync_client(any chAny, int port, int count) {
+    Array[int] lat = []
+    int ok = 0
+    int fail = 0
+    for 0 : count - 1 to _i {
+        int t0 = now_ms()
+        var s = sockets.connect("127.0.0.1", port)
+        if s is Socket => conn {
+            var c = tls.client(conn, "example.test", false, "", 8000)
+            if c is Socket => t {
+                bool good = false
+                if t.send("ping") {
+                    string got = ""
+                    while strings.len(got) < 4 {
+                        var chunk = t.recv(64)
+                        if chunk is string => cs { got = got + cs } else { break }
+                    }
+                    if got == "pong" { good = true }
+                }
+                t.close()
+                if good {
+                    ok = ok + 1
+                    lat.add(now_ms() - t0)
+                } else { fail = fail + 1 }
+            } else {
+                conn.close()
+                fail = fail + 1
+            }
+        } else { fail = fail + 1 }
+    }
+    if chAny is Channel => ch { ch.send([ok, fail, lat]) }
+}
+
+// ==================== ② 异步 TLS ====================
+async func aserve_one(Socket listener) {
+    var c = await listener.aaccept()
+    if c is Socket => conn {
+        var srv = await tls.aserver(conn, gCert, gKey)
+        if srv is Socket => t {
+            var req = await t.arecv(64)
+            if req is string => rs { t.send("ack:" + rs) }
+            t.close()
+        } else { conn.close() }
+    }
+}
+
+async func aclient_one(int port, int tag): string {
+    var s = await sockets.aconnect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = await tls.aclient(conn, "example.test", false, "")
+        if c is Socket => t {
+            t.send("m" + _str(tag))
+            var back = await t.arecv(65)
+            t.close()
+            if back is string => bs { return bs }
+            return "ERR:recv"
+        }
+        return "ERR:client:" + tls.lastError()
+    }
+    return "ERR:connect"
+}
+
+// ==================== ③ 超时轮次：对端握手后静默 ====================
+func quiet_client(any chAny, int port, int holdMs) {
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 8000)
+        if c is Socket => t { threads.sleep(holdMs); t.close() } else { conn.close() }
+    }
+    if chAny is Channel => ch { ch.send("OK") }
+}
+
+// ==================== ⑥ 大块收发：一条连接上/下行各 8 MB ====================
+func bulk_payload(int chunk): string {
+    string p = "0123456789abcdef"      // 16 字节，翻 12 次 = 65536
+    for 0 : 11 to i { p = p + p }
+    return p
+}
+
+func bulk_client(any chAny, int port, int chunk, int chunks) {
+    string p = bulk_payload(chunk)
+    int sent = 0
+    int got = 0
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 20000)
+        if c is Socket => t {
+            for 0 : chunks - 1 to i {
+                if t.send(p) { sent = sent + strings.len(p) } else { break }
+            }
+            if chAny is Channel => cch { cch.send(sent) }
+            int want = chunks * chunk
+            while got < want {
+                var d = t.recv(chunk)
+                if d is string => ds { got = got + strings.len(d) } else { break }
+            }
+            t.close()
+            if chAny is Channel => cch2 { cch2.send(got) }
+            return
+        }
+        conn.close()
+    }
+    if chAny is Channel => cch3 {
+        cch3.send(0)
+        cch3.send(0)
+    }
+}
+
+// ==================== ⑦ 长连接：单条 TLS 上反复小往返 ====================
+func keepalive_client(any chAny, int port, int rounds) {
+    int ok = 0
+    int bad = 0
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 10000)
+        if c is Socket => t {
+            for 0 : rounds - 1 to i {
+                if not t.send("ping") { bad = bad + 1; break }
+                string got = ""
+                while strings.len(got) < 4 {
+                    var d = t.recv(16)
+                    if d is string => ds { got = got + ds } else { break }
+                }
+                if got == "pong" { ok = ok + 1 } else { bad = bad + 1 }
+            }
+            t.close()
+        } else { conn.close(); bad = bad + rounds }
+    } else { bad = bad + rounds }
+    if chAny is Channel => ch { ch.send([ok, bad]) }
+}
+
+// ==================== ④ select_channels 生产者 ====================
+func selch_producer(any chAny, int base, int count) {
+    if chAny is Channel => c {
+        for 0 : count - 1 to i { c.send(base + i) }
+    }
+}
+
+main() {
+    var args = _args()
+    int syncConns = 1600
+    int asyncConns = 400
+    int toRounds = 200
+    int selchMsgs = 400000
+    int T = 16
+    int pos = 0
+    for args to a {
+        string s = a
+        if strings.starts_with(s, "-") { continue }
+        if pos == 0 { syncConns = _int(s) }
+        eif pos == 1 { asyncConns = _int(s) }
+        eif pos == 2 { toRounds = _int(s) }
+        eif pos == 3 { selchMsgs = _int(s) }
+        eif pos == 4 { T = _int(s) }
+        pos = pos + 1
+    }
+
+    load_pems()
+    print("=== 0.5.6 新功能压测 ===\n")
+    print("证书 " + _str(gCert.len()) + " 字节 / 私钥 " + _str(gKey.len()) + " 字节\n")
+    int rss0 = rss_kb()
+    int fd0 = fd_count()
+    print("起点: RSS " + _str(rss0) + " KB, fd " + _str(fd0) + "\n\n")
+
+    // ---------------- ① 同步 TLS：T 线程 × 每线程 N 次 ----------------
+    if syncConns < T { T = 1 }
+    int per = syncConns / T
+    int totalConn = T * per
+    Socket l = sockets.listen("127.0.0.1", 0)
+    if l == null { print("E: listen 失败 " + tls.lastError() + "\n"); _exit(1) }
+    int port = l.local_port()
+    var rch = threads.channel(64)
+    Array[Thread] ts = []
+    int t1 = now_ms()
+    for 0 : T - 1 to i { ts.add(threads.start(sync_client, rch, port, per)) }
+
+    int served = 0
+    while served < totalConn {
+        var acc = l.accept()
+        if acc is Socket => conn {
+            var srv = tls.server(conn, gCert, gKey, 8000)
+            if srv is Socket => t {
+                string got = ""
+                while strings.len(got) < 4 {
+                    var d = t.recv(64)
+                    if d is string => ds { got = got + ds } else { break }
+                }
+                if strings.len(got) >= 4 { t.send("pong") }
+                t.close()
+            } else { conn.close() }
+            served = served + 1
+        } else { served = served + 1 }
+    }
+    int dt1 = now_ms() - t1
+    l.close()
+
+    int okAll = 0
+    int failAll = 0
+    Array[int] latAll = []
+    for 0 : T - 1 to i {
+        var v = rch.receive()
+        if v is Array => ra {
+            if ra[0] is int => o { okAll = okAll + o }
+            if ra[1] is int => f { failAll = failAll + f }
+            if ra[2] is Array => la {
+                for la to x { if x is int => n { latAll.add(n) } }
+            }
+        }
+        ts[i].join()
+    }
+    sort_ints(latAll)
+    print("① 同步 TLS: " + _str(totalConn) + " 连接 / " + _str(T) + " 线程\n")
+    print("   成功 " + _str(okAll) + "，失败 " + _str(failAll) + "，耗时 " + _str(dt1) + " ms\n")
+    if dt1 > 0 {
+        print("   吞吐 " + _str(_int(_float(totalConn) * 1000.0 / _float(dt1))) + " 连接/秒\n")
+    }
+    print("   延迟 p50/p95/p99/max: " + _str(pct(latAll, 0.50)) + " / " + _str(pct(latAll, 0.95)) +
+          " / " + _str(pct(latAll, 0.99)) + " / " + _str(pct(latAll, 1.0)) + " ms\n\n")
+
+    // ---------------- ② 异步 TLS ----------------
+    Socket l2 = sockets.listen("127.0.0.1", 0)
+    int port2 = l2.local_port()
+    for 0 : asyncConns - 1 to i { aserve_one(l2) }
+    Array[Future] futs = []
+    int t2 = now_ms()
+    for 0 : asyncConns - 1 to i { futs.add(aclient_one(port2, i)) }
+    asyncs.run()
+    l2.close()
+    int dt2 = now_ms() - t2
+    int aok = 0
+    for futs to f {
+        var r = asyncs.get_result(f)
+        if r is string => rs {
+            if strings.starts_with(rs, "ack:m") { aok = aok + 1 }
+        }
+    }
+    print("② 异步 TLS: " + _str(asyncConns) + " 协程并发握手+回显\n")
+    print("   成功 " + _str(aok) + " / " + _str(asyncConns) + "，耗时 " + _str(dt2) + " ms\n\n")
+
+    // ---------------- ③ per-call 超时 ----------------
+    Socket l3 = sockets.listen("127.0.0.1", 0)
+    int port3 = l3.local_port()
+    var qch = threads.channel(4)
+    int holdMs = toRounds * 60 + 3000
+    var thq = threads.start(quiet_client, qch, port3, holdMs)
+    var accq = l3.accept()
+    int toOk = 0
+    int toBad = 0
+    int toSum = 0
+    if accq is Socket => qs {
+        var srv3 = tls.server(qs, gCert, gKey, 8000)
+        if srv3 is Socket => t3 {
+            for 0 : toRounds - 1 to i {
+                int a = now_ms()
+                var r = t3.recv(256, 60)
+                int used = now_ms() - a
+                if r == null and used >= 40 and used <= 400 {
+                    toOk = toOk + 1
+                    toSum = toSum + used
+                } else { toBad = toBad + 1 }
+            }
+            t3.close()
+        } else { toBad = toBad + toRounds }
+    } else { toBad = toBad + toRounds }
+    if qch is Channel => qc {
+        var _v = qc.receive()
+    }
+    thq.join()
+    l3.close()
+    int avgTo = 0
+    if toOk > 0 { avgTo = toSum / toOk }
+    print("③ TLS recv 超时: " + _str(toRounds) + " 轮（每轮限时 60ms）\n")
+    print("   按时返回 " + _str(toOk) + "，异常 " + _str(toBad) + "，平均 " + _str(avgTo) + " ms\n\n")
+
+    // ---------------- ④ select_channels ----------------
+    int NC = 8
+    Array[Channel] chs = []
+    for 0 : NC - 1 to i { chs.add(threads.channel(64)) }
+    int perCh = selchMsgs / NC
+    Array[Thread] ps = []
+    for 0 : NC - 1 to i {
+        var c = chs[i]
+        ps.add(threads.start(selch_producer, c, i * 1000000, perCh))
+    }
+    int gotMsgs = 0
+    int t4 = now_ms()
+    Array[int] counts = []
+    for 0 : NC - 1 to i { counts.add(0) }
+    while gotMsgs < NC * perCh {
+        var r = threads.select_channels(chs, 3000)
+        if r is Array => ra {
+            if ra[0] is int => idx {
+                counts[idx] = counts[idx] + 1
+                gotMsgs = gotMsgs + 1
+            }
+        } else { break }
+    }
+    int dt4 = now_ms() - t4
+    for ps to p { p.join() }
+    int minC = counts[0]
+    for counts to c0 { if c0 < minC { minC = c0 } }
+    print("④ select_channels: " + _str(NC) + " 通道 / 共 " + _str(NC * perCh) + " 条\n")
+    print("   收到 " + _str(gotMsgs) + "，耗时 " + _str(dt4) + " ms，每通道最少 " + _str(minC) + " 条\n")
+    if dt4 > 0 {
+        print("   吞吐 " + _str(_int(_float(gotMsgs) * 1000.0 / _float(dt4))) + " 条/秒\n\n")
+    }
+
+    // ---------------- ⑤ 失败路径：连不上的端口反复连接 ----------------
+    int fails = 0
+    int t5 = now_ms()
+    for 0 : 299 to i {
+        var s = sockets.connect("127.0.0.1", 1)
+        if s is Socket => bad { bad.close() } else { fails = fails + 1 }
+    }
+    int dt5 = now_ms() - t5
+    print("⑤ 连接失败路径: 300 次 → 失败 " + _str(fails) + "，耗时 " + _str(dt5) + " ms\n\n")
+
+    // ---------------- ⑥ 大块收发：上行 / 下行各 8 MB（单连接） ----------------
+    int chunk = 65536
+    int chunks = 128                      // 128 × 64 KB = 8 MB
+    Socket l6 = sockets.listen("127.0.0.1", 0)
+    int port6 = l6.local_port()
+    var bch = threads.channel(8)
+    var thb = threads.start(bulk_client, bch, port6, chunk, chunks)
+    string bp = bulk_payload(chunk)
+    int up = 0
+    int t6 = now_ms()
+    var accb = l6.accept()
+    if accb is Socket => qb {
+        var srv6 = tls.server(qb, gCert, gKey, 20000)
+        if srv6 is Socket => t6s {
+            int want = chunks * chunk
+            while up < want {
+                var d = t6s.recv(chunk)
+                if d is string => ds { up = up + strings.len(d) } else { break }
+            }
+            for 0 : chunks - 1 to i {
+                if not t6s.send(bp) { break }
+            }
+            t6s.close()
+        }
+    }
+    l6.close()
+    int cSent = 0
+    int cGot = 0
+    if bch is Channel => bchc {
+        var v1 = bchc.receive()
+        var v2 = bchc.receive()
+        if v1 is int => n1 { cSent = n1 }
+        if v2 is int => n2 { cGot = n2 }
+    }
+    thb.join()
+    int dt6 = now_ms() - t6
+    print("⑥ 大块收发（单连接，TLS）\n")
+    print("   上行 " + _str(up) + " B（客户端发 " + _str(cSent) + " B），下行 " + _str(cGot) + " B，耗时 " + _str(dt6) + " ms\n")
+    if dt6 > 0 {
+        float mb = _float(up + cGot) / 1048576.0
+        print("   合计吞吐 " + strings.format("%.1f", mb * 1000.0 / _float(dt6)) + " MB/s\n\n")
+    }
+
+    // ---------------- ⑦ 长连接小往返（2000 次/连接，4 路并行） ----------------
+    int kaRounds = 2000
+    int kaConns = 4
+    Socket l7 = sockets.listen("127.0.0.1", 0)
+    int port7 = l7.local_port()
+    var kch = threads.channel(16)
+    Array[Thread] kts = []
+    for 0 : kaConns - 1 to i { kts.add(threads.start(keepalive_client, kch, port7, kaRounds)) }
+    int kaOk = 0
+    int kaBad = 0
+    int t7 = now_ms()
+    for 0 : kaConns - 1 to i {
+        var acc = l7.accept()
+        if acc is Socket => conn {
+            var srv = tls.server(conn, gCert, gKey, 10000)
+            if srv is Socket => t {
+                for 0 : kaRounds - 1 to r {
+                    string got = ""
+                    while strings.len(got) < 4 {
+                        var d = t.recv(16)
+                        if d is string => ds { got = got + ds } else { break }
+                    }
+                    if strings.len(got) < 4 { break }
+                    if not t.send("pong") { break }
+                }
+                t.close()
+            } else { conn.close() }
+        }
+    }
+    int dt7 = now_ms() - t7
+    l7.close()
+    for 0 : kaConns - 1 to i {
+        var v = kch.receive()
+        if v is Array => ra {
+            if ra[0] is int => o { kaOk = kaOk + o }
+            if ra[1] is int => b { kaBad = kaBad + b }
+        }
+        kts[i].join()
+    }
+    print("⑦ 长连接小往返: " + _str(kaConns) + " 连接 × " + _str(kaRounds) + " 次\n")
+    print("   成功 " + _str(kaOk) + "，失败 " + _str(kaBad) + "，耗时 " + _str(dt7) + " ms")
+    if dt7 > 0 {
+        print("，吞吐 " + _str(_int(_float(kaOk) * 1000.0 / _float(dt7))) + " 往返/秒")
+    }
+    print("\n\n")
+
+    // ---------------- 收尾：资源泄漏检查 ----------------
+    threads.sleep(300)
+    int rss1 = rss_kb()
+    int fd1 = fd_count()
+    print("=== 结束 ===\n")
+    print("RSS " + _str(rss0) + " → " + _str(rss1) + " KB（+" + _str(rss1 - rss0) + "）\n")
+    print("fd  " + _str(fd0) + " → " + _str(fd1) + "\n")
+}
