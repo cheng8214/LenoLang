@@ -996,7 +996,12 @@ static int res_expand_pattern(ResCollector* col, const char* root_with_sep,
     while (i < pn - 1 && strpbrk(segs[i], "*?") == NULL) {
         size_t alen = strlen(start_abs);
         if (alen + strlen(segs[i]) + 2 >= sizeof(start_abs)) break;
-        path_join(start_abs, sizeof(start_abs), start_abs, segs[i]);
+        // ★ 2027-01-01 修：path_join 不支持 src/dest 混叠（snprintf 同缓冲读写 ⇒ 结果垃圾，
+        //   实测 start_abs 变成 'images'/'/ui' ⇒ opendir 相对路径碰巧靠 cwd 才工作 ✗）
+        //   ⇒ 经临时缓冲中转 ✓（LenoMusic 单文件包 lib/ui/*.ui 嵌不进、双击找不到 .ui 反哺 ✓）
+        char tmp[RES_PATH_MAX];
+        path_join(tmp, sizeof(tmp), start_abs, segs[i]);
+        memcpy(start_abs, tmp, strlen(tmp) + 1);
         strncat(rel_prefix, segs[i], sizeof(rel_prefix) - strlen(rel_prefix) - 1);
         strncat(rel_prefix, "/", sizeof(rel_prefix) - strlen(rel_prefix) - 1);
         i++;
