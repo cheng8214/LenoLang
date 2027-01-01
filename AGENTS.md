@@ -628,6 +628,28 @@ build\leno.exe --check <file>
 build_vm.bat
 ```
 
+**Linux 二进制在本地 Ubuntu 虚拟机里编（2027-01-01 起）**：本机 VMware 有一台常开的
+Ubuntu 22.04 x86_64 虚拟机（gcc 11.4 / glibc 2.35），
+`ssh -i ~/.ssh/id_ed25519_leno_verify cheng8214@192.168.31.128` 免密可用
+（`vmrun -T ws getGuestIPAddress "...Ubuntu 64 位.vmx"` 查 IP，NAT 固定 192.168.31.128）。
+
+```bash
+# 本机：打包源码（注意用锚定排除，别把 src/module/assert 这类子目录一起排掉）
+tar czf /tmp/leno_src.tgz --exclude=./.git --exclude=./build --exclude=./examples --exclude=./assert .
+scp -i ~/.ssh/id_ed25519_leno_verify /tmp/leno_src.tgz cheng8214@192.168.31.128:leno_src.tgz
+ssh -i ~/.ssh/id_ed25519_leno_verify cheng8214@192.168.31.128 \
+  "rm -rf ~/leno_build && mkdir -p ~/leno_build && tar xzf ~/leno_src.tgz -C ~/leno_build && cd ~/leno_build && \
+   sed -i 's/\r\$//' build.sh build_vm.sh && chmod +x build.sh build_vm.sh && ./build.sh && ./build_vm.sh"
+# 产物：~/leno_build/build/leno 与 leno_vm（scp 回来进 build/）
+```
+
+- **Windows 检出是 CRLF**：不先 `sed -i 's/\r$//'` 会报 `/bin/bash^M: 坏的解釋器`；
+- **发布新版本优先用本地 VM 编 Linux 二进制**（glibc 2.35，比 GitHub Actions ubuntu-latest 的新
+  glibc 兼容更多旧发行版）；**macOS arm64 仍用 CI artifact**（push 后等 workflow_run 完成，
+  下载 `leno-macOS` artifact 里的 `leno` / `leno_vm`，依次放进 `build/leno_macos_arm64` 与
+  `build/leno_vm_macos_arm64`）；Windows 用 `build.bat` + `build_vm.bat` 本地编。
+- IDE 自带工具链同步见 §14。
+
 **提交前必须全绿**：断言 685/685、`examples` 812/812。
 
 **原生库（`[native-libs]`）**：新增/改模块原生库时，`win` 与 `linux` 键**都要写**
