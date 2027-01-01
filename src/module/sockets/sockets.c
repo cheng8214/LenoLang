@@ -84,7 +84,7 @@ static inline int socket_is_valid(ObjSocket* sock);
 #define ASYNC_IO_INITIAL_CAPACITY 64
 
 // 异步操作类型
-typedef enum { ASYNC_OP_RECV = 1, ASYNC_OP_ACCEPT, ASYNC_OP_CONNECT } AsyncOpType;
+typedef enum { ASYNC_OP_RECV = 1, ASYNC_OP_ACCEPT, ASYNC_OP_CONNECT, ASYNC_OP_TLS } AsyncOpType;
 
 // 异步 I/O 请求
 typedef struct {
@@ -94,6 +94,7 @@ typedef struct {
     char*         buffer;      // recv 缓冲区
     int           buf_size;    // 缓冲区大小
     int           active;      // 是否仍在等待
+    int           tls_server;  // ★ 2027-01-01：op == ASYNC_OP_TLS 时 1 = SSL_accept / 0 = SSL_connect
 } AsyncIORequest;
 
 static AsyncIORequest* g_async_requests = NULL;
@@ -105,7 +106,8 @@ static int g_async_capacity = 0;
 static int g_async_scan_start = 0;
 
 // 注册异步操作，返回 0 成功
-static int async_add(ObjSocket* sock, ObjFuture* future, AsyncOpType op, char* buf, int buf_size) {
+static int async_add(ObjSocket* sock, ObjFuture* future, AsyncOpType op, char* buf, int buf_size,
+                     int tls_server) {
     if (g_async_count >= g_async_capacity) {
         int new_cap = (g_async_capacity == 0) ? ASYNC_IO_INITIAL_CAPACITY : g_async_capacity * 2;
         AsyncIORequest* grown = (AsyncIORequest*)realloc(g_async_requests,
@@ -121,6 +123,7 @@ static int async_add(ObjSocket* sock, ObjFuture* future, AsyncOpType op, char* b
     r->buffer = buf;
     r->buf_size = buf_size;
     r->active = 1;
+    r->tls_server = tls_server;
     return 0;
 }
 
@@ -171,7 +174,8 @@ int sockets_poll_async_io(uint64_t timeout_ms) {
         // connect 的"就绪"通常是**可写**（握手完成），但**连接被拒绝时 Windows 只报可读**
         //   ⇒ 两个集合都登记，处理时取"任一"（TH17 实测：只登记可写会让 connect 失败
         //     的那次永远不被处理 ⇒ 协程永久挂起 ⇒ run() 卡死）
-        if (r->op == ASYNC_OP_CONNECT) {
+        //   TLS 握手同理：进行到哪一步未知 ⇒ 可读/可写都登记
+        if (r->op == ASYNC_OP_CONNECT || r->op == ASYNC_OP_TLS) {
             FD_SET(r->sock->fd, &writefds);
             FD_SET(r->sock->fd, &readfds);
             FD_SET(r->sock->fd, &exceptfds);
@@ -198,14 +202,31 @@ int sockets_poll_async_io(uint64_t timeout_ms) {
     for (int i = 0; i < g_async_count; i++) {
         AsyncIORequest* r = &g_async_requests[i];
         if (!r->active) continue;
-        int ready = (r->op == ASYNC_OP_CONNECT)
+        int ready = (r->op == ASYNC_OP_CONNECT || r->op == ASYNC_OP_TLS)
                       ? (FD_ISSET(r->sock->fd, &writefds)
                          || FD_ISSET(r->sock->fd, &readfds)
                          || FD_ISSET(r->sock->fd, &exceptfds))
                       : FD_ISSET(r->sock->fd, &readfds);
         if (!ready) continue;
 
-        if (r->op == ASYNC_OP_CONNECT) {
+        if (r->op == ASYNC_OP_TLS) {
+            // ★ 2027-01-01：TLS 握手（tls.aclient / tls.aserver）
+            int hres = tls_poll_handshake(r->sock, r->tls_server);
+            if (hres == 0) continue;   // WANT_READ/WANT_WRITE：下轮继续等
+            r->active = 0;
+            if (hres == 1) {
+                future_complete(r->future, val_obj((Object*)r->sock));
+            } else {
+                // 失败：释放 SSL/SSL_CTX，future 给 null
+                if (r->sock->tls_ssl || r->sock->tls_ctx) {
+                    tls_socket_free_handles(r->sock->tls_ssl, r->sock->tls_ctx);
+                    r->sock->tls_ssl = NULL;
+                    r->sock->tls_ctx = NULL;
+                }
+                future_complete(r->future, val_null());
+            }
+            done++;
+        } else if (r->op == ASYNC_OP_CONNECT) {
             // 三次握手完成（或失败）：用 SO_ERROR 判定结果（TH17）
             int so_err = 0;
             socklen_t elen = sizeof(so_err);
@@ -223,16 +244,31 @@ int sockets_poll_async_io(uint64_t timeout_ms) {
             }
             done++;
         } else if (r->op == ASYNC_OP_RECV) {
-            int n = recv(r->sock->fd, r->buffer, r->buf_size, 0);
-            r->active = 0;
-            if (n > 0) {
-                ObjString* s = str_new(r->buffer, n);
-                future_complete(r->future, val_obj((Object*)s));
+            if (r->sock->tls_ssl) {
+                // ★ 2027-01-01：已包 TLS 的 arecv —— SSL_read 非阻塞推进
+                int tn = 0;
+                int tres = tls_poll_recv(r->sock, r->buffer, r->buf_size, &tn);
+                if (tres == 0) continue;   // WANT_READ/WANT_WRITE：下轮继续等
+                r->active = 0;
+                if (tres == 1) {
+                    ObjString* s = str_new(r->buffer, tn);
+                    future_complete(r->future, val_obj((Object*)s));
+                } else {
+                    future_complete(r->future, val_null());
+                }
+                done++;
             } else {
-                // 出错或关闭
-                future_complete(r->future, val_null());
+                int n = recv(r->sock->fd, r->buffer, r->buf_size, 0);
+                r->active = 0;
+                if (n > 0) {
+                    ObjString* s = str_new(r->buffer, n);
+                    future_complete(r->future, val_obj((Object*)s));
+                } else {
+                    // 出错或关闭
+                    future_complete(r->future, val_null());
+                }
+                done++;
             }
-            done++;
         } else if (r->op == ASYNC_OP_ACCEPT) {
             struct sockaddr_in addr;
             socklen_t len = sizeof(addr);
@@ -278,6 +314,13 @@ void sockets_cancel_async(ObjCoroutine* co) {
         if (!r->active) continue;
         if (r->future && r->future->waiter == co) {
             r->active = 0;
+            // ★ 2027-01-01：被取消的是 TLS 握手 ⇒ SSL/SSL_CTX 挂在 socket 上没人管了，
+            //   必须就地释放（否则 socket 被 GC 时句柄还在，泄漏 + close_notify 乱发）
+            if (r->op == ASYNC_OP_TLS && (r->sock->tls_ssl || r->sock->tls_ctx)) {
+                tls_socket_free_handles(r->sock->tls_ssl, r->sock->tls_ctx);
+                r->sock->tls_ssl = NULL;
+                r->sock->tls_ctx = NULL;
+            }
             if (r->buffer) {
                 free(r->buffer);
                 r->buffer = NULL;
@@ -287,17 +330,51 @@ void sockets_cancel_async(ObjCoroutine* co) {
 }
 
 // ============================================================================
+// TLS 异步握手注册（tls.aclient / tls.aserver 用，2027-01-01）
+// ============================================================================
+ObjFuture* sockets_async_add_tls(ObjSocket* sock, int is_server) {
+    ObjCoroutine* co = vm_current_coroutine();
+    if (!co) {
+        native_throw_error("tls.aclient/aserver 只能在 async 函数中使用");
+        return NULL;
+    }
+    if (!socket_is_valid(sock)) {
+        native_throw_error("tls.aclient/aserver：socket 已关闭");
+        return NULL;
+    }
+    if (!sock->tls_ssl) {
+        native_throw_error("sockets_async_add_tls：内部错误（SSL 未挂到 socket 上）");
+        return NULL;
+    }
+    // 握手全程非阻塞推进（poll 里按 fd 可读/可写驱动）
+    if (!sock->is_nonblocking) {
+        tls_fd_set_nonblocking(sock->fd, 1);
+        sock->is_nonblocking = 1;
+    }
+    ObjFuture* future = future_new();
+    future->waiter = co;
+    gc_write_barrier_obj((Object*)future, (Object*)co);
+    if (async_add(sock, future, ASYNC_OP_TLS, NULL, 0, is_server) != 0) {
+        native_throw_error("注册异步 I/O 失败（可能已达上限）");
+        return NULL;
+    }
+    co->waiting_for = future;
+    gc_write_barrier_obj((Object*)co, (Object*)future);
+    return future;
+}
+
+// ============================================================================
 // Socket 实例方法编译期元信息注册（在 native_register_all_instance_method_metas 中调用）
 // ============================================================================
 void sockets_init_instance_methods(void) {
 
-    /* sock.send(data) -> bool */
-    TypeKind send_params[] = {TYPE_STRING};
-    native_register_instance_method_meta_with_params("Socket", "send", 1, -1, -1, TYPE_BOOL, TYPE_UNKNOWN, send_params);
+    /* sock.send(data[, timeoutMs]) -> bool（2027-01-01：可选 per-call 超时） */
+    TypeKind send_params[] = {TYPE_STRING, TYPE_INT};
+    native_register_instance_method_meta_with_params("Socket", "send", NATIVE_ARITY_VARARG, 1, 2, TYPE_BOOL, TYPE_UNKNOWN, send_params);
 
-    /* sock.recv(max_bytes) -> string|null */
-    TypeKind recv_params[] = {TYPE_INT};
-    native_register_instance_method_meta_with_params("Socket", "recv", 1, -1, -1, TYPE_STRING, TYPE_UNKNOWN, recv_params);
+    /* sock.recv(max_bytes[, timeoutMs]) -> string|null */
+    TypeKind recv_params[] = {TYPE_INT, TYPE_INT};
+    native_register_instance_method_meta_with_params("Socket", "recv", NATIVE_ARITY_VARARG, 1, 2, TYPE_STRING, TYPE_UNKNOWN, recv_params);
 
     /* sock.close() -> null */
     TypeKind no_params[] = {};
@@ -463,12 +540,8 @@ static Value socket_arecv_func(int argc, Value* args) {
         }
     }
 
-    // ★ 2026-12-31：已包 TLS 的 socket 不能走这里的裸 recv（会读到密文）
-    if (sock->tls_ssl) {
-        native_throw_error("arecv: 不支持已包 TLS 的 socket —— 请用阻塞 recv()（可先 set_timeout），"
-                           "或在子线程里 tls.server/client 后用普通 recv");
-        return val_null();
-    }
+    // ★ 2027-01-01：已包 TLS 的 socket 也支持 arecv —— poll 里走 tls_poll_recv
+    //   （SSL_read 非阻塞推进；SSL 解密缓冲里有数据时立即完成，不再抛错）
 
     if (max_bytes <= 0) {
         // 同 recv：不静默改成 1024（见 recv 处的说明）
@@ -497,7 +570,7 @@ static Value socket_arecv_func(int argc, Value* args) {
     // GC 写屏障：Future 可能已晋升老年代而协程是新分配的年轻代对象
     gc_write_barrier_obj((Object*)future, (Object*)co);
 
-    if (async_add(sock, future, ASYNC_OP_RECV, buffer, max_bytes) != 0) {
+    if (async_add(sock, future, ASYNC_OP_RECV, buffer, max_bytes, 0) != 0) {
         free(buffer);
         native_throw_error("注册异步 I/O 失败（可能已达上限）");
         return val_null();
@@ -545,7 +618,7 @@ static Value socket_aaccept_func(int argc, Value* args) {
     // GC 写屏障：Future 可能已晋升老年代而协程是新分配的年轻代对象
     gc_write_barrier_obj((Object*)future, (Object*)co);
 
-    if (async_add(sock, future, ASYNC_OP_ACCEPT, NULL, 0) != 0) {
+    if (async_add(sock, future, ASYNC_OP_ACCEPT, NULL, 0, 0) != 0) {
         native_throw_error("注册异步 I/O 失败（可能已达上限）");
         return val_null();
     }
@@ -629,7 +702,7 @@ static Value sockets_aconnect_func(int argc, Value* args) {
         ObjFuture* future = future_new();
         future->waiter = co;
         gc_write_barrier_obj((Object*)future, (Object*)co);
-        if (async_add(sock, future, ASYNC_OP_CONNECT, NULL, 0) != 0) {
+        if (async_add(sock, future, ASYNC_OP_CONNECT, NULL, 0, 0) != 0) {
             CLOSE_SOCKET(fd);
             sock->fd = INVALID_SOCKET_FD;
             native_throw_error("注册异步 connect 失败");
@@ -652,10 +725,16 @@ static Value sockets_aconnect_func(int argc, Value* args) {
  * 但不会导致对端 arecv() 被唤醒。TCP 层面不发送零长度段。
  * 如果需要确保对端感知到事件，请发送至少 1 字节数据。
  */
+/* sock.send(data[, timeoutMs]) -> bool
+   ★ 2027-01-01：可选第二参数 = 本次调用的显式超时（毫秒）。
+     > 0：发送遇到 would-block 时用 select 等可写到截止时刻，超时返回 false
+         （覆盖"非阻塞 socket 自旋 10 万次"的旧口径——显式给了超时就按超时来）；
+     <= 0 / 未传：维持原行为（阻塞 socket 永等、非阻塞自旋重试）。 */
 static Value socket_send_func(int argc, Value* args) {
     (void)argc;
     ObjSocket* sock = (ObjSocket*)val_as_obj(args[0]);
     ObjString* data = (ObjString*)val_as_obj(args[1]);
+    int timeout_ms = (argc >= 3 && val_is_int(args[2])) ? (int)val_as_int(args[2]) : -1;
 
     if (!socket_is_valid(sock)) return val_bool(false);
 
@@ -670,7 +749,7 @@ static Value socket_send_func(int argc, Value* args) {
 
     /* ★ 2026-12-31：已用 tls 包过的 socket 走 SSL_write（src/module/tls/tls.c） */
     if (sock->tls_ssl) {
-        return tls_socket_send(sock, data);
+        return tls_socket_send(sock, data, timeout_ms);
     }
 
     /* ★ 2026-10-17：**必须循环发完** —— send() 在 TCP 上只保证"写进去一部分"，
@@ -678,7 +757,9 @@ static Value socket_send_func(int argc, Value* args) {
      *   会被**静默截断**，而调用方拿到 true 完全看不出来 ✗
      *   （实测：HTTP 服务器发 1MB 文件，客户端只收到前几十 KB）
      *   现在：EINTR 重试、EWOULDBLOCK 有限重试（非阻塞 socket 不会被卡死）、
-     *   其余错误置 last_error 并返回 false。 */
+     *   其余错误置 last_error 并返回 false。
+     *   ★ 2027-01-01：timeout_ms > 0 时 EWOULDBLOCK 改为 select 等可写到截止时刻。 */
+    int64_t deadline = timeout_ms > 0 ? tls_now_ms() + timeout_ms : -1;
     int total = 0;
     int len = (int)data->len;
     int spins = 0;
@@ -693,6 +774,19 @@ static Value socket_send_func(int argc, Value* args) {
             if (err == EINTR) continue;
             if (err == EAGAIN || err == EWOULDBLOCK) {
 #endif
+                if (timeout_ms > 0) {
+                    /* 显式超时：等可写到截止时刻（TLS 之外也统一口径） */
+                    if (tls_fd_wait_deadline(sock->fd, deadline) != 1) {
+                        sock->last_error =
+#ifdef _WIN32
+                            WSAETIMEDOUT;
+#else
+                            ETIMEDOUT;
+#endif
+                        return val_bool(false);
+                    }
+                    continue;
+                }
                 /* 非阻塞 socket：让出后重试（有上限，避免死循环） */
                 spins++;
                 if (spins > 100000) {
@@ -713,11 +807,15 @@ static Value socket_send_func(int argc, Value* args) {
     return val_bool(true);
 }
 
-/* sock.recv(max_bytes) -> string|null */
+/* sock.recv(max_bytes[, timeoutMs]) -> string|null
+   ★ 2027-01-01：可选第二参数 = 本次调用的显式超时（毫秒）。
+     > 0：先 select 等可读到截止时刻，到点没数据按"超时"返回 null（last_error = 超时码）；
+     <= 0 / 未传：维持原行为（阻塞 socket 听 SO_RCVTIMEO、非阻塞立即返回 null）。 */
 static Value socket_recv_func(int argc, Value* args) {
     (void)argc;
     ObjSocket* sock = (ObjSocket*)val_as_obj(args[0]);
     int max_bytes = val_as_int(args[1]);
+    int timeout_ms = (argc >= 3 && val_is_int(args[2])) ? (int)val_as_int(args[2]) : -1;
 
     if (!socket_is_valid(sock)) return val_null();
 
@@ -746,7 +844,21 @@ static Value socket_recv_func(int argc, Value* args) {
 
     /* ★ 2026-12-31：已用 tls 包过的 socket 走 SSL_read（超时/非阻塞语义同明文 recv） */
     if (sock->tls_ssl) {
-        return tls_socket_recv(sock, max_bytes);
+        return tls_socket_recv(sock, max_bytes, timeout_ms);
+    }
+
+    /* ★ 2027-01-01：显式超时 —— 等可读到截止时刻再 recv（阻塞/非阻塞 socket 统一口径） */
+    if (timeout_ms > 0) {
+        int64_t deadline = tls_now_ms() + timeout_ms;
+        if (tls_fd_wait_deadline(sock->fd, deadline) != 1) {
+            sock->last_error =
+#ifdef _WIN32
+                WSAETIMEDOUT;
+#else
+                ETIMEDOUT;
+#endif
+            return val_null();
+        }
     }
 
     char* buffer = (char*)malloc(max_bytes + 1);
@@ -1211,12 +1323,23 @@ static Value sockets_select_func(int argc, Value* args) {
     //     · Windows 的 fd_set 是定长数组，超了会越界写栈（TH14）⇒ 用**个数**判
     //     · POSIX 的 fd_set 是位图，FD_SET(fd) 直接按 fd **数值**定位 ⇒ fd >= FD_SETSIZE
     //       一样越界写栈（2026-11-30 修：此前只判个数，fd 很大时仍然轰在栈上）
+    //   ★ 2027-01-01：TLS socket 的解密缓冲（SSL_pending > 0）里有数据时，内核 fd 上
+    //     可能暂时没有新字节 ⇒ select 永远不醒。这种 socket 直接视为"可读"，
+    //     不进 fd_set（结果 = pending 的 + fd 就绪的）。
+    char* is_pending = (char*)calloc((size_t)socks_arr->count, 1);
     int nset = 0;
     for (int i = 0; i < socks_arr->count; i++) {
         ObjSocket* sock = (ObjSocket*)val_as_obj(socks_arr->elements[i]);
+        if (sock->fd == INVALID_SOCKET_FD) continue;
+        if (tls_has_pending(sock)) {
+            is_pending[i] = 1;
+            continue;
+        }
         if (sock->fd != INVALID_SOCKET_FD) {
 #ifdef _WIN32
             if (nset >= FD_SETSIZE) break;
+            nset++;   // ★ 2027-01-01：Windows 分支也要计数 —— 修复"select 恒被跳过"后，
+                      //   不计数会让 nset 恒 0（原本只被当 FD_SETSIZE 上限用，从未生效）
 #else
             if (sock->fd >= FD_SETSIZE) continue;
             nset++;
@@ -1234,21 +1357,27 @@ static Value sockets_select_func(int argc, Value* args) {
     tv.tv_usec = (timeout_ms % 1000) * 1000;
 
     // 调用 select
+    //   ★ 2027-01-01：nset == 0（全部是 TLS pending，没有可等 fd）时**跳过 select**——
+    //   空 fd_set 的 select 恒返回 0 ⇒ 走"超时返回空"分支，把 pending 的 socket 丢了
+    //   （实测 [TLS sock] pending=3 时 select 返回空数组 ✗）。
+    if (nset > 0) {
 #ifdef _WIN32
-    int result = select(0, &readfds, NULL, NULL, &tv);
+        int result = select(0, &readfds, NULL, NULL, &tv);
 #else
-    int result = select((int)(max_fd + 1), &readfds, NULL, NULL, &tv);
+        int result = select((int)(max_fd + 1), &readfds, NULL, NULL, &tv);
 #endif
 
-    if (result <= 0) {
-        // 超时或无可用 socket，返回空数组
-        ObjArray* empty = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
-        if (empty) {
-            empty->count = 0;
-            empty->capacity = 0;
-            empty->elements = NULL;
+        if (result <= 0) {
+            // 超时或无可用 socket，返回空数组
+            if (is_pending) free(is_pending);
+            ObjArray* empty = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
+            if (empty) {
+                empty->count = 0;
+                empty->capacity = 0;
+                empty->elements = NULL;
+            }
+            return val_obj((Object*)empty);
         }
-        return val_obj((Object*)empty);
     }
 
     // 创建结果数组（只包含可读的 socket）
@@ -1262,21 +1391,34 @@ static Value sockets_select_func(int argc, Value* args) {
     result_arr->capacity = socks_arr->count;
     result_arr->elements = (Value*)malloc(socks_arr->count * sizeof(Value));
 
-    if (!result_arr->elements) return val_null();
+    if (!result_arr->elements) {
+        if (is_pending) free(is_pending);
+        return val_null();
+    }
 
     int idx = 0;
     for (int i = 0; i < socks_arr->count; i++) {
         ObjSocket* sock = (ObjSocket*)val_as_obj(socks_arr->elements[i]);
         if (sock->fd == INVALID_SOCKET_FD) continue;
+        int readable = 0;
+        if (is_pending && is_pending[i]) {
+            readable = 1;   // SSL 解密缓冲有数据 ⇒ 直接可读
+        }
 #ifndef _WIN32
-        if (sock->fd >= FD_SETSIZE) continue;   // 上面就没塞进集合，FD_ISSET 读它也是越界
+        else if (sock->fd >= FD_SETSIZE) {
+            continue;       // 上面就没塞进集合，FD_ISSET 读它也是越界
+        }
 #endif
-        if (FD_ISSET(sock->fd, &readfds)) {
+        if (!readable && FD_ISSET(sock->fd, &readfds)) {
+            readable = 1;
+        }
+        if (readable) {
             result_arr->elements[idx++] = val_obj((Object*)sock);
             gc_write_barrier((Object*)result_arr, val_obj((Object*)sock));
         }
     }
     result_arr->count = idx;
+    if (is_pending) free(is_pending);
 
     return val_obj((Object*)result_arr);
 }
@@ -1507,13 +1649,13 @@ void sockets_init_module(void) {
     // =====================================================
 
 
-    /* sock.send(data) -> bool */
-    TypeKind send_params[] = {TYPE_STRING};
-    socket_register_method("send", make_native(socket_send_func, 2, "send"), TYPE_BOOL, TYPE_UNKNOWN, NATIVE_FIXED(send_params));
+    /* sock.send(data[, timeoutMs]) -> bool（2027-01-01：可选 per-call 超时） */
+    TypeKind send_params2[] = {TYPE_STRING, TYPE_INT};
+    socket_register_method("send", make_native(socket_send_func, -1, "send"), TYPE_BOOL, TYPE_UNKNOWN, NATIVE_VARARG(1, 2, 2, send_params2, TYPE_INT));
 
-    /* sock.recv(max_bytes) -> string|null */
-    TypeKind recv_params[] = {TYPE_INT};
-    socket_register_method("recv", make_native(socket_recv_func, 2, "recv"), TYPE_STRING, TYPE_UNKNOWN, NATIVE_FIXED(recv_params));
+    /* sock.recv(max_bytes[, timeoutMs]) -> string|null */
+    TypeKind recv_params2[] = {TYPE_INT, TYPE_INT};
+    socket_register_method("recv", make_native(socket_recv_func, -1, "recv"), TYPE_STRING, TYPE_UNKNOWN, NATIVE_VARARG(1, 2, 2, recv_params2, TYPE_INT));
 
     /* sock.fd() -> int（跨线程交接用；-1 = 已关闭） */
     socket_register_method("fd", make_native(socket_fd_getter, 1, "fd"), TYPE_INT, TYPE_UNKNOWN, NATIVE_FIXED_NONE(0));

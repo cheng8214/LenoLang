@@ -130,6 +130,37 @@ main() {
         check("调用未导出项抛错可捕获", noexp_caught)
         check("报错后仍可 call", _str(modules.call(m, "add", [1, 1])) == "2")
 
+        // 运行期实参校验（2026-12-31）：个数 / 类型不符都要抛错
+        bool arity_caught = false
+        try {
+            modules.call(m, "add", [1])
+        } catch e {
+            arity_caught = true
+        }
+        check("call 实参个数不符抛错", arity_caught)
+        bool type_caught = false
+        try {
+            modules.call(m, "add", [1, "x"])
+        } catch e {
+            type_caught = true
+        }
+        check("call 实参类型不符抛错", type_caught)
+
+        // 卸载钩子 _unload（2027-01-01）：unload 时被调用（副作用写到临时目录）
+        var hook_path = dirs.join(_tmpdir(), "leno_unload_hook_ran.txt")
+        try { files.delete(hook_path) } catch e { print("[清理] " + _str(e)) }
+        check("钩子标记文件初始不存在", not files.exists(hook_path))
+        modules.unload(m)
+        check("unload 后 _unload 钩子已执行", files.exists(hook_path))
+        try { files.delete(hook_path) } catch e { print("[清理] " + _str(e)) }
+        // 卸载后重载是新实例（bump 回到 1）
+        var m_reload = modules.load_bytes(bin)
+        check("卸载后重载 bump 回到 1", _str(modules.call(m_reload, "bump", [])) == "1")
+        // 钩子在重载实例上也会随 unload 再次执行
+        modules.unload(m_reload)
+        check("重载实例的 _unload 也会执行", files.exists(hook_path))
+        try { files.delete(hook_path) } catch e { print("[清理] " + _str(e)) }
+
         // 工作线程里调用动态模块（模块句柄经主模块全局共享，不跨线程传模块值）
         holder_set.setmod(m)
         var ch = threads.channel(4)

@@ -776,6 +776,18 @@ static Value modules_unload_func(int argc, Value* args) {
     ObjModule* mod = (ObjModule*)val_as_obj(args[0]);
     int idx = find_bundle_index(mod);
     if (idx < 0) return val_bool(false);
+    // ★ 2027-01-01：卸载钩子 —— 模块导出了 `_unload()` 就先调用（清理 listener/线程/临时文件）。
+    //   钩子自己抛错**不阻断卸载**（清掉异常继续）：坏插件的清理失败不能卡死宿主的资源回收；
+    //   反过来，宿主也不该在钩子里做强同步等待（钩子应尽快返回）。
+    {
+        Value hook_out = val_null();
+        if (!vm_call_module_export(mod, "_unload", 0, NULL, &hook_out)) {
+            VM* vm_ptr = current_exec_vm ? current_exec_vm : &vm;
+            vm_ptr->has_exception = 0;
+            vm_ptr->exception = val_null();
+            vm_ptr->exception_line = 0;
+        }
+    }
     // 释放版本字符串，再用最后一个元素填补，保持数组紧凑
     free(g_bundles[idx].version);
     g_bundles[idx] = g_bundles[g_bundle_count - 1];

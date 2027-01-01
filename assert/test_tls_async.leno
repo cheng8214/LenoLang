@@ -1,0 +1,257 @@
+// test_tls_async.leno —— TLS 异步接口回归（2027-01-01）
+//   覆盖：tls.aclient / tls.aserver（异步握手）、TLS socket 上的 arecv、
+//         sockets.select 感知 SSL 解密缓冲（pending）、TLS recv 的 per-call 超时。
+import asyncs
+import sockets
+import tls
+import threads
+import strings
+import times
+import files
+import dirs
+
+var CERT = "-----BEGIN CERTIFICATE-----\n" +
+    "MIIDKDCCAhCgAwIBAgIUY2otstHr9qec2yM+VsT1NgjBMfwwDQYJKoZIhvcNAQEL\n" +
+    "BQAwFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MB4XDTI2MTIzMTE2MzY1NVoXDTM2\n" +
+    "MTIyODE2MzY1NVowFzEVMBMGA1UEAwwMZXhhbXBsZS50ZXN0MIIBIjANBgkqhkiG\n" +
+    "9w0BAQEFAAOCAQ8AMIIBCgKCAQEA291gl8X8VetqW5cYl/8ITZqK/QKAVqJNPuY6\n" +
+    "TCBHNK0Mfbqc+D8ovhDx5YSciOaJOZG11qzU1Pd8UcV31PbwntncSq5+Sa5Taqob\n" +
+    "Nu7QTSE4F1T8hv1YCKAyrsepeDocSZfsMXMm7IZun4xHJnzMMNKhlQhd5YFiRnrb\n" +
+    "54jGEUQ/Br1cFhDkM3OWvWYuqn04gDbmbc7D9BycCkya6rS3J2h7+Mbw9/r1lIo5\n" +
+    "FUn3lecqCkt2zduTh5qgjmhmkizt+XKDng5Oq603ZQCNbfV72iJFq1ZcVGvNunYL\n" +
+    "T+B9ZgBFOx7DekPH35Ytpc3N0k9rsM90buPACfXvJRG0YzwhFQIDAQABo2wwajAd\n" +
+    "BgNVHQ4EFgQUX8t69SDFXzu51qQ2WoHsiEfTWqYwHwYDVR0jBBgwFoAUX8t69SDF\n" +
+    "Xzu51qQ2WoHsiEfTWqYwDwYDVR0TAQH/BAUwAwEB/zAXBgNVHREEEDAOggxleGFt\n" +
+    "cGxlLnRlc3QwDQYJKoZIhvcNAQELBQADggEBAAxKCd171EErIo1+p/ZzewU2BtTG\n" +
+    "M9X9gJXi8l1g1xnWbckHABAAlb+ijwPy0VcGNim2yj6phqPQjlMB3Zfo36S+xFqM\n" +
+    "J+Xyr2fKmyG3769cgCq9W7wz/1e1lSB75oR3A9SULLlBRIDchmXjpGiJ+zJ9Z3cQ\n" +
+    "o0QznbMzzrIUbyQrr4aALOy/ipiQRtWkfAdhP9VpgUEnzET8QdKmmf8YK9Pk7n8H\n" +
+    "GR0Dj/sTKkGQKi2wMCeRP1R0VX57whhvBb+1Hfcz/MdWaTI4z/+vofmYXIVRX4tj\n" +
+    "asbfiOt4Trb6civo8DapaLAZVFDR9hFrWt4v5/WCzTtByQAObvzGiU7V/kE=\n" +
+    "-----END CERTIFICATE-----\n"
+
+var KEY = "-----BEGIN PRIVATE KEY-----\n" +
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDb3WCXxfxV62pb\n" +
+    "lxiX/whNmor9AoBWok0+5jpMIEc0rQx9upz4Pyi+EPHlhJyI5ok5kbXWrNTU93xR\n" +
+    "xXfU9vCe2dxKrn5JrlNqqhs27tBNITgXVPyG/VgIoDKux6l4OhxJl+wxcybshm6f\n" +
+    "jEcmfMww0qGVCF3lgWJGetvniMYRRD8GvVwWEOQzc5a9Zi6qfTiANuZtzsP0HJwK\n" +
+    "TJrqtLcnaHv4xvD3+vWUijkVSfeV5yoKS3bN25OHmqCOaGaSLO35coOeDk6rrTdl\n" +
+    "AI1t9XvaIkWrVlxUa826dgtP4H1mAEU7HsN6Q8ffli2lzc3ST2uwz3Ru48AJ9e8l\n" +
+    "EbRjPCEVAgMBAAECggEAAZ7RDm1MHcn9X61uZfhgNEo2SgURsxHBJfyGY3c9bxrz\n" +
+    "Y53TeFTm1PfFAJ8IlE22pzD2uR1O+D7WsLeW2X/0aAdNA1Pj5GEfhkK4rp/18wuS\n" +
+    "oUFkFw6Y7n9XwEgCbLto5/XxrK+fktCu0ggzogn7a0SyIioMnxtkAQb4xe0RIKFv\n" +
+    "oh7rRzAFf45kQJXNocjC2bFRR51Un+sBJOh394C4fBU5aznab5HjUtOPOk6iv1t5\n" +
+    "lABC3cHe9AUVFQwwdoYzLnB+fbR2de8FkopJsns6ovzsJFwsJw0qzZTSaTLJjvaE\n" +
+    "6Rkt8STSsrWPfCM4abAvhplUD27FADi5+Q3B+JksBQKBgQDxQBXM0elOd79mltRa\n" +
+    "Oa5TWMqSVQxBqOEoqLKkVBL8KoCL16jLQztPL3EifEyK5q9TPG1qSAvnWAwLCTcG\n" +
+    "cVxO9LrdLU4vKEWYEVFOhRKX1IMq9rOZrvUUv4B2761BrDLslxDm+yadoODmJd12\n" +
+    "itnn0ZWNXHqJmaYEnm+HaFZqqwKBgQDpTpO8yp8BjR7S4RuFJ/yrq9bglpTM5SKB\n" +
+    "vPhfjDJuxODII5+mzoxLYfrZL5aSUdEMnTDNcL/s5/w+hytGTxr65zVNSp0N0ACH\n" +
+    "tUhLwKTQ04DTAMrFLYJ1zQvYNSnSYk69BHhfxTOCee7y20Iz0PJ8kNxFAyFuGHkn\n" +
+    "mERZUCejPwKBgQDGvoq3D37qe9AcTclnAvnQA+fuIU5VkTDcdA2nPvPc9Y6spd+S\n" +
+    "hDKKC4ViaZANJfnt0mw5EF1uGqThOpgwIJdxHEANEdPFGaIroqiezRYCKrpcXJyc\n" +
+    "0PtqOlE0qkLLRXc2XUU5ZFHtralZMHx/uefGCGzx5eu1C/Uu/O7YWGZIvQKBgH/G\n" +
+    "xkkOm9kopeoO2Ziq1spaubuVHPe+wpBVo54I1ZIvB4D1abncw5+BkPYkBw4p+xky\n" +
+    "egj6KFMiltbUBtJh/r/Nozaql6t58OBiW68JWfr460Qk2ej1zM6ht0v5iecsaj1B\n" +
+    "Vn/1LAnYqBKgHPjuBfBNEiZF2ahHhQs3bK+Ro7PXAoGAWJYBuH6SaDFQ6obpoj2B\n" +
+    "x+GyTF0byJn6YOWn/HXJObeiG3YYt3kdpGoBRQ9C2j/Fn+3DPiB1Z3aFr96Aq2KH\n" +
+    "vbi+90HMOrNLlbP78UWnIUY3QMbfGNfLQv1WisFN3d1Y+CKvvrwx7s0a3um7m2q7\n" +
+    "h97tAHhXUaROt3eIeNN/R0M=\n" +
+    "-----END PRIVATE KEY-----\n"
+
+
+// 每个连接一个协程：aaccept → tls.aserver → arecv 回显 → 关闭
+async func serve_one(Socket listener, int tag) {
+    var c = await listener.aaccept()
+    if c is Socket => conn {
+        var srv = await tls.aserver(conn, CERT, KEY)
+        if srv is Socket => t {
+            var req = await t.arecv(256)
+            if req is string => rs {
+                t.send("res" + _str(tag) + ":" + rs)
+            }
+            t.close()
+        } else {
+            var _e = tls.lastError()
+            conn.close()
+        }
+    }
+}
+
+async func client_one(int port, int tag): string {
+    var s = await sockets.aconnect("127.0.0.1", port)
+    if s is Socket => conn {
+        var c = await tls.aclient(conn, "example.test", false, "")
+        if c is Socket => t {
+            var msg = "hello-async-" + _str(tag)
+            t.send(msg)
+            var back = await t.arecv(256)
+            t.close()
+            if back is string => bs {
+                return bs
+            }
+            return "ERR:recv"
+        }
+        return "ERR:client:" + tls.lastError()
+    }
+    return "ERR:connect"
+}
+
+func client_thread(any ch, int p) {
+    var s = sockets.connect("127.0.0.1", p)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 3000)
+        if c is Socket => t {
+            t.send("abcd")
+            var _r = t.recv(16)
+            t.close()
+        }
+    }
+    if ch is Channel {
+        var cc = ch
+        cc.send("OK")
+    }
+}
+
+func quiet_client(any ch, int p) {
+    var s = sockets.connect("127.0.0.1", p)
+    if s is Socket => conn {
+        var c = tls.client(conn, "example.test", false, "", 3000)
+        if c is Socket => t {
+            threads.sleep(500)   // 期间服务端应先超时返回
+            t.close()
+        } else {
+            conn.close()
+        }
+    }
+    if ch is Channel {
+        var cc = ch
+        cc.send("OK")
+    }
+}
+
+main() {
+    Socket l = sockets.listen("127.0.0.1", 0)
+    if l == null {
+        print("E listen fail")
+        _exit(1)
+    }
+    int port = l.local_port()
+
+    // ① 3 对异步握手 + arecv 回显
+    serve_one(l, 1)
+    serve_one(l, 2)
+    serve_one(l, 3)
+    var f1 = client_one(port, 1)
+    var f2 = client_one(port, 2)
+    var f3 = client_one(port, 3)
+    asyncs.run()
+    l.close()
+
+    var got1 = ""
+    var got2 = ""
+    var got3 = ""
+    var r1 = asyncs.get_result(f1)
+    var r2 = asyncs.get_result(f2)
+    var r3 = asyncs.get_result(f3)
+    if r1 is string => s1 { got1 = s1 }
+    if r2 is string => s2 { got2 = s2 }
+    if r3 is string => s3 { got3 = s3 }
+    assert_eq(got1, "res1:hello-async-1", "① 异步握手+arecv 回显 1: " + got1)
+    assert_eq(got2, "res2:hello-async-2", "① 异步握手+arecv 回显 2: " + got2)
+    assert_eq(got3, "res3:hello-async-3", "① 异步握手+arecv 回显 3: " + got3)
+
+    // ② sockets.select 感知 SSL 解密缓冲：读 1 字节后 pending>0，内核 fd 无新字节
+    //    select 也必须立即报"可读"
+    Socket l2 = sockets.listen("127.0.0.1", 0)
+    int port2 = l2.local_port()
+    var cw = threads.channel(8)
+    // 子线程客户端：握手后发一条、等关闭
+    var th = threads.start(client_thread, cw, port2)
+    var acc = l2.accept()
+    if acc is Socket => conn2 {
+        var _sni = tls.peekSni(conn2, 3000)
+        var srv = tls.server(conn2, CERT, KEY, 3000)
+        if srv is Socket => st {
+            var first = st.recv(1)
+            assert_eq(first, "a", "② 先读 1 字节")
+            var ready = sockets.select([st], 200)
+            var found = false
+            if ready is Array => ra {
+                for ra to v {
+                    if v is Socket => vs {
+                        if vs.fd() == st.fd() {
+                            found = true
+                        }
+                    }
+                }
+            }
+            assert_eq(found, true, "② pending>0 时 select 应立即报可读")
+            var rest = ""
+            while strings.len(rest) < 3 {
+                var d = st.recv(16)
+                if d is string => ds {
+                    rest = rest + ds
+                } else {
+                    break
+                }
+            }
+            assert_eq(rest, "bcd", "② 缓冲剩余读回")
+            st.close()
+        } else {
+            assert_eq("null", "server", "② tls.server 失败: " + tls.lastError())
+            conn2.close()
+        }
+    }
+    var cliMsg = ""
+    if cw is Channel {
+        var cc = cw
+        var v = cc.receive()
+        if v is string => vs {
+            cliMsg = vs
+        }
+    }
+    th.join()
+    l2.close()
+    assert_eq(cliMsg, "OK", "② 客户端线程正常结束")
+
+    // ③ TLS recv 的 per-call 超时：对端握手后不发数据，150ms 应返回 null
+    Socket l3 = sockets.listen("127.0.0.1", 0)
+    int port3 = l3.local_port()
+    var cw3 = threads.channel(8)
+    var th3 = threads.start(quiet_client, cw3, port3)
+    var acc3 = l3.accept()
+    if acc3 is Socket => qs3 {
+        var _sni3 = tls.peekSni(qs3, 3000)
+        var srv3 = tls.server(qs3, CERT, KEY, 3000)
+        if srv3 is Socket => ts3 {
+            var t0 = times.ms()
+            var r3 = ts3.recv(256, 150)
+            var dt3 = times.ms() - t0
+            var isNull3 = true
+            if r3 is string => _rs3 {
+                isNull3 = false
+            }
+            assert_eq(isNull3, true, "③ TLS recv 超时应返回 null")
+            assert_eq(dt3 >= 110 and dt3 <= 800, true,
+                      "③ TLS recv 超时耗时异常: " + _str(dt3) + "ms")
+            ts3.close()
+        } else {
+            assert_eq("null", "server", "③ tls.server 失败: " + tls.lastError())
+            qs3.close()
+        }
+    }
+    var m3 = ""
+    if cw3 is Channel {
+        var c3 = cw3
+        var v3 = c3.receive()
+        if v3 is string => vs3 {
+            m3 = vs3
+        }
+    }
+    th3.join()
+    l3.close()
+    assert_eq(m3, "OK", "③ 客户端线程正常结束")
+
+    print("TLS ASYNC TESTS PASSED")
+}

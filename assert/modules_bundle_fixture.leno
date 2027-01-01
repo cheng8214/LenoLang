@@ -1,10 +1,19 @@
 // modules_bundle_fixture.leno —— test_modules_load 的被测模块包源码
 import strings
+import files
+import dirs
 import "./modules_bundle_dep.leno" as dep
 
 export const int ANSWER = 42
 
 var hits = 0
+
+// 卸载钩子（2027-01-01）：modules.unload 时会被调用。
+//   往临时目录写标记文件 —— unload 之后模块实例没了，读不到自己的全局状态，
+//   所以用"副作用落在模块外"的方式让测试能验证钩子真的跑过。
+export func _unload() {
+    files.write(dirs.join(_tmpdir(), "leno_unload_hook_ran.txt"), "1")
+}
 
 struct Pair {
     int a = 0

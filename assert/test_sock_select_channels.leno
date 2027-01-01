@@ -1,0 +1,105 @@
+// test_sock_select_channels.leno —— threads.select_channels 与 recv per-call 超时回归（2027-01-01）
+import threads
+import sockets
+import strings
+import times
+
+func send_later(any ch, string msg, int delayMs) {
+    threads.sleep(delayMs)
+    if ch is Channel {
+        var c = ch
+        c.send(msg)
+    }
+}
+
+func quiet_peer(any ch, int port) {
+    // 连上后先什么都不发；400ms 后发一条（验证超时返回后 socket 仍可用）
+    var s = sockets.connect("127.0.0.1", port)
+    if s is Socket => conn {
+        threads.sleep(400)
+        conn.send("late-hi")
+        threads.sleep(100)
+        conn.close()
+    }
+    if ch is Channel {
+        var c = ch
+        c.send("OK")
+    }
+}
+
+main() {
+    // ① 立即就绪：缓冲里已有数据
+    var ch1 = threads.channel(8)
+    var ch2 = threads.channel(8)
+    ch1.send("first")
+    var r1 = threads.select_channels([ch1, ch2], 1000)
+    assert_eq(r1 is Array, true, "① select_channels 应返回数组")
+    if r1 is Array => ra {
+        assert_eq(_str(ra[0]), "0", "① 应选中 ch1（下标 0）")
+        assert_eq(_str(ra[1]), "first", "① 应取到值 first")
+    }
+
+    // ② 等待第二个通道先有数据
+    var ch3 = threads.channel(8)
+    var ch4 = threads.channel(8)
+    var th2 = threads.start(send_later, ch4, "second", 80)
+    var t0 = times.ms()
+    var r2 = threads.select_channels([ch3, ch4], 2000)
+    var dt2 = times.ms() - t0
+    assert_eq(r2 is Array, true, "② select_channels 应等到数据")
+    if r2 is Array => rb {
+        assert_eq(_str(rb[0]), "1", "② 应选中 ch4（下标 1）")
+        assert_eq(_str(rb[1]), "second", "② 应取到值 second")
+    }
+    assert_eq(dt2 >= 60, true, "② 应真的等到了数据到来（" + _str(dt2) + "ms）")
+    th2.join()
+
+    // ③ 超时返回 null
+    var ch5 = threads.channel(8)
+    var t3 = times.ms()
+    var r3 = threads.select_channels([ch5], 120)
+    var _dt3 = times.ms() - t0
+    assert_eq(r3 == null or not (r3 is Array), true, "③ 超时应返回 null")
+    var dt3b = times.ms() - t3
+    assert_eq(dt3b >= 90, true, "③ 超时耗时应 >= 90ms（实际 " + _str(dt3b) + "ms）")
+
+    // ④ recv 的 per-call 超时：明文 socket
+    Socket l = sockets.listen("127.0.0.1", 0)
+    int port = l.local_port()
+    var ch6 = threads.channel(8)
+    var th4 = threads.start(quiet_peer, ch6, port)
+    var acc = l.accept()
+    if acc is Socket => conn {
+        var t4 = times.ms()
+        var r4 = conn.recv(256, 150)
+        var dt4 = times.ms() - t4
+        var isNull4 = true
+        if r4 is string => _rs4 {
+            isNull4 = false
+        }
+        assert_eq(isNull4, true, "④ 明文 recv 超时应返回 null")
+        assert_eq(dt4 >= 110 and dt4 <= 800, true,
+                  "④ 明文 recv 超时耗时异常: " + _str(dt4) + "ms")
+        // 超时返回后 socket 仍可用：等对端 400ms 时发来的那条
+        var r5 = conn.recv(256, 1000)
+        if r5 is string => rs5 {
+            assert_eq(rs5, "late-hi", "④ 超时后 recv 仍正常")
+        } else {
+            assert_eq("null", "late-hi", "④ 超时后 recv 没拿到数据")
+        }
+        conn.close()
+    }
+    var m6 = ""
+    if ch6 is Channel {
+        var c6 = ch6
+        var v6 = c6.receive()
+        if v6 is string => vs6 {
+            m6 = vs6
+        }
+    }
+    th4.join()
+    l.close()
+    assert_eq(m6, "OK", "④ 客户端线程正常结束")
+
+    print("SELECT CHANNELS TESTS PASSED")
+}

@@ -213,6 +213,53 @@ static Value channel_method_try_receive(int argc, Value* args) {
     return channel_try_receive(channel);
 }
 
+// threads.select_channels(channels[, timeoutMs]) -> [index, value]|null  ★ 2027-01-01
+//   多通道等待：哪个通道先有数据就返回 [该通道下标, 值]；超时返回 null。
+//   timeoutMs <= 0 / 未传 = 无限等待。轮询实现（1ms 步进）：通道本身没有跨通道的
+//   等待原语，先给"能用"的版本；等待大量通道时优先把数据面收敛到更少的通道。
+//   ⚠ 通道里传来的 null 值会被当成"还没数据"跳过（try_receive 用 null 表示空）
+static Value threads_select_channels(int argc, Value* args) {
+    if (argc < 1 || !val_is_obj(args[0]) || val_as_obj(args[0])->type != OBJ_ARRAY) {
+        native_throw_error("threads.select_channels(channels[, timeoutMs])：第 1 个参数需要 Array[Channel]");
+        return val_null();
+    }
+    ObjArray* arr = (ObjArray*)val_as_obj(args[0]);
+    if (arr->count == 0) {
+        native_throw_error("threads.select_channels：通道列表不能为空");
+        return val_null();
+    }
+    for (int i = 0; i < arr->count; i++) {
+        if (!val_is_obj(arr->elements[i]) || val_as_obj(arr->elements[i])->type != OBJ_CHANNEL) {
+            native_throw_error("threads.select_channels：通道列表里混入了非 Channel 项");
+            return val_null();
+        }
+    }
+    int timeout_ms = (argc >= 2 && val_is_int(args[1])) ? (int)val_as_int(args[1]) : 0;
+    uint64_t deadline = timeout_ms > 0 ? platform_current_time_ms() + (uint64_t)timeout_ms : 0;
+    for (;;) {
+        for (int i = 0; i < arr->count; i++) {
+            ObjChannel* ch = (ObjChannel*)val_as_obj(arr->elements[i]);
+            Value v = channel_try_receive(ch);
+            if (!val_is_null(v)) {
+                ObjArray* out = (ObjArray*)gc_alloc(sizeof(ObjArray), OBJ_ARRAY);
+                if (!out) return val_null();
+                out->count = 2;
+                out->capacity = 2;
+                out->elements = (Value*)malloc(sizeof(Value) * 2);
+                if (!out->elements) return val_null();
+                out->elements[0] = val_int(i);
+                out->elements[1] = v;
+                gc_write_barrier((Object*)out, v);
+                return val_obj((Object*)out);
+            }
+        }
+        if (timeout_ms > 0 && platform_current_time_ms() >= deadline) {
+            return val_null();
+        }
+        platform_sleep_ms(1);
+    }
+}
+
 static Value channel_method_is_closed(int argc, Value* args) {
     (void)argc;
     ObjChannel* channel = (ObjChannel*)val_as_obj(args[0]);
@@ -846,6 +893,10 @@ native_register_module_method("threads", "channel", threads_channel, &NATIVE_T_C
     TypeKind sleep_params[] = {TYPE_INT};
     // 返回 `null`（v3.2.6）：实现就是 `return val_null()`（睡完不产生值）⇒ 别再说它是 any。
     native_register_module_method("threads", "sleep", threads_sleep, &NATIVE_T_NULL, NATIVE_FIXED(sleep_params));
+
+    // select_channels（2027-01-01）：多通道等待，返回 [index, value]|null
+    TypeKind selch_params[] = {TYPE_ARRAY, TYPE_INT};
+    native_register_module_method("threads", "select_channels", threads_select_channels, &NATIVE_T_ARR_ANY, NATIVE_VARARG(1, 2, 2, selch_params, TYPE_INT));
 
     // current_id() -> int（TH11）：当前 OS 线程 id（诊断/日志）
     native_register_module_method("threads", "current_id", threads_current_id, &NATIVE_T_INT, NATIVE_FIXED_NONE(0));
