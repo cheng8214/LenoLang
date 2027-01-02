@@ -36,7 +36,7 @@ import "sdl_opts.leno" as dochk    // 选项对账：不认识的键会报一行
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.(SystemCursor, SDL_Rect, SDL_FRect, sdl3)
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible, ContextMenuHost)
 import "sdl_layout.leno" as lay    // 内容控件的窗口句柄下发（passWindowHandle ✓）
 import "sdl_image.leno" as img
 import "sdl_tooltip.leno" as tip
@@ -63,7 +63,7 @@ struct BadgeSpec {
     float fSize = 0.0           // 上面那个字体对应的字号
 }
 
-export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
+export struct Card impl Widget, HitTest, Themeable, Tickable, Visible, ContextMenuHost {
     // ★ 2026-11-27：转发每帧推进给内容控件（卡片里可能放表格/列表）
     func tick(float dt): bool {
         var c = _content
@@ -436,7 +436,10 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
     }
 
     func set_enabled(bool e) { enabled = e }
-    func set_visible(bool v) { visible = v }
+    func set_visible(bool v) {
+        visible = v
+        if not v { close_context_menu() }
+    }
     func is_visible(): bool { return visible }
     func on_click(func():void cb) { onClick = cb }
 
@@ -468,6 +471,10 @@ export struct Card impl Widget, HitTest, Themeable, Tickable, Visible {
     func clearContextItems() {
         if ctxMenu != null and ctxMenuH >= 0 { ctxMenu.clearContextItems(ctxMenuH) }
     }
+    func close_context_menu() {
+        if ctxMenu != null and ctxMenu.isOpen() { ctxMenu.close(); core.markFrameRedraw() }
+    }
+
     func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_menu_handle(): int { return ctxMenuH }
     func is_context_menu_open(): bool { return ctxMenu != null and ctxMenu.isOpen() }

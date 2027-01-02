@@ -24,7 +24,7 @@ import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核�
 import "sdl_animator.leno" as ani; use ani.Tween         // 滚动条折叠/展开渐变 ✓
 import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_core.leno" as core
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, Visible, ContextMenuHost)
 import "sdl_opts.leno" as dochk
 import "sdl_theme.leno" as theme; use theme.Color
 import maths          // 滚动夹取 / 行列号夹取（2026-11-01 起统一走 maths.clamp(i)）
@@ -149,7 +149,17 @@ export struct VirtualGrid impl Widget, HitTest, Tickable, Visible {
     func get_overscroll_y(): float { return phys.overY }
     func is_scrolling(): bool { return phys.is_moving() }
 
-    func set_visible(bool v) { visible = v }
+    func set_visible(bool v) {
+        visible = v
+        if not v {
+            // 卡片自带右键菜单（cover_wall 用）—— 网格隐藏后子卡片不再收到事件，菜单必须先收起 ✓
+            for cells.len() to k {
+                var cw = cells[k]
+                if cw is ContextMenuHost => ch { ch.close_context_menu() }
+            }
+            core.markFrameRedraw()
+        }
+    }
     func is_visible(): bool { return visible }
     // ★ 2026-10-29 反哺：原来只有 visible、没有 enabled ⇒ 加载中想"显示占位但禁止点"
     //   做不到（只能藏起来，卡片会闪 ✗）。补成与其它控件一致 ✓

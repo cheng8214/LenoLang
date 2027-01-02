@@ -12,11 +12,13 @@
 //
 // 用法： ./build/leno.exe build/leno_module/LenoSDL3/test/test_popup_lifecycle.leno
 import "SDL3" as SDL3
-use SDL3.(Event, Renderer, Window, ComboBox, MenuBar, TitleBar, VBox, Edit)
+use SDL3.(Event, Renderer, Window, ComboBox, MenuBar, TitleBar, VBox, Edit, Table, Card, VirtualGrid)
 import "../lib/sdl_menu.leno" as menulib
 import "../lib/sdl_layer.leno" as lyr
 
 int gFail = 0
+VirtualGrid gVg
+Card? gCard = null
 
 func check(bool cond, string what) {
     if cond { print("[PASS] " + what + "\n") }
@@ -25,7 +27,7 @@ func check(bool cond, string what) {
 
 func run_checks(Window win) {
     int base = lyr.layer_count()
-    check(base == 0 and lyr.open_layer_count() == 0, "初始无残留弹层（层数 " + _str(base) + "）")
+    check(lyr.open_layer_count() == 0, "初始无展开中的弹层（已注册层 " + _str(base) + " 个均未打开）")
 
     // ① ComboBox：隐藏/禁用/销毁都立即收起并摘层
     ComboBox cb = win.addComboBox({x: 20, y: 40, w: 200, h: 30, items: ["甲", "乙", "丙"]})
@@ -98,6 +100,39 @@ func run_checks(Window win) {
         check(false, "⑤ 取不到 Edit 的内嵌菜单")
     }
 
+    // ⑥ 宿主控件 set_visible(false) ⇒ 内嵌右键菜单立即收起（2027-01-02：列表切"封面/表格"时菜单卡住）
+    Table tbl = win.addTable({x: 20, y: 220, w: 280, h: 100, headers: ["A"], rows: [["x"]]})
+    tbl.addContextItem({label: "项", id: "a"})
+    var tcm = tbl.get_context_menu()
+    if tcm is MenuBar => m {
+        m.openContext(tbl.get_context_menu_handle(), 60.0, 240.0)
+        check(m.isOpen() and lyr.open_layer_count() == 1, "⑥ Table 右键菜单打开")
+        tbl.set_visible(false)
+        check(not m.isOpen() and lyr.open_layer_count() == 0, "⑥ Table.set_visible(false) 收起右键菜单")
+    } else { check(false, "⑥ 取不到 Table 内嵌菜单") }
+
+    Card card = SDL3.createCard({x: 330, y: 220, w: 120, h: 80, title: "c"})
+    card.addContextItem({label: "项", id: "a"})
+    var ccm = card.get_context_menu()
+    if ccm is MenuBar => m {
+        m.openContext(card.get_context_menu_handle(), 350.0, 240.0)
+        check(m.isOpen(), "⑥ Card 右键菜单打开")
+        card.set_visible(false)
+        check(not m.isOpen() and lyr.open_layer_count() == 0, "⑥ Card.set_visible(false) 收起右键菜单")
+    } else { check(false, "⑥ 取不到 Card 内嵌菜单") }
+
+    // ⑦ VirtualGrid 隐藏 ⇒ 子卡片的右键菜单也收起（卡片墙切"表格"时同一路径）
+    var gcv = gCard
+    if gcv is Card => gc {
+        var gcm = gc.get_context_menu()
+        if gcm is MenuBar => m {
+            m.openContext(gc.get_context_menu_handle(), 60.0, 160.0)
+            check(m.isOpen(), "⑦ 卡片墙卡片右键菜单打开")
+            gVg.set_visible(false)
+            check(not m.isOpen() and lyr.open_layer_count() == 0, "⑦ VirtualGrid.set_visible(false) 收起子卡片菜单")
+        } else { check(false, "⑦ 取不到 VirtualGrid 子卡片菜单") }
+    } else { check(false, "⑦ VirtualGrid 未构建卡片") }
+
     print(if gFail == 0 then "[RESULT] 全部通过 ✓\n" else "[RESULT] 失败 " + _str(gFail) + " 项 ✗\n")
 }
 
@@ -111,6 +146,14 @@ main() {
         print("[FAIL] 建窗口失败: " + SDL3.getError() + "\n")
         return
     }
+    gVg = SDL3.createVirtualGrid({x: 20, y: 120, w: 240, h: 100, item_w: 240, item_h: 100, count: 1})
+    gVg.set_builder(func(int i): any {
+        Card gc0 = SDL3.createCard({w: 240, h: 100, title: "g"})
+        gc0.addContextItem({label: "项", id: "g"})
+        gCard = gc0
+        return gc0
+    })
+    win.add(gVg)
     win.addTimerOnce(150, func() {
         run_checks(win)
         SDL3.requestExit()

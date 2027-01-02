@@ -24,7 +24,7 @@ import "sdl_renderer.leno" as ren; use ren.Renderer
 import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor; use core.SDL_Rect; use core.sdl3
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav, Visible)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav, Visible, ContextMenuHost)
 import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核（与 ScrollView/Table 共用 ✓）
 import "sdl_animator.leno" as ani; use ani.Tween         // 悬停行渐变 ✓
 import "sdl_tooltip.leno" as tip
@@ -67,7 +67,7 @@ string imageExpanded = ""  // 展开状态图标（空 = 用 image）
     int _parent = -1
 }
 
-export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
+export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible, ContextMenuHost {
     float x = 0.0, y = 0.0, w = 200.0, h = 200.0
     pri int nextId = 1
     // ===== 规范状态：嵌套树（唯一数据源）=====
@@ -529,7 +529,10 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         scroll = 0.0; phys.kill(); hover = -1; sel = -1; sel2 = []; flatDirty = true; flatten()
     }
     func set_enabled(bool e) { enabled = e }
-    func set_visible(bool v) { visible = v }
+    func set_visible(bool v) {
+        visible = v
+        if not v { close_context_menu() }
+    }
     func is_visible(): bool { return visible }
     func set_font_size(float s) { _fontSize = s; if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null }
     func set_scroll(float p) { phys.kill(); scroll = p; clamp_scroll() }
@@ -930,6 +933,10 @@ export struct TreeView impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         ctxMenu?.setWindowHandle(hwnd)
         _edit?.set_window(hwnd)          // 内嵌 Edit 的 IME 候选框定位也要窗口句柄
     }
+    func close_context_menu() {
+        if ctxMenu != null and ctxMenu.isOpen() { ctxMenu.close(); core.markFrameRedraw() }
+    }
+
     func get_context_menu(): MenuBar? { return ctxMenu }
     func get_context_handle(): int { return ctxHandle }
     func set_context_menu_enabled(bool en) { ctxMenuEnabled = en }

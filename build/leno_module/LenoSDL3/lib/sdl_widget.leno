@@ -63,6 +63,13 @@ export face Focusable {
     func focus_target(): Widget
 }
 
+// ★ 2027-01-02 反哺：带右键上下文菜单的**宿主控件**统一出口 —— 隐藏 / 切页 / 容器回收时
+//   由持有者调 `close_context_menu()`（不关的话菜单层还画着、宿主却收不到事件 ⇒ 点不动也关不掉）。
+//   可选 face：不实现的控件零影响。
+export face ContextMenuHost {
+    func close_context_menu()
+}
+
 // ★ 2026-12-19 反哺（LenoIDE AI 对话列表控件多时整页卡）：
 //   滚动容器的**渲染视口裁剪**。此前 ScrollView 只 pushClipRect 裁像素，内容树里**每个**
 //   控件（完全在视口外的几百个动作行/Label 也算）仍要逐个走 relayout + render 发绘制调用；

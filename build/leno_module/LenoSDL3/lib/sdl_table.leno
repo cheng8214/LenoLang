@@ -21,7 +21,7 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.SystemCursor; use core.SDL_Rect
 use core.sdl3        // 2026-10-13：图标缓存回收要调 SDL_DestroyTexture ⇒ 得先能命名 clib ✓
-import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav, Visible)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, Tickable, HitTest, KeyNav, Visible, ContextMenuHost)
 import "sdl_scrollphys.leno" as sph; use sph.ScrollPhys   // 物理滚动内核（与 ScrollView 共用 ✓）
 import "sdl_animator.leno" as ani; use ani.Tween         // 悬停行渐变 ✓
 import "sdl_edit.leno" as edt; use edt.Edit
@@ -39,7 +39,7 @@ import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
 
 
-export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
+export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible, ContextMenuHost {
     float x = 0.0, y = 0.0, w = 360.0, h = 240.0
     Array[string] _headers = []
     Array[float] _colW = []
@@ -1286,7 +1286,12 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     func get_text_color(): Color   { return txtColor }
     func get_zebra_color(): Color  { return zebColor }
     func get_header_text_color(): Color { return hdrTxtColor }
-    func set_visible(bool v) { visible = v }
+    func set_visible(bool v) {
+        visible = v
+        // ★ 契约 ③（2027-01-02）：隐藏宿主必须收起它的右键菜单 —— 否则隐藏后事件不再投给表格，
+        //   菜单留在弹层栈里既画着又点不动（切"封面/表格"看法时实测）
+        if not v { close_context_menu() }
+    }
     func set_resizable(bool r) { _resizable = r }
     func is_visible(): bool { return visible }
     func set_tip(string t) { _tip = t }
@@ -1514,6 +1519,10 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     // 按 id 动态启用/禁用某个上下文菜单项（供调用方按当前状态刷新）
     func setContextItemEnabled(string id, bool en) {
         if ctxMenu != null and ctxMenuH >= 0 { ctxMenu.setContextItemEnabled(ctxMenuH, id, en) }
+    }
+    // 关闭内嵌右键菜单（宿主隐藏 / 切页时自动调；也可手动调）
+    func close_context_menu() {
+        if ctxMenu != null and ctxMenu.isOpen() { ctxMenu.close(); core.markFrameRedraw() }
     }
     // 返回内嵌上下文菜单（MenuBar），应用可经 addContextItem 等进一步扩展或挂子菜单
     func get_context_menu(): MenuBar? { return ctxMenu }

@@ -6,7 +6,7 @@ import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_event.leno" as evt; use evt.Event
 import "sdl_core.leno" as core; use core.Scancode
 use core.sdl3
-import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav, Visible)
+import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, KeyNav, Visible, ContextMenuHost)
 import "sdl_tooltip.leno" as tip
 import "sdl_theme.leno" as theme
 import "sdl_edit_color.leno" as sw
@@ -96,7 +96,7 @@ export struct EditDecoration {
 var WORD_PUNCT_CP = ".,!?:;()[]\"'：。，！？（）【】；".to_codepoints()
 
 
-export struct Edit impl Widget, HitTest, KeyNav, Themeable, Visible {
+export struct Edit impl Widget, HitTest, KeyNav, Themeable, Visible, ContextMenuHost {
     // 显式初值：空串（不是 null）—— 消 [字段未初始化] 警告，且与「未输入的编辑框」
     // 语义一致（读取 text 得到 "" 而不是 null）
     string text = ""
@@ -1598,7 +1598,10 @@ _drawBorder = opts.get("border", true)
     func set_placeholder(string p) { placeholder = p }
     func set_tip(string t) { _tip = t }
     func set_enabled(bool e) { enabled = e }
-    func set_visible(bool v) { visible = v }
+    func set_visible(bool v) {
+        visible = v
+        if not v { close_context_menu() }
+    }
     func is_visible(): bool { return visible }
     func set_window(Ptr[u8] hwnd) {
         self.hwnd = hwnd                 // 形参遮蔽字段 ⇒ 必须显式 self.
@@ -1608,6 +1611,10 @@ _drawBorder = opts.get("border", true)
     func set_window_size(int ww, int hh) {
         winW = ww; winH = hh
         ctxMenu?.setWindowSize(ww, hh)
+    }
+    // 关闭内嵌右键菜单（宿主隐藏 / 切页时自动调；也可手动调）
+    func close_context_menu() {
+        if ctxMenu != null and ctxMenu.isOpen() { ctxMenu.close(); core.markFrameRedraw() }
     }
     // 返回内嵌上下文菜单（MenuBar），应用可经 addContextItem 等扩展菜单项
     func get_context_menu(): MenuBar? { return ctxMenu }
