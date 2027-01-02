@@ -16,8 +16,11 @@ clib curlwrap {
     i32 l3_curl_setopt_double(Ptr h, i32 o, f64 v)
     i32 l3_curl_getinfo_ptr(Ptr h, i32 o, Ptr v)
 }
-curlwrap g_wrap = null
-bool g_wrap_tried = false
+// ★ 2027-01-02（LenoMusic PR #78 反哺）：这两个 clib 缓存及 tried 标志必须每线程一份 ——
+//   搜索/下载都在子线程发请求；全线程共享时子线程首次写入被 VM 拒绝 ⇒
+//   wrap()/collect() 拿不到 macOS 原生收包函数 ⇒ 下载得到空文件（与 g_lib 同坑 ✓）
+thread_local curlwrap g_wrap = null
+thread_local bool g_wrap_tried = false
 func wrap(): curlwrap {
     if g_wrap != null or g_wrap_tried { return g_wrap }
     g_wrap_tried = true
@@ -34,8 +37,8 @@ clib curlcollect {
     i32 l3_curl_last_body(Ptr out, i32 cap)
     i32 l3_curl_last_headers(Ptr out, i32 cap)
 }
-curlcollect g_collect = null
-bool g_collect_tried = false
+thread_local curlcollect g_collect = null
+thread_local bool g_collect_tried = false
 func collect(): curlcollect {
     if g_collect != null or g_collect_tried { return g_collect }
     g_collect_tried = true
