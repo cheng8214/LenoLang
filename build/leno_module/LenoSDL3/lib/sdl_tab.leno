@@ -113,6 +113,16 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     pri Color actTxtColor = #FFFFFFFF  // 激活文字色（强调底上的字 ⇒ 默认 txtOnAccent，深强调色也看得清 ✓）
     pri Color accColor = #50A0F5FF     // 激活标签下划线
     pri Color brdColor = #5A5F6EFF     // 边框色
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：opts/setter 显式指定的颜色在 applyTheme 下保持不动
+    //   （应用想把页签配色融进自己的主题时不必每次换肤重新 set 一遍）
+    pri bool bgPinned = false
+    pri bool barPinned = false
+    pri bool tabPinned = false
+    pri bool actPinned = false
+    pri bool txtPinned = false
+    pri bool actTxtPinned = false
+    pri bool accPinned = false
+    pri bool brdPinned = false
     pri int cursor = SystemCursor.POINTER
     bool enabled = true, visible = true
     pri func(int):void onChange
@@ -250,20 +260,20 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
         fontStyle = opts.get("font_style", 0)
 
         // 颜色：opts 未传则保持默认值
-        if opts.get("bg_color") is Color => t { bgColor = t }
-        if opts.get("border_color") is Color => t { brdColor = t }
-        if opts.get("active_color") is Color => t { actColor = t }
-        if opts.get("accent_color") is Color => t { accColor = t }
+        if opts.get("bg_color") is Color => t { bgColor = t; bgPinned = true }
+        if opts.get("border_color") is Color => t { brdColor = t; brdPinned = true }
+        if opts.get("active_color") is Color => t { actColor = t; actPinned = true }
+        if opts.get("accent_color") is Color => t { accColor = t; accPinned = true }
         // ★ 2026-10-13 补：**标签栏底 / 非激活标签底 / 两种文字色**以前**只能跟主题** ✗ ——
         //   应用想把页签融进自己的配色（暗色内容区 + 橙色下划线）时做不到，只能顶着主题那套灰条
         //   （海报墙实测："列表"那排看着像外挂进来的一块 ✗）⇒ 一并暴露成 opts ✓
-        if opts.get("bar_color") is Color => t { barColor = t }
-        if opts.get("tab_color") is Color => t { tabColor = t }
+        if opts.get("bar_color") is Color => t { barColor = t; barPinned = true }
+        if opts.get("tab_color") is Color => t { tabColor = t; tabPinned = true }
         tabRadius = opts.get("tab_radius", 8.0)
         if tabRadius < 0.0 { tabRadius = 0.0 }
         showUnderline = opts.get("underline", true)
-        if opts.get("text_color") is Color => t { txtColor = t }
-        if opts.get("active_text_color") is Color => t { actTxtColor = t }
+        if opts.get("text_color") is Color => t { txtColor = t; txtPinned = true }
+        if opts.get("active_text_color") is Color => t { actTxtColor = t; actTxtPinned = true }
 
         cursor = opts.get("cursor", SystemCursor.POINTER)
         hover = -1   // 重置悬停标签（二次 set 时归零）
@@ -391,6 +401,21 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
         return _tabBadges[idx]
     }
     func set_badge_color(Color bg, Color fg) { badgeBgColor = bg; badgeTxtColor = fg; core.markFrameRedraw() }
+    // ★ 2027-01-02 反哺：显式配色/样式 setter（setter 后 applyTheme 不再冲掉显式颜色）
+    func set_bg_color(Color c)          { bgColor = c; bgPinned = true; core.markFrameRedraw() }
+    func set_bar_color(Color c)         { barColor = c; barPinned = true; core.markFrameRedraw() }
+    func set_tab_color(Color c)         { tabColor = c; tabPinned = true; core.markFrameRedraw() }
+    func set_active_color(Color c)      { actColor = c; actPinned = true; core.markFrameRedraw() }
+    func set_text_color(Color c)        { txtColor = c; txtPinned = true; core.markFrameRedraw() }
+    func set_active_text_color(Color c) { actTxtColor = c; actTxtPinned = true; core.markFrameRedraw() }
+    func set_accent_color(Color c)      { accColor = c; accPinned = true; core.markFrameRedraw() }
+    func set_border_color(Color c)      { brdColor = c; brdPinned = true; core.markFrameRedraw() }
+    func set_tab_radius(float r)        { tabRadius = if r < 0.0 then 0.0 else r; core.markFrameRedraw() }
+    func set_underline(bool b)          { showUnderline = b; core.markFrameRedraw() }
+    func set_draw_border(bool b)        { _drawBorder = b; core.markFrameRedraw() }
+    func get_bg_color(): Color          { return bgColor }
+    func get_active_color(): Color      { return actColor }
+    func get_active_text_color(): Color { return actTxtColor }
     // 从某页移除子控件
     func removeFromPage(int page, Widget c) {
         if page < 0 or page >= pages.len() { return }
@@ -1114,14 +1139,14 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     //   ★ 2026-10-13 补：原来只刷了**标签栏自己** ⇒ 页里的控件切主题后仍是旧色 ✗
     //     现在把每页的**布局容器**交给递归出口下钻 ✓（类型表仍然只在 sdl_window 一处 ✓）
     func applyTheme(Theme t) {
-        bgColor = t.bg
-        barColor = #00000000      // ★ 同上：不再跟随主题（浅色=纯白），默认透明 ✓
-        tabColor = t.bgAlt
-        actColor = t.accent
-        txtColor = t.txtDim
-        actTxtColor = t.txtOnAccent
-        accColor = t.accentBright
-        brdColor = t.border
+        if not bgPinned { bgColor = t.bg }
+        if not barPinned { barColor = #00000000 }      // ★ 同上：不再跟随主题（浅色=纯白），默认透明 ✓
+        if not tabPinned { tabColor = t.bgAlt }
+        if not actPinned { actColor = t.accent }
+        if not txtPinned { txtColor = t.txtDim }
+        if not actTxtPinned { actTxtColor = t.txtOnAccent }
+        if not accPinned { accColor = t.accentBright }
+        if not brdPinned { brdColor = t.border }
         for _pageLayouts.len() to pi { lay.applyThemeChild(_pageLayouts[pi], t) }
         core.markFrameRedraw()
     }

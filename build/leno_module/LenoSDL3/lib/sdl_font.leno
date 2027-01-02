@@ -1115,3 +1115,18 @@ export func createTextTextureShaded(Ptr[u8] renderer, Font font, string text, in
     if surface == null { return new TextTexture() }
     TextTexture tex = new TextTexture(); tex.createFromSurfaceW(renderer, surface); return tex
 }
+
+// ★ 2027-01-02 反哺（LenoMusic 新界面）：通用"放不下就加省略号"文本裁剪
+//   （按字符逐次减一测宽；与 Label 的截断口径一致，供自绘控件/画布用）
+export func fit_text(Font f, string s, float maxW): string {
+    var[float, float](w0, _h0) = f.measureString(s)
+    if w0 <= maxW { return s }
+    int n = s.len()
+    while n > 1 {
+        n = n - 1
+        string t = s.slice(0, n - 1) + "…"
+        var[float, float](w1, _h1) = f.measureString(t)
+        if w1 <= maxW { return t }
+    }
+    return "…"
+}

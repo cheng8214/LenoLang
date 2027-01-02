@@ -49,17 +49,8 @@ func text_h(Font f): float {
     var[float, float](_w, h) = f.measureString("汉")
     return h
 }
-// 放不下就截断加省略号
-export func fit(Font f, string s, float w): string {
-    if text_w(f, s) <= w { return s }
-    int n = s.len()
-    while n > 1 {
-        n = n - 1
-        string t = s.slice(0, n - 1) + "…"
-        if text_w(f, t) <= w { return t }
-    }
-    return "…"
-}
+// 放不下就截断加省略号（走 sdl_font.fit_text，与框架其它控件同口径）
+export func fit(Font f, string s, float w): string { return fnt.fit_text(f, s, w) }
 func is_dark(Theme t): bool { return t.name == "dark" }
 // 比底色深 / 浅一点的填充（跟着主题明暗走）
 func tint(Theme t, int a): Color { return theme.withAlpha(t.txt, a) }

@@ -789,6 +789,7 @@ export func createFontAuto(float s): Font    { return fnt.createFontAuto(s) }
 // 避免共享字体被任一持有方直接 close 误关。控件内部统一使用此组 API。
 export func acquireFont(string p, float s): Font    { return fnt.acquireFont(p, s) }
 export func acquireFontAuto(float s): Font         { return fnt.acquireFontAuto(s) }
+export func fitText(Font f, string s, float maxW): string { return fnt.fit_text(f, s, maxW) }
 export func releaseFont(Font f)                     { fnt.releaseFont(f) }
 // ★ 2026-12-02：全局 UI 字号缩放（0.8–1.2；控件按各自 font_size 请求，这里统一乘系数）
 export func setUIFontScale(float s)                 { fnt.set_ui_font_scale(s) }

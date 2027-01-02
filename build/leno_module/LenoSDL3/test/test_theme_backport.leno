@@ -7,7 +7,7 @@
 //   ④ Edit border_on_focus 选项（默认闭）可正常构建
 import "SDL3" as SDL3
 import "../lib/sdl_nav_island.leno" as navi
-use SDL3.(Canvas, ComboBox, Table, Edit)
+use SDL3.(Canvas, ComboBox, Table, Edit, TabControl)
 
 int gFail = 0
 func check(bool cond, string what) {
@@ -65,6 +65,19 @@ main() {
     nav.animate()
     nav.set_badge_colors(#E0C95AFF, #1D1A08FF)
     check(nav.view != null, "sdl_nav_island 可构建与设置")
+
+    // ⑥ TabControl：显式配色在 applyTheme 下保持
+    TabControl tab = SDL3.createTabControl({tabs: ["A", "B"]})
+    tab.set_bg_color(#112233FF)
+    tab.set_active_color(#445566FF)
+    tab.set_active_text_color(#778899FF)
+    tab.applyTheme(SDL3.lightTheme())
+    check(tab.get_bg_color() == #112233FF, "TabControl set_bg_color 后 applyTheme 保持")
+    check(tab.get_active_color() == #445566FF, "TabControl set_active_color 后 applyTheme 保持")
+    check(tab.get_active_text_color() == #778899FF, "TabControl set_active_text_color 后 applyTheme 保持")
+
+    // ⑦ sdl_font.fit_text：放得下原样返回
+    check(SDL3.fitText(SDL3.acquireFontAuto(13.0), "abc", 1000.0) == "abc", "fitText 放得下不截断")
 
     if gFail > 0 {
         print("[RESULT] " + _str(gFail) + " FAILED\n")
