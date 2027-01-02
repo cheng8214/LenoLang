@@ -180,7 +180,9 @@ func _widget_opts(Dict d): Dict[string, any] {
         string k = _str(kk)
         if k == "type" or k == "w" or k == "h" or k == "children" or k == "on" or k == "id" { continue }
         // ⚠ "type" 在 .ui 里已经被"控件类型"占用了 ⇒ 按钮样式写 "style": "primary"
-        if k == "style" { o.set("type", _str(d.get(k, ""))); continue }
+        // ★ 2027-01-02：仅 Button 把 style 映射成 type；其它控件（CheckBox/ComboBox/SpinBox 的
+        //   原生样式 switch/chip/segmented/stepper）的 style 走普通 widget 键原样传给 set() ✓
+        if k == "style" and typ == "Button" { o.set("type", _str(d.get(k, ""))); continue }
         string scope = sch.key_scope(typ, k)
         if scope != "widget" and scope != "both" { continue }   // layout/data/meta/size 都不进 create
         string kind = sch.typed_kind(typ, k)

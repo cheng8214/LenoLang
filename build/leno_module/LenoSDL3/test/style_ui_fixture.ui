@@ -1,0 +1,9 @@
+{"title": "style fixture", "w": 420, "h": 260, "children": [
+  {"id": "rootVb", "type": "VBox", "grow": 1, "shrink": 1, "children": [
+    {"id": "ckA", "type": "CheckBox", "text": "开关", "style": "switch", "visible": true, "grow": 1, "h": 52},
+    {"id": "ckB", "type": "CheckBox", "text": "片", "style": "chip", "h": 34},
+    {"id": "cbA", "type": "ComboBox", "items": ["a", "b"], "style": "segmented", "h": 36},
+    {"id": "spA", "type": "SpinBox", "min": 1, "max": 9, "step": 1, "style": "stepper", "h": 36},
+    {"id": "btnA", "type": "Button", "text": "主按钮", "style": "primary", "h": 36}
+  ]}
+]}

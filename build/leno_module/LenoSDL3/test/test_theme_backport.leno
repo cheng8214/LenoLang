@@ -8,7 +8,7 @@
 import "SDL3" as SDL3
 import "../lib/sdl_nav_island.leno" as navi
 import "../lib/sdl_theme.leno" as thm
-use SDL3.(Canvas, ComboBox, Table, Edit, TabControl)
+use SDL3.(Canvas, ComboBox, Table, Edit, TabControl, CheckBox, SpinBox, Button)
 
 int gFail = 0
 func check(bool cond, string what) {
@@ -97,6 +97,63 @@ main() {
     SDL3.setTipWrapWidth(300.0)
     SDL3.setTipWrapWidth(0.0)
     check(true, "setTipWrapWidth 可调用")
+
+    // ⑩ 原生控件样式（2027-01-02 反哺）：默认老样式不变，显式 style 生效
+    CheckBox ck0 = SDL3.createCheckBox({text: "a"})
+    check(ck0.get_style() == "checkbox", "CheckBox 默认样式 checkbox")
+    float ck0w = ck0.get_w()
+    ck0.set_size(200.0, 50.0)
+    check(ck0.get_w() == ck0w, "CheckBox 默认样式仍自量（set_size 不收）")
+    CheckBox cks = SDL3.createCheckBox({text: "开关", style: "switch"})
+    check(cks.get_style() == "switch", "CheckBox style=switch")
+    cks.set_size(300.0, 52.0)
+    check(cks.get_w() == 300.0 and cks.get_h() == 52.0, "CheckBox switch 接收布局尺寸")
+    cks.set_checked(true)
+    check(cks.is_checked(), "CheckBox switch 状态可切换")
+    CheckBox ckc = SDL3.createCheckBox({text: "片", style: "chip"})
+    check(ckc.get_style() == "chip", "CheckBox style=chip")
+    ckc.set_size(78.0, 34.0)
+    check(ckc.get_w() == 78.0 and ckc.get_h() == 34.0, "CheckBox chip 接收布局尺寸")
+    CheckBox ckx = SDL3.createCheckBox({style: "bogus"})
+    check(ckx.get_style() == "checkbox", "CheckBox 未知 style 回落默认")
+
+    ComboBox cbd = SDL3.createComboBox({items: ["a", "b"]})
+    check(cbd.get_style() == "dropdown", "ComboBox 默认样式 dropdown")
+    ComboBox cbs = SDL3.createComboBox({items: ["双语", "原文", "译文"], style: "segmented"})
+    check(cbs.get_style() == "segmented", "ComboBox style=segmented")
+    cbs.set_size(216.0, 36.0)
+    cbs.set_selected(2)
+    check(cbs.get_selected() == 2, "ComboBox segmented 可选段")
+    check(not cbs.isOpen(), "ComboBox segmented 不弹下拉")
+    cbs.activate()
+    check(not cbs.isOpen(), "ComboBox segmented activate 不弹下拉")
+    ComboBox cbx = SDL3.createComboBox({style: "bogus"})
+    check(cbx.get_style() == "dropdown", "ComboBox 未知 style 回落默认")
+
+    SpinBox sp0 = SDL3.createSpinBox({min: 1, max: 16, value: 4})
+    check(sp0.get_style() == "default", "SpinBox 默认样式 default")
+    SpinBox sps = SDL3.createSpinBox({min: 1, max: 16, value: 4, step: 1, style: "stepper"})
+    check(sps.get_style() == "stepper", "SpinBox style=stepper")
+    sps.set_value(6.0)
+    check(sps.get_value() == 6.0, "SpinBox stepper 取值")
+    SpinBox spx = SDL3.createSpinBox({style: "bogus"})
+    check(spx.get_style() == "default", "SpinBox 未知 style 回落默认")
+
+    // ⑪ .ui 片段也能写 style（仅 Button 的 style 仍映射为按钮 type）
+    var ui = SDL3.load_ui("build/leno_module/LenoSDL3/test/style_ui_fixture.ui")
+    if ui.win.ok {
+        var vck = ui.byId.get("ckA", null)
+        if vck is CheckBox => c { check(c.get_style() == "switch" and c.is_visible(), ".ui CheckBox style=switch 生效") }
+        var vcb = ui.byId.get("cbA", null)
+        if vcb is ComboBox => c { check(c.get_style() == "segmented", ".ui ComboBox style=segmented 生效") }
+        var vsp = ui.byId.get("spA", null)
+        if vsp is SpinBox => s0 { check(s0.get_style() == "stepper", ".ui SpinBox style=stepper 生效") }
+        var vbtn = ui.byId.get("btnA", null)
+        check(vbtn is Button, ".ui Button style 仍可构建（仍映射为 type）")
+        ui.close()
+    } else {
+        check(false, ".ui style fixture 可加载")
+    }
 
     if gFail > 0 {
         print("[RESULT] " + _str(gFail) + " FAILED\n")

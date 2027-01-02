@@ -16,6 +16,10 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
     float x = 0.0, y = 0.0
     pri float box = 22.0       // 勾选框边长
     pri float gap = 8.0        // 框与文字间距
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：原生样式 —— 默认 "checkbox" 老观感/命中/尺寸零变化
+    pri string style = "checkbox"   // checkbox（默认）/ switch（整行开关）/ chip（可勾选标签片）
+    pri float w = 0.0, h = 0.0      // 布局给的外框尺寸（仅 switch/chip 采用；checkbox 仍自量）
+    pri float animPos = -1.0        // switch 滑块动画进度（-1 = 尚未初始化）
     float _fontSize = 15.0
     pri string fontPath = ""
     pri int fontStyle = 0
@@ -56,6 +60,10 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         y         = opts.get("y", 0)
         box      = opts.get("box", 22)
         gap      = opts.get("gap", 8)
+        style    = opts.get("style", "checkbox")
+        if style != "switch" and style != "chip" { style = "checkbox" }
+        w        = opts.get("w", 0.0)
+        h        = opts.get("h", 0.0)
         _fontSize = opts.get("font_size", 15)
         fontPath = opts.get("font_path", "")
         fontStyle = opts.get("font_style", 0)
@@ -80,6 +88,12 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
 
     // ==================== 设置方法 ====================
     func set_text(string t)     { text = t }
+    func get_style(): string    { return style }
+    func set_style(string s) {
+        if s != "switch" and s != "chip" { s = "checkbox" }
+        style = s
+        core.markFrameRedraw()
+    }
     // ★ 2026-12-31 反哺：补颜色 setter —— .ui 的主题 token（`UiWindow.applyTheme`）切主题时要能重刷颜色，
     //   原来这几个色只有 `set()` 能写、切主题只能走 applyTheme 统一重置 ✓
     func set_text_color(Color c)      { txtColor = c }
@@ -101,16 +115,26 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         ensure_font()
         float tw = 0.0
         if _font.ok and text != "" { var[float, float](_tw, _th) = _font.measureString(text); tw = _tw }
+        if style == "switch" { if w > 0.0 { return w }; return tw + 16.0 + 8.0 + 42.0 + 6.0 }
+        if style == "chip" { if w > 0.0 { return w }; return tw + 24.0 }
         return box + gap + tw
     }
-    func get_h(): float          { return box }
+    func get_h(): float {
+        if style == "switch" { if h > 0.0 { return h }; return 24.0 }
+        if style == "chip" { if h > 0.0 { return h }; ensure_font(); return if fontH + 12.0 > box then fontH + 12.0 else box }
+        return box
+    }
     func set_pos(float px, float py) { x = px; y = py }
     // ⚠ 尺寸是**自量**的（方框 = `box`、总宽还要加文字宽 ⇒ 见 get_w ✓）⇒ 这里**故意**不接收
     //   布局给的尺寸（收了也没用 ✓，见 docs 速查"自量尺寸控件"那条 ✓）：
     //   `grow` / `basis` 只决定它**占的位置与间距**，改不了它画多大 ✓
     //   （实测：set_size(160,44) 之后 get_w 仍是 90、get_h 仍是 22 ✓）
     //   要改尺寸请在建的时候给：`createCheckBox({box: 26, font_size: 16})` ✓
-    func set_size(float sw, float sh) {}
+    //   ★ 2027-01-02：switch / chip 样式例外 —— 它们本来就是按外框铺满画的行/片，接收布局尺寸 ✓
+    func set_size(float sw, float sh) {
+        if style == "checkbox" { return }
+        w = sw; h = sh
+    }
 
     func on_change(func(bool):void cb) { onChange = cb }
 
@@ -138,6 +162,7 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
     }
 
     func contains(float mx, float my): bool {
+        if style != "checkbox" { return mx >= x and mx <= x + get_w() and my >= y and my <= y + get_h() }
         float tw = 0.0
         if _font.ok and text != "" { var[float, float](_tw, _th) = _font.measureString(text); tw = _tw }
         float totalW = box + gap + tw
@@ -158,6 +183,7 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         if ev.isMouseMotion() {
             wasHover = hover
             hover = contains(mx, my)
+            if style != "checkbox" and hover != wasHover { core.markFrameRedraw() }
             if cursor >= 0 {
                 if hover { core.requestCursor(cursor) }
             }
@@ -167,7 +193,7 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
 
         if ev.isMouseButtonUp() { pressed = false }
 
-        if ev.isMouseButtonDown() and hover and not pressed {
+        if ev.isMouseButtonDown() and (hover or contains(mx, my)) and not pressed {
             pressed = true
             checked = not checked
             if onChange != null { onChange(checked) }
@@ -179,6 +205,8 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         if not _loaded { return }
         if not visible { return }
         ensure_font()
+        if style == "switch" { render_switch(r); return }
+        if style == "chip"   { render_chip(r); return }
         float bx = x, by = y, bs = box
         Theme th = theme.getTheme()
 
@@ -220,6 +248,52 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         if _font.ok and text != "" {
             float cy = by + (bs - fontH) / 2.0
             r.drawText(_font, text, bx + bs + gap, cy, txtC)
+        }
+    }
+
+    // ★ 2027-01-02 反哺：switch 样式（整行：标题左、开关右、滑块动画）
+    pri func render_switch(Renderer r) {
+        Theme t = theme.getTheme()
+        float rw = get_w(), rh = get_h()
+        float sw = 42.0, sh = 24.0
+        float goal = if checked then 1.0 else 0.0
+        if animPos < 0.0 { animPos = goal }
+        float d = goal - animPos
+        if d > 0.02 or d < -0.02 { animPos = animPos + d * 0.35; core.requestRedraw() } else { animPos = goal }
+        float sx = x + rw - sw
+        float sy = y + (rh - sh) * 0.5
+        Color titleC = txtColor
+        if not enabled { titleC = theme.mixbg(titleC, t.bg, 45) }
+        if _font.ok and text != "" {
+            float avail = rw - sw - 38.0
+            if avail < 0.0 { avail = 0.0 }
+            r.drawText(_font, fnt.fit_text(_font, text, avail), x + 14.0, y + (rh - fontH) * 0.5, titleC)
+        }
+        Color trackC = if checked then checkedColor else theme.withAlpha(txtColor, 48)
+        if not enabled { trackC = theme.mixbg(trackC, t.bg, 55) }
+        r.setColor(trackC)
+        r.fillRoundedRect(sx, sy, sw, sh, sh * 0.5)
+        Color knobC = if checked then markColor else if t.name == "dark" then t.txtDim else #FFFFFFFF
+        if not enabled { knobC = theme.mixbg(knobC, t.bg, 55) }
+        float kd = sh - 6.0
+        r.setColor(knobC)
+        r.fillRoundedRect(sx + 3.0 + animPos * (sw - sh), sy + 3.0, kd, kd, kd * 0.5)
+    }
+    // ★ 2027-01-02 反哺：chip 样式（圆角标签片，选中填主题色）
+    pri func render_chip(Renderer r) {
+        Theme t = theme.getTheme()
+        float rw = get_w(), rh = get_h()
+        Color bgC = theme.withAlpha(txtColor, 20)
+        if checked { bgC = checkedColor } else if hover { bgC = theme.withAlpha(txtColor, 34) }
+        if not enabled { bgC = theme.mixbg(bgC, t.bg, 55) }
+        r.setColor(bgC)
+        r.fillRoundedRect(x, y, rw, rh, rh * 0.5)
+        Color tcC = if checked then markColor else theme.mixbg(txtColor, t.bg, 35)
+        if not enabled { tcC = theme.mixbg(tcC, t.bg, 45) }
+        if _font.ok and text != "" {
+            float avail = rw - 12.0
+            if avail < 0.0 { avail = 0.0 }
+            r.drawTextCentered(_font, fnt.fit_text(_font, text, avail), x, rw, y + (rh - fontH) * 0.5, tcC)
         }
     }
 

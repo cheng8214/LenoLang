@@ -9,6 +9,8 @@ import "sdl_widget.leno" as wgt; use wgt.(Widget, HitTest, Focusable, Visible)
 import "sdl_tooltip.leno" as tip
 import maths
 import strings   // 2026-10-02：数值解析改用 `to_codepoints`（一趟取码点，替代逐字符 slice ✓）
+import times
+import "sdl_font.leno" as fnt; use fnt.Font
 import "sdl_edit.leno" as edt; use edt.Edit
 import "sdl_theme.leno" as theme; use theme.(Theme, Themeable)
 use theme.Color
@@ -22,6 +24,13 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
     pri int decimals = 2               // 浮点显示小数位
     pri Edit? edit   // 内嵌编辑框（文本输入/IME）
     pri Ptr[u8]? hwnd
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：原生样式 —— 默认 "default" 老观感/交互零变化
+    pri string style = "default"   // default（默认）/ stepper（「− 数值 +」按住连加 / 滚轮也行）
+    pri int stepDir = 0            // 按住方向（-1 减 / 1 加 / 0 没按）
+    pri int stepNext = 0           // 下次连走的时间戳（ms）
+    pri int stepHover = 0          // 悬停的按钮（-1 减 / 1 加 / 0 无）
+    pri Font? _font
+    pri float _fontSize = 15.0
 
     pri Color bgColor = #262830FF       // 整体背景
     pri Color bdrColor = #5A5F6EFF      // 边框色
@@ -123,6 +132,10 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
         decimals = opts.get("decimals", 2)
         arrowW = opts.get("arrow_w", 20.0)
         if arrowW < 12.0 { arrowW = 12.0 }
+        style = opts.get("style", "default")
+        if style != "stepper" { style = "default" }
+        _fontSize = opts.get("font_size", 15)
+        stepDir = 0; stepHover = 0
 
         float ew = w - arrowW
         if ew < 10.0 { ew = 10.0 }
@@ -149,6 +162,20 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
         value = maths.max(minV, maths.min(value, maxV))
         sync_text()
         _loaded = true
+    }
+
+    pri func ensure_font() {
+        if _font == null or not _font.ok {
+            if _font != null and _font.ok { fnt.releaseFont(_font) }
+            _font = fnt.acquireFontAuto(_fontSize)
+        }
+    }
+    func get_style(): string { return style }
+    func set_style(string s) {
+        if s != "stepper" { s = "default" }
+        style = s
+        stepDir = 0; stepHover = 0
+        core.markFrameRedraw()
     }
 
     // ==================== 布局接口 ====================
@@ -208,6 +235,46 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
             hoverUp = false; hoverDown = false; hover = false
             return
         }
+        // ★ 2027-01-02 反哺：stepper 样式 —— 左减右加、按住连走、滚轮也能调
+        if style == "stepper" {
+            var[float, float](smx, smy) = ev.mousePos()
+            bool inside = contains(smx, smy)
+            if ev.isMouseMotion() {
+                int hs = 0
+                if inside {
+                    if smx < x + h * 0.5 { hs = -1 }
+                    eif smx > x + w - h * 0.5 { hs = 1 }
+                }
+                if hs != stepHover { stepHover = hs; core.markFrameRedraw() } else { core.markFrameMotion() }
+                if hs != 0 and cursor >= 0 { core.requestCursor(cursor) }
+                if inside and _tip != "" { tip.tipReport(_tip, smx, smy) }
+            }
+            if ev.isMouseButtonUp() { stepDir = 0; return }
+            if ev.isMouseButtonDown() {
+                int d = 0
+                if inside {
+                    if smx < x + h * 0.5 { d = -1 }
+                    eif smx > x + w - h * 0.5 { d = 1 }
+                }
+                if d != 0 {
+                    set_value(value + _float(d) * step_delta())
+                    stepDir = d
+                    stepNext = _int(times.ms()) + 400
+                    core.markFrameRedraw()
+                }
+                return
+            }
+            if ev.isMouseWheel() {
+                if not contains(ev.wheelMouseX(), ev.wheelMouseY()) { return }
+                float dy = ev.wheelY()
+                if dy == 0.0 { return }
+                ev.consumeWheel()
+                if dy > 0.0 { set_value(value + step_delta()) } else { set_value(value - step_delta()) }
+                return
+            }
+            return
+        }
+
         var[float, float](mx, my) = ev.mousePos()
         // ★ 2026-10-29 反哺：整体 hover（与 hoverUp/hoverDown 区分开 ✓）
         if ev.isMouseMotion() or ev.isMouseButtonDown() or ev.isMouseButtonUp() {
@@ -264,8 +331,48 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
     }
 
     // ==================== 渲染 ====================
+    pri func render_stepper(Renderer r) {
+        ensure_font()
+        if stepDir != 0 {
+            int now = _int(times.ms())
+            if now >= stepNext {
+                set_value(value + _float(stepDir) * step_delta())
+                stepNext = now + 60
+            }
+            core.requestRedraw()
+        }
+        Theme t = theme.getTheme()
+        Color base = theme.withAlpha(t.txt, 18)
+        if not enabled { base = theme.mixbg(base, t.bg, 55) }
+        r.setColor(base)
+        r.fillRoundedRect(x, y, w, h, 10.0)
+        if stepHover != 0 and enabled {
+            r.setColor(theme.withAlpha(t.txt, 20))
+            r.fillRoundedRect(if stepHover < 0 then x + 3.0 else x + w - h + 3.0, y + 3.0, h - 6.0, h - 6.0, 8.0)
+        }
+        float cy = y + h * 0.5
+        float lx = x + h * 0.5
+        float rx = x + w - h * 0.5
+        Color minusC = if value <= minV then theme.withAlpha(t.txt, 70) else t.txt
+        Color plusC = if value >= maxV then theme.withAlpha(t.txt, 70) else t.txt
+        if not enabled { minusC = theme.mixbg(minusC, t.bg, 55); plusC = theme.mixbg(plusC, t.bg, 55) }
+        r.setColor(minusC)
+        r.fillRoundedRect(lx - 5.0, cy - 0.8, 10.0, 1.6, 0.8)
+        r.setColor(plusC)
+        r.fillRoundedRect(rx - 5.0, cy - 0.8, 10.0, 1.6, 0.8)
+        r.fillRoundedRect(rx - 0.8, cy - 5.0, 1.6, 10.0, 0.8)
+        if _font != null and _font.ok {
+            float avail = w - h * 2.0 - 8.0
+            string shown = fnt.fit_text(_font, _fmt(), avail)
+            Color tc = if enabled then t.txt else theme.mixbg(t.txt, t.bg, 45)
+            var[float, float](_tw, th) = _font.measureString("汉")
+            r.drawTextCentered(_font, shown, x + h, w - h * 2.0, cy - th * 0.5, tc)
+        }
+    }
+
     func render(Renderer r) {
         if not _loaded or not visible { return }
+        if style == "stepper" { render_stepper(r); return }
         edit?.render(r)
 
         float ax = x + (w - arrowW)
@@ -302,6 +409,7 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
 
     func dispose() {
         edit?.dispose(); edit = null
+        if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null
     }
 
     func applyTheme(Theme t) {

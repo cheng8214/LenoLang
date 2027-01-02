@@ -76,6 +76,12 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     // 当作"搜索框/自动补全"用时不需要下拉箭头和外框（视觉上应该是一个普通输入框 ✓）
     pri bool showArrow = true
     pri bool showBorder = true
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：原生样式 —— 默认 "dropdown" 老观感/交互/弹层零变化
+    pri string style = "dropdown"   // dropdown（默认）/ segmented（分段按钮，不弹下拉）
+    pri Array[float] segXs = []
+    pri Array[float] segWs = []
+    pri bool segTight = false
+    pri int segHover = -1
     // 前置图标（搜索框那种「🔍 + 输入框」的形态）：icon 为图片路径，"" = 不显示 ✓
     pri string iconPath = ""
     pri float iconSize = 16.0
@@ -262,6 +268,9 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         padX = opts.get("pad_x", 4.0)
         showArrow = opts.get("show_arrow", true)
         showBorder = opts.get("border", true)
+        style = opts.get("style", "dropdown")
+        if style != "segmented" { style = "dropdown" }
+        segHover = -1
         iconPath = opts.get("icon", "")
         iconSize = opts.get("icon_size", 16.0)
         iconGap = opts.get("icon_gap", 6.0)
@@ -304,6 +313,14 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func set_image_gap(float g)  { imgGap = g }
     func add_item(string s)           { items.add(s) }
     func clear()                      { items = []; itemImages = []; sel = -1; open = false; scroll = 0.0; phys.kill(); hover = -1 }
+    func get_style(): string { return style }
+    func set_style(string s) {
+        if s != "segmented" { s = "dropdown" }
+        style = s
+        if style == "segmented" { close() }
+        segHover = -1
+        core.markFrameRedraw()
+    }
     func set_enabled(bool e) {
         enabled = e
         if not e { close() }   // ★ 2026-12-24 契约 ③：禁用宿主必须收起弹层（不能留在层栈上悬着）
@@ -460,7 +477,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if onChange != null { onChange(sel) }
         core.markFrameRedraw()
     }
-    func activate() { toggle_list(); core.markFrameRedraw() }   // Enter/Space ≡ "点一下下拉框" ✓
+    func activate() { if style == "segmented" { core.markFrameRedraw(); return }; toggle_list(); core.markFrameRedraw() }   // Enter/Space ≡ "点一下下拉框" ✓
     // ★ 2026-12-06：下拉展开时 Enter/Space 归弹层（选中项），窗口焦点链别截胡去 toggle
     func key_nav_enabled(): bool { return not open }
     pri func nudge_sel(int sc) {
@@ -539,6 +556,59 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         return mx >= g[0] - 2.0 and mx <= g[0] + g[1] + 2.0 and my >= g[5] and my <= g[5] + g[4]
     }
 
+    // ---- segmented 样式：段几何（按文字宽 + 等额留白铺满，放不下则等分省略）----
+    pri func seg_geom() {
+        segXs = []
+        segWs = []
+        int n = items.len()
+        if n == 0 or _font == null or not _font.ok { segTight = false; return }
+        float twsum = 0.0
+        Array[float] tws = []
+        for n to i {
+            var[float, float](tw, _th) = _font.measureString(items[i])
+            tws.add(tw); twsum = twsum + tw
+        }
+        float pad = (w - 6.0 - twsum) / _float(n)
+        segTight = pad < 8.0
+        float cx = 3.0
+        for n to i {
+            float sw = if segTight then (w - 6.0) / _float(n) else tws[i] + pad
+            segXs.add(cx); segWs.add(sw)
+            cx = cx + sw
+        }
+    }
+    pri func seg_hit(float mx): int {
+        seg_geom()
+        float lx = mx - x
+        for segXs.len() to i {
+            if lx >= segXs[i] and lx < segXs[i] + segWs[i] { return i }
+        }
+        return -1
+    }
+    pri func render_segmented(Renderer r) {
+        seg_geom()
+        int n = items.len()
+        if n == 0 or _font == null or not _font.ok { return }
+        Theme t = theme.getTheme()
+        r.setColor(theme.withAlpha(t.txt, 18))
+        r.fillRoundedRect(x, y, w, h, 10.0)
+        float fh = fontH
+        for n to i {
+            float sx = x + segXs[i]
+            if i == sel {
+                r.setColor(if t.name == "dark" then theme.withAlpha(t.txt, 46) else #FFFFFFFF)
+                r.fillRoundedRect(sx, y + 3.0, segWs[i], h - 6.0, 8.0)
+            } eif i == segHover and enabled {
+                r.setColor(theme.withAlpha(t.txt, 14))
+                r.fillRoundedRect(sx, y + 3.0, segWs[i], h - 6.0, 8.0)
+            }
+            string shown = if segTight then fit_text(items[i], segWs[i] - 8.0) else items[i]
+            Color tc = if i == sel then txtColor else theme.mixbg(txtColor, t.bg, 35)
+            if not enabled { tc = theme.mixbg(tc, t.bg, 45) }
+            r.drawTextCentered(_font, shown, sx, segWs[i], y + (h - fh) * 0.5, tc)
+        }
+    }
+
     // ==================== 交互 ====================
     func process(Event ev) {
         if not _loaded { return }
@@ -567,6 +637,29 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                 if open { close(); core.markFrameRedraw(); ev.consumeDismiss() }
             }
             eif _sc == core.Scancode.DOWN or _sc == core.Scancode.UP or _sc == core.Scancode.HOME or _sc == core.Scancode.END { nudge_sel(_sc) }
+        }
+
+        // ★ 2027-01-02 反哺：segmented 样式 —— 点哪段选哪段，不弹下拉层
+        if style == "segmented" {
+            var[float, float](smx, smy) = ev.mousePos()
+            bool inside = contains(smx, smy)
+            if ev.isMouseMotion() {
+                int hh = -1
+                if inside { hh = seg_hit(smx) }
+                if hh != segHover { segHover = hh; core.markFrameRedraw() } else { core.markFrameMotion() }
+                if inside and cursor >= 0 { core.requestCursor(cursor) }
+                if inside and _tip != "" { tip.tipReport(_tip, smx, smy) }
+            }
+            if ev.isMouseButtonDown() {
+                if inside {
+                    int hh = seg_hit(smx)
+                    if hh >= 0 and hh < items.len() and hh != sel { set_selected(hh) }
+                    core.markFrameRedraw()
+                }
+                return
+            }
+            if ev.isMouseButtonUp() { return }
+            return
         }
 
         var[float, float](mx, my) = ev.mousePos()
@@ -723,6 +816,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if not _loaded { return }
         if not visible { return }
         ensure_font()
+        if style == "segmented" { render_segmented(r); return }
 
         Color bgC = bgColor
         if not enabled { bgC = theme.darken(bgColor, 60) }

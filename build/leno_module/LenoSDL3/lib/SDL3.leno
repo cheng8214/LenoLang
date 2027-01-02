@@ -130,7 +130,7 @@ use spl.Splitter
 //   ⚠ **只给已有 `_opts_keys()` 的控件加**：没有那份白名单的（如 Label）加了就等于瞎猜，
 //     一旦猜少一个键，正常代码就编不过 ✗ —— 这类控件留空（= 不检查）更安全 ✓
 @optkeys(["border_color:color", "box:int", "checked:bool", "checked_color:color", "cursor", "enabled:bool", "font_path:string",
-          "font_size:num", "font_style:int", "gap:num", "text:string", "text_color:color", "tip:string", "unchecked_color:color",
+          "font_size:num", "font_style:int", "gap:num", "style:string", "text:string", "text_color:color", "tip:string", "unchecked_color:color",
           "visible:bool", "x:num", "y:num"])
 export func createCheckBox(Dict opts): CheckBox     { return chk.createCheckBox(opts) }
 @optkeys(["align", "background:bool", "badge:string", "badge_bg:color", "badge_color:color", "bg_color:color", "bg_image:string", "border:bool", "border_color:color", "cursor",
@@ -186,7 +186,7 @@ export func createListBox(Dict opts): ListBox     { return lb.createListBox(opts
           "font_size:num", "font_style:int", "h:num", "hover_color:color", "icon", "icon_gap:float", "icon_size:float",
           "image_gap", "image_size", "item_h:num", "item_images", "items:Array", "placeholder:string",
           "placeholder_color:color", "pad_x:num", "popup_h:num", "show_arrow:bool", "radius:num", "scroll_color:color",
-          "bar_auto_hide:bool", "bar_hover_color:color", "sel_color:color", "selected", "text_color:color", "tip:string",
+          "bar_auto_hide:bool", "bar_hover_color:color", "sel_color:color", "selected", "style:string", "text_color:color", "tip:string",
           "visible:bool", "w:num", "x:num", "y:num"])
 export func createComboBox(Dict opts): ComboBox  { return cbb.createComboBox(opts) }
 @optkeys(["bg_color:color", "border:bool", "border_alpha:int", "border_color:color", "clip:bool", "enabled:bool", "h:num", "radius:num",
@@ -199,7 +199,7 @@ export func createPanel(Dict opts): Panel        { return pnl.createPanel(opts) 
           "closable:bool", "close_color:color", "close_hover_color:color"])
 export func createTabControl(Dict opts): TabControl { return tab.createTabControl(opts) }
 @optkeys(["arrow_color:color", "arrow_w:float", "bg_color:color", "border_color:color", "cursor", "decimals:int", "enabled:bool",
-          "focus_color:color", "font_size:num", "h:num", "int_mode:bool", "max:float", "min:float", "placeholder:string", "step:float", "tip:string",
+          "focus_color:color", "font_size:num", "h:num", "int_mode:bool", "max:float", "min:float", "placeholder:string", "step:float", "style:string", "tip:string",
           "value:float", "visible:bool", "w:num", "x:num", "y:num"])
 export func createSpinBox(Dict opts): SpinBox { return spb.createSpinBox(opts) }
 @optkeys(["aligns:Array", "bar_auto_hide:bool", "bar_hover_color:color", "bg_color:color", "border:bool", "border_color:color",
