@@ -1,0 +1,144 @@
+// sdl_nav_island.leno — 悬浮侧栏导航（★ 2027-01-02 从 LenoMusic 新界面反哺）
+//
+// 一块悬浮的圆角底，当前项有一块色块平滑滑过去；可选角标（如「下载中 N」）。
+// 自绘在一张 Canvas 上；动画只在色块未到位时运行（animate 每拍调，到位即返回 ⇒ 静止零开销 ✓）。
+// 与旧 LenoMusic 的写法一致，只把项表/图标/角标页面参数化：
+//   var nav = SDL3.createNavIsland? —— 直接 `import "sdl_nav_island" as navi`
+//   NavIsland n = navi.create({pages:["a","b"], labels:["A","B"], icons:[pathA, pathB]})
+//   n.on_pick(func(string id) { ... }); n.set_current("a"); n.set_badge("b", 3)
+//   Panel.setLayoutPadded(n.view, 0.0) 挂进布局占位
+import "sdl_core.leno" as core
+import "sdl_theme.leno" as theme
+use theme.(Theme, Color)
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_canvas.leno" as cnv
+use cnv.Canvas
+import "sdl_image.leno" as img
+
+export struct NavIsland {
+    Canvas view
+    Array[string] pages = []
+    Array[string] labels = []
+    Array[string] icons = []
+    Array[Ptr[u8]] tex = []
+    string cur = ""
+    float pos = -1.0               // 色块当前位置（以"第几项"计，小数 = 正在滑）
+    int hover = -1
+    int badge = 0                  // 角标数字（0 = 不显示）
+    string badgePage = ""          // 角标显示在哪个页面 id 上
+    Color badgeBg = 0              // 0 = 用主题 accent
+    Color badgeFg = 0              // 0 = 用主题 txtOnAccent
+    float itemH = 60.0
+    float pad = 6.0
+    float side = 64.0
+    float radius = 20.0
+    float itemRadius = 15.0
+    float iconSize = 21.0
+    Font font
+    Font badgeFont
+    pri func(string):void picked
+
+    func on_pick(func(string):void cb) { picked = cb }
+    func set_badge(string pageId, int n) { badgePage = pageId; badge = n; core.markFrameRedraw() }
+    func set_badge_colors(Color bg, Color fg) { badgeBg = bg; badgeFg = fg; core.markFrameRedraw() }
+    func set_current(string id) {
+        cur = id
+        if pos < 0.0 { pos = target() }
+        core.markFrameRedraw()
+    }
+    pri func target(): float {
+        for pages.len() to i { if pages[i] == cur { return _float(i) } }
+        return 0.0
+    }
+    // 33ms 一拍（宿主的动画定时器）
+    func animate() {
+        float d = target() - pos
+        if d == 0.0 { return }
+        if d < 0.01 and d > -0.01 { pos = target() } else { pos = pos + d * 0.30 }
+        core.markFrameRedraw()
+    }
+    func refresh_theme() { core.markFrameRedraw() }
+
+    pri func total_h(): float { return _float(pages.len()) * itemH + pad * 2.0 }
+    pri func top(float ch): float {
+        float t = (ch - total_h()) * 0.5
+        return if t < 0.0 then 0.0 else t
+    }
+    pri func hit(float ly, float ch): int {
+        float y = ly - top(ch) - pad
+        if y < 0.0 { return -1 }
+        int i = _int(y / itemH)
+        return if i < pages.len() then i else -1
+    }
+
+    pri func draw(Renderer r, float ox, float oy, float cw, float ch) {
+        Theme th = theme.getTheme()
+        float x = ox + (cw - side) * 0.5
+        float y = oy + top(ch)
+        r.setColor(th.bgAlt)
+        r.fillRoundedRect(x, y, side, total_h(), radius)
+        r.setColor(th.accent)
+        r.fillRoundedRect(x + pad, y + pad + pos * itemH, side - pad * 2.0, itemH, itemRadius)
+        Color bBg = if badgeBg != 0 then badgeBg else th.accent
+        Color bFg = if badgeFg != 0 then badgeFg else th.txtOnAccent
+        for pages.len() to i {
+            float iy = y + pad + _float(i) * itemH
+            float near = _float(i) - pos
+            bool on = near < 0.5 and near > -0.5
+            Color c = th.txtDim
+            if on { c = th.txtOnAccent } eif i == hover { c = th.txt }
+            if tex.len() <= i {
+                Ptr[u8] tx = null
+                if i < icons.len() and icons[i] != "" { tx = img.loadTexture(r.handle, icons[i]) }
+                tex.add(tx)
+            }
+            float lift = if i == hover and not on then 2.0 else 0.0
+            float iconY = iy + itemH * 0.183 - lift
+            if tex[i] != null { r.drawImageCrisp(tex[i], icons[i], x + (side - iconSize) * 0.5, iconY, iconSize, iconSize, 255, c) }
+            r.drawTextCentered(font, labels[i], x, side, iy + itemH * 0.6, c)
+            if pages[i] == badgePage and badge > 0 {
+                string n = if badge > 99 then "99+" else _str(badge)
+                var[float, float](bw, bh) = badgeFont.measureString(n)
+                float w = if bw + 9.0 < 17.0 then 17.0 else bw + 9.0
+                r.setColor(bBg)
+                r.fillRoundedRect(x + side - w - 7.0, iy + 5.0, w, 17.0, 8.5)
+                r.drawTextCentered(badgeFont, n, x + side - w - 7.0, w, iy + 5.0 + (17.0 - bh) * 0.5, bFg)
+            }
+        }
+    }
+
+    func build() {
+        font = fnt.acquireFontAuto(12.0)
+        badgeFont = fnt.acquireFontAuto(11.0)
+        view = cnv.createCanvas({w: side + 28.0, h: 400, pad: 0, border: false, border_w: 0, focus_border: false, cursor: -1, bg_color: #00000000})
+        view.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) { draw(r, ox, oy, cw, ch) })
+        view.on_mouse_move(func(float lx, float ly) {
+            int h = hit(ly, view.get_h())
+            if h != hover { hover = h; core.markFrameRedraw() }
+            view.set_cursor(if h >= 0 then 11 else -1)
+        })
+        view.on_mouse_leave(func() { hover = -1; core.markFrameRedraw() })
+        view.on_mouse_down(func(float lx, float ly, int btn) {
+            int h = hit(ly, view.get_h())
+            if btn == 1 and h >= 0 and picked != null { picked(pages[h]) }
+        })
+    }
+}
+
+export func create(Dict opts): NavIsland {
+    NavIsland n = new NavIsland()
+    if opts.get("pages") is Array[string] => ps { n.pages = ps }
+    if opts.get("labels") is Array[string] => ls { n.labels = ls }
+    if opts.get("icons") is Array[string] => xs { n.icons = xs }
+    n.itemH = opts.get("item_h", 60.0)
+    n.pad = opts.get("pad", 6.0)
+    n.side = opts.get("side", 64.0)
+    n.radius = opts.get("radius", 20.0)
+    n.itemRadius = opts.get("item_radius", 15.0)
+    n.iconSize = opts.get("icon_size", 21.0)
+    n.build()
+    return n
+}

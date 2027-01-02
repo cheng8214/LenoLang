@@ -121,6 +121,8 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     pri bool hovPinned = false
     pri bool txtPinned = false
     pri bool sepPinned = false
+    pri bool zebPinned = false
+    pri bool hdrTxtPinned = false
     // ---- 滚动条观感（与 ScrollView / VirtualGrid 同名同义）----
     //   bar_auto_hide：鼠标不在表内时只留 3px 提示条，移进来才展开 ✓
     //   bar_hover_color：悬停/拖动时的深色（0 = 按 sbColor 自动加深 28）
@@ -1275,8 +1277,15 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     func set_sep_color(Color c)    { sepColor = c; sepPinned = true; core.markFrameRedraw() }
     func set_sel_color(Color c)    { selColor = c; selPinned = true; core.markFrameRedraw() }
     func set_hover_color(Color c)  { hovColor = c; hovPinned = true; core.markFrameRedraw() }
+    func set_text_color(Color c)   { txtColor = c; txtPinned = true; core.markFrameRedraw() }
+    func set_zebra_color(Color c)  { zebColor = c; zebPinned = true; core.markFrameRedraw() }
+    func set_header_text_color(Color c) { hdrTxtColor = c; hdrTxtPinned = true; core.markFrameRedraw() }
     func get_bg_color(): Color     { return bgColor }
     func get_sep_color(): Color    { return sepColor }
+    func get_header_color(): Color { return hdrColor }
+    func get_text_color(): Color   { return txtColor }
+    func get_zebra_color(): Color  { return zebColor }
+    func get_header_text_color(): Color { return hdrTxtColor }
     func set_visible(bool v) { visible = v }
     func set_resizable(bool r) { _resizable = r }
     func is_visible(): bool { return visible }
@@ -3065,9 +3074,9 @@ if not bgPinned { bgColor = t.bg }
 if not hdrPinned { hdrColor = t.bgHeader }
 if not selPinned { selColor = t.bgSel }
 if not hovPinned { hovColor = t.bgHover }
-zebColor = t.bgZebra
+if not zebPinned { zebColor = t.bgZebra }
 if not txtPinned { txtColor = t.txt }
-hdrTxtColor = t.txtHeader
+if not hdrTxtPinned { hdrTxtColor = t.txtHeader }
 if not sepPinned { sepColor = t.sep }
 sbColor = t.sb
 emptyColor = t.txtDim

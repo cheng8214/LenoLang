@@ -1,0 +1,261 @@
+// sdl_skin_controls.leno — 官方控件的皮肤/样式扩展（★ 2027-01-02 从 LenoMusic 新界面反哺）
+//
+// 给"官方控件 + 画布 (Canvas) 叠样式"这一套约定做统一接线：
+//   ckXxx_sw     CheckBox → 开关行（标题 = ck.text；提示悬停显示）
+//   ckXxx_chip   CheckBox → 可勾选的标签片
+//   comboXxx_seg ComboBox → 分段按钮
+//   spinXxx_step SpinBox  → 「− 数值 +」（按住连加 / 滚轮也行）
+//   comboXxx_arr ComboBox → 右侧箭头（盖住默认三角）
+//   ic_<图>_xxx  ImageView → <资源>/images/ic/<图>.png（或 iconRoot 指定目录），按主题着色
+// 画布在 UiWindow 加载后调用 wire(f) 绑定；样式/状态仍存在官方控件里（set_checked/set_selected 等照旧 ✓）。
+// 默认参数/行为与旧 LenoMusic 版本一致；不调用 wire 时对任何老界面零影响 ✓
+import "sdl_core.leno" as core
+import "sdl_theme.leno" as theme
+use theme.(Theme, Color)
+import "sdl_renderer.leno" as ren
+use ren.Renderer
+import "sdl_font.leno" as fnt
+use fnt.Font
+import "sdl_tooltip.leno" as tips
+import "sdl_ui.leno" as ui
+use ui.UiWindow
+import "sdl_canvas.leno" as cnv
+use cnv.Canvas
+import "sdl_checkbox.leno" as chk
+use chk.CheckBox
+import "sdl_combobox.leno" as cmb
+use cmb.ComboBox
+import "sdl_spinbox.leno" as spb
+use spb.SpinBox
+import "sdl_imageview.leno" as imv
+use imv.ImageView
+import times
+import dirs
+import strings
+
+const float SW_W = 42.0
+const float SW_H = 24.0
+
+Font? g_f13 = null
+Font? g_f12 = null
+func f13(): Font { if g_f13 == null { g_f13 = fnt.acquireFontAuto(14.5) }; return g_f13 ?? fnt.acquireFontAuto(14.5) }
+func f12(): Font { if g_f12 == null { g_f12 = fnt.acquireFontAuto(13.0) }; return g_f12 ?? fnt.acquireFontAuto(13.0) }
+
+func text_w(Font f, string s): float {
+    var[float, float](w, _h) = f.measureString(s)
+    return w
+}
+func text_h(Font f): float {
+    var[float, float](_w, h) = f.measureString("汉")
+    return h
+}
+// 放不下就截断加省略号
+export func fit(Font f, string s, float w): string {
+    if text_w(f, s) <= w { return s }
+    int n = s.len()
+    while n > 1 {
+        n = n - 1
+        string t = s.slice(0, n - 1) + "…"
+        if text_w(f, t) <= w { return t }
+    }
+    return "…"
+}
+func is_dark(Theme t): bool { return t.name == "dark" }
+// 比底色深 / 浅一点的填充（跟着主题明暗走）
+func tint(Theme t, int a): Color { return theme.withAlpha(t.txt, a) }
+
+func clear_bg(Canvas c) { c.set_bg_color(#00000000) }
+
+// 框架换主题时会把所有画布刷回不透明底 ⇒ 换完要再清一遍，不然控件底下冒出白块
+export func clear(UiWindow f) {
+    for f.byId.keys() to k { var w = f.byId.get(_str(k), null); if w is Canvas => c { clear_bg(c) } }
+}
+// 代码里建的画布（色卡、致谢名单）按名字登记；同名的只留最新一块
+Dict[string, Canvas] g_loose = {}
+export func keep_clear(string name, Canvas c) { g_loose[name] = c; clear_bg(c) }
+export func clear_loose() { for g_loose.keys() to k { clear_bg(g_loose[_str(k)]) } }
+
+export func paint_icon(ImageView im, string id, Theme t, string iconRoot = "") {
+    string root = iconRoot
+    if root == "" { root = dirs.join(dirs.join(dirs.res_dir(), "images"), "ic") }
+    im.set_image(dirs.join(root, strings.split(id, "_")[1] + ".png"))
+    im.set_tint(t.txtDim)
+}
+
+// 说明文字平时不占地方，鼠标停在这一行才显示
+func hint(Canvas c, string tip, float lx, float ly) { if tip != "" { tips.tipReport(tip, c.get_x() + lx, c.get_y() + ly) } }
+
+// ---- 开关行 ----
+struct SwitchAnim { float pos = -1.0 }
+
+func wire_switch(Canvas c, CheckBox ck) {
+    clear_bg(c)
+    SwitchAnim an = new SwitchAnim()
+    c.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+        Theme t = theme.getTheme()
+        bool on = ck.is_checked()
+        float goal = if on then 1.0 else 0.0
+        if an.pos < 0.0 { an.pos = goal }
+        float gap = goal - an.pos
+        if gap > 0.02 or gap < -0.02 { an.pos = an.pos + gap * 0.35; core.markFrameRedraw() } else { an.pos = goal }
+        float sx = ox + cw - SW_W
+        float sy = oy + (ch - SW_H) * 0.5
+        r.drawText(f13(), fit(f13(), ck.text, cw - SW_W - 38.0), ox + 14.0, oy + (ch - text_h(f13())) * 0.5, t.txt)
+        r.setColor(if on then t.accent else tint(t, 48))
+        r.fillRoundedRect(sx, sy, SW_W, SW_H, SW_H * 0.5)
+        float d = SW_H - 6.0
+        r.setColor(if on then t.txtOnAccent else if is_dark(t) then t.txtDim else #FFFFFFFF)
+        r.fillRoundedRect(sx + 3.0 + an.pos * (SW_W - SW_H), sy + 3.0, d, d, d * 0.5)
+    })
+    c.on_mouse_move(func(float lx, float ly) { hint(c, ck._tip, lx, ly) })
+    c.on_mouse_down(func(float lx, float ly, int btn) { if btn == 1 { ck.activate(); core.markFrameRedraw() } })
+}
+
+// ---- 标签片 ----
+func wire_chip(Canvas c, CheckBox ck) {
+    clear_bg(c)
+    c.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+        Theme t = theme.getTheme()
+        bool on = ck.is_checked()
+        r.setColor(if on then t.accent else if c.is_hover() then tint(t, 34) else tint(t, 20))
+        r.fillRoundedRect(ox, oy, cw, ch, ch * 0.5)
+        r.drawTextCentered(f12(), fit(f12(), ck.text, cw - 12.0), ox, cw, oy + (ch - text_h(f12())) * 0.5, if on then t.txtOnAccent else t.txtDim)
+    })
+    c.on_mouse_enter(func(float lx, float ly) { core.markFrameRedraw() })
+    c.on_mouse_leave(func() { core.markFrameRedraw() })
+    c.on_mouse_down(func(float lx, float ly, int btn) { if btn == 1 { ck.activate(); core.markFrameRedraw() } })
+}
+
+// ---- 分段按钮 ----
+struct SegState { Array[float] xs = []; Array[float] ws = []; int hover = -1 }
+
+func wire_seg(Canvas c, ComboBox box) {
+    clear_bg(c)
+    SegState st = new SegState()
+    func hit(float lx): int {
+        for st.xs.len() to i { if lx >= st.xs[i] and lx < st.xs[i] + st.ws[i] { return i } }
+        return -1
+    }
+    c.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+        Theme t = theme.getTheme()
+        int n = box.items.len()
+        if n == 0 { return }
+        // 文字宽 + 等额留白，正好铺满画布
+        float sum = 0.0
+        Array[float] tws = []
+        for n to i { float w = text_w(f12(), box.items[i]); tws.add(w); sum = sum + w }
+        float pad = (cw - 6.0 - sum) / _float(n)
+        bool tight = pad < 8.0                   // 这个平台的字更宽、放不下 ⇒ 等分并省略
+        st.xs = []
+        st.ws = []
+        r.setColor(tint(t, 18))
+        r.fillRoundedRect(ox, oy, cw, ch, 10.0)
+        float x = 3.0
+        int sel = box.get_selected()
+        for n to i {
+            float w = if tight then (cw - 6.0) / _float(n) else tws[i] + pad
+            st.xs.add(x)
+            st.ws.add(w)
+            if i == sel {
+                r.setColor(if is_dark(t) then tint(t, 46) else #FFFFFFFF)
+                r.fillRoundedRect(ox + x, oy + 3.0, w, ch - 6.0, 8.0)
+            } eif i == st.hover {
+                r.setColor(tint(t, 14))
+                r.fillRoundedRect(ox + x, oy + 3.0, w, ch - 6.0, 8.0)
+            }
+            r.drawTextCentered(f12(), if tight then fit(f12(), box.items[i], w - 8.0) else box.items[i], ox + x, w, oy + (ch - text_h(f12())) * 0.5, if i == sel then t.txt else t.txtDim)
+            x = x + w
+        }
+    })
+    c.on_mouse_move(func(float lx, float ly) { hint(c, box._tip, lx, ly); int h = hit(lx); if h != st.hover { st.hover = h; core.markFrameRedraw() } })
+    c.on_mouse_leave(func() { st.hover = -1; core.markFrameRedraw() })
+    c.on_mouse_down(func(float lx, float ly, int btn) {
+        int h = hit(lx)
+        if btn == 1 and h >= 0 and h != box.get_selected() { box.set_selected(h); core.markFrameRedraw() }
+    })
+}
+
+// ---- 加减器 ----
+struct StepState { int dir = 0; int next = 0; int hover = 0 }
+
+func wire_step(Canvas c, SpinBox sp) {
+    clear_bg(c)
+    StepState st = new StepState()
+    func nudge(int d) { sp.set_value(sp.get_value() + _float(d) * sp.step); core.markFrameRedraw() }
+    c.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+        if st.dir != 0 {                         // 按住不放：先停 0.4 秒再连续走
+            int now = _int(times.ms())
+            if now >= st.next { nudge(st.dir); st.next = now + 60 }
+            core.markFrameRedraw()
+        }
+        Theme t = theme.getTheme()
+        r.setColor(tint(t, 18))
+        r.fillRoundedRect(ox, oy, cw, ch, 10.0)
+        if st.hover != 0 {
+            r.setColor(tint(t, 20))
+            r.fillRoundedRect(if st.hover < 0 then ox + 3.0 else ox + cw - ch + 3.0, oy + 3.0, ch - 6.0, ch - 6.0, 8.0)
+        }
+        float cy = oy + ch * 0.5
+        float lx = ox + ch * 0.5
+        float rx = ox + cw - ch * 0.5
+        r.setColor(if sp.get_value() <= sp.minV then tint(t, 70) else t.txt)
+        r.fillRoundedRect(lx - 5.0, cy - 0.8, 10.0, 1.6, 0.8)
+        r.setColor(if sp.get_value() >= sp.maxV then tint(t, 70) else t.txt)
+        r.fillRoundedRect(rx - 5.0, cy - 0.8, 10.0, 1.6, 0.8)
+        r.fillRoundedRect(rx - 0.8, cy - 5.0, 1.6, 10.0, 0.8)
+        r.drawTextCentered(f13(), sp.get_text(), ox + ch, cw - ch * 2.0, cy - text_h(f13()) * 0.5, t.txt)
+    })
+    func side(float lx): int { return if lx < c.get_h() then -1 else if lx > c.get_w() - c.get_h() then 1 else 0 }
+    c.on_mouse_move(func(float lx, float ly) { hint(c, sp._tip, lx, ly); int h = side(lx); if h != st.hover { st.hover = h; core.markFrameRedraw() } })
+    c.on_mouse_leave(func() { st.hover = 0; st.dir = 0; core.markFrameRedraw() })
+    c.on_mouse_up(func(float lx, float ly, int btn) { st.dir = 0 })
+    c.on_mouse_down(func(float lx, float ly, int btn) {
+        int d = side(lx)
+        if btn != 1 or d == 0 { return }
+        nudge(d)
+        st.dir = d
+        st.next = _int(times.ms()) + 400
+    })
+    c.on_wheel(func(float lx, float ly, float dx, float dy) { if dy > 0.0 { nudge(1) } eif dy < 0.0 { nudge(-1) } })
+}
+
+// ---- 下拉箭头 ----
+func wire_arrow(Canvas c, ComboBox box) {
+    clear_bg(c)
+    c.on_draw(func(Renderer r, float ox, float oy, float cw, float ch) {
+        Theme t = theme.getTheme()
+        r.setColor(t.bgHover)
+        r.fillRoundedRect(ox, oy + 2.0, cw - 2.0, ch - 4.0, 8.0)
+        float cx = ox + cw * 0.5 - 2.0
+        float cy = oy + ch * 0.5
+        r.setColor(t.txtDim)
+        for 0 : 3 to k {                         // 线宽 1 像素太细 ⇒ 错开描几遍
+            float d = _float(k) * 0.4
+            r.drawLine(cx - 4.0, cy - 2.0 + d, cx, cy + 2.0 + d)
+            r.drawLine(cx, cy + 2.0 + d, cx + 4.0, cy - 2.0 + d)
+        }
+    })
+    c.on_mouse_down(func(float lx, float ly, int btn) { if btn == 1 { box.activate() } })
+}
+
+export func wire(UiWindow f) {
+    for f.byId.keys() to kk {
+        string k = _str(kk)
+        int cut = k.len() - 1
+        while cut > 0 and k.slice(cut, cut) != "_" { cut = cut - 1 }
+        if cut <= 0 { continue }
+        var w = f.byId.get(k, null)
+        if not (w is Canvas) { continue }
+        Canvas c = w as Canvas
+        string base = k.slice(0, cut - 1)
+        string kind = k.slice(cut + 1, k.len() - 1)
+        var ck = f.checkbox(base)
+        var box = f.combo(base)
+        var sp = f.byId.get(base, null)
+        if kind == "sw" and ck is CheckBox => x { wire_switch(c, x) }
+        if kind == "chip" and ck is CheckBox => x { wire_chip(c, x) }
+        if kind == "seg" and box is ComboBox => x { wire_seg(c, x) }
+        if kind == "arr" and box is ComboBox => x { wire_arrow(c, x) }
+        if kind == "step" and sp is SpinBox => x { wire_step(c, x) }
+    }
+}

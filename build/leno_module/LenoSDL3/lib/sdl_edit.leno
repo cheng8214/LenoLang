@@ -1542,6 +1542,7 @@ _drawBorder = opts.get("border", true)
     func set_bg_color(Color color)         { bgColor = color }
     func set_text_color(Color color)       { txtColor = color }
     func set_border_color(Color color)     { bdrColor = color }
+    func set_border_on_focus(bool b)        { borderOnFocus = b }
     func set_font_size(float s) {
         if _fontSize == s { return }
         _fontSize = s

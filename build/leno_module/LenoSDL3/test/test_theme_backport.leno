@@ -6,6 +6,7 @@
 //   ③ Table set_bg_color / set_sep_color 显式指定后 applyTheme 不覆盖
 //   ④ Edit border_on_focus 选项（默认闭）可正常构建
 import "SDL3" as SDL3
+import "../lib/sdl_nav_island.leno" as navi
 use SDL3.(Canvas, ComboBox, Table, Edit)
 
 int gFail = 0
@@ -56,6 +57,14 @@ main() {
     // ④ Edit：border_on_focus 选项（默认 false）可正常构建
     Edit ed = SDL3.createEdit({border_on_focus: true})
     check(ed.get_w() > 0.0, "Edit border_on_focus 选项可构建")
+
+    // ⑤ 反哺模块 sdl_nav_island：按 opts 建导航、切当前项、设角标不崩
+    var nav = navi.create({pages: ["a", "b"], labels: ["A", "B"], icons: ["", ""]})
+    nav.set_current("b")
+    nav.set_badge("a", 3)
+    nav.animate()
+    nav.set_badge_colors(#E0C95AFF, #1D1A08FF)
+    check(nav.view != null, "sdl_nav_island 可构建与设置")
 
     if gFail > 0 {
         print("[RESULT] " + _str(gFail) + " FAILED\n")
