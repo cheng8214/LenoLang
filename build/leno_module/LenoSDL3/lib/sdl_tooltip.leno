@@ -22,6 +22,7 @@ float _tipAX = 0.0, _tipAY = 0.0   // 锚点（最近一次上报的光标位置
 int _tipStart = 0           // 首次 hover 该文本的 tick（用于延迟）
 bool _tipVisible = false
 int _tipDelay  = 500        // 悬停多久才显示（毫秒）
+float _tipWrapW = 0.0       // ★ 2027-01-02 反哺：自动折行宽度（0 = 不折，保持旧行为）
 Font? _font
 bool _fontDirty = true
 float _fontSize  = 12.0
@@ -49,6 +50,8 @@ float _tipRectW = 0.0, _tipRectH = 0.0
 
 // ==================== 外部可调 ====================
 export func setTipDelay(int ms) { _tipDelay = ms }
+// ★ 2027-01-02 反哺：长文本自动折行宽度（<=0 = 关闭，旧行为；开启后仅对纯文本气泡生效）
+export func setTipWrapWidth(float w) { _tipWrapW = if w < 0.0 then 0.0 else w }
 
 // 每次鼠标运动事件处理前由 Window 调用：重置上报标记。
 // 解决多控件处理顺序导致的 tipClear 覆盖 tipReport 问题：
@@ -249,8 +252,11 @@ export func tipRender(Renderer r, float vw, float vh, int wid) {
     _ensureFont(r)
     if not _font.ok { return }
 
-    // 按 \n 拆分行
+    // 按 \n 拆分行；开启 wrap 宽度且是纯文本气泡时再按宽度自动折行（带 spans 的由调用方自行换行）
     Array[string] lines = _splitLines(_tipText)
+    if _tipWrapW > 0.0 and _tipSpans.len() == 0 {
+        lines = fnt.wrap_text(_font, _tipText, _tipWrapW)
+    }
     float padX = 10.0; float padY = 7.0
     float lineH = 0.0
     float maxW = 0.0

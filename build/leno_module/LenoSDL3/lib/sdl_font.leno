@@ -1130,3 +1130,37 @@ export func fit_text(Font f, string s, float maxW): string {
     }
     return "…"
 }
+
+// ★ 2027-01-02 反哺：按宽度自动折行（先按 \n 拆，再把超宽行逐字符切开）
+//   返回折好的行数组；maxW <= 0 时只按 \n 拆行。适合 tooltip / 自绘文本卡片等场景。
+export func wrap_text(Font f, string text, float maxW): Array[string] {
+    Array[string] src = text.lines()
+    if maxW <= 0.0 { return src }
+    Array[string] out = []
+    for src to raw {
+        if raw == "" {
+            out.add(raw)
+            continue
+        }
+        var[float, float](rw, _rh) = f.measureString(raw)
+        if rw <= maxW {
+            out.add(raw)
+            continue
+        }
+        string cur = ""
+        int i = 0
+        while i < raw.len() {
+            string ch = raw.slice(i, i)
+            var[float, float](cw, _ch) = f.measureString(cur + ch)
+            if cw > maxW and cur != "" {
+                out.add(cur)
+                cur = ch
+            } else {
+                cur = cur + ch
+            }
+            i = i + 1
+        }
+        if cur != "" { out.add(cur) }
+    }
+    return out
+}

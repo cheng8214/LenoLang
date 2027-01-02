@@ -352,6 +352,7 @@ export func releaseTrayClick()               { tray.releaseTrayClick() }
 export func pollTrayClick(): Array           { return tray.pollTrayClick() }   // [x, y, 键(1左/2右)] ✓
 export func clickTrayIcon(int kind = 2): bool { return tray.clickTrayIcon(kind) }   // 自测用：模拟点图标 ✓
 export func setTipDelay(int ms)                     { tip.setTipDelay(ms) }
+export func setTipWrapWidth(float w)               { tip.setTipWrapWidth(w) }
 // 手动指定提示气泡（2026-10-27 补）：给"进度条悬停显示时间"这类**内容随光标变化**的提示用
 //   on_hover 拿到光标处的值 ⇒ 格式化后调 tipReport(text, x, y)；鼠标离开时 tipClear() ✓
 export func tipReport(string text, float ax, float ay) { tip.tipReport(text, ax, ay) }
@@ -790,6 +791,7 @@ export func createFontAuto(float s): Font    { return fnt.createFontAuto(s) }
 export func acquireFont(string p, float s): Font    { return fnt.acquireFont(p, s) }
 export func acquireFontAuto(float s): Font         { return fnt.acquireFontAuto(s) }
 export func fitText(Font f, string s, float maxW): string { return fnt.fit_text(f, s, maxW) }
+export func wrapText(Font f, string text, float maxW): Array[string] { return fnt.wrap_text(f, text, maxW) }
 export func releaseFont(Font f)                     { fnt.releaseFont(f) }
 // ★ 2026-12-02：全局 UI 字号缩放（0.8–1.2；控件按各自 font_size 请求，这里统一乘系数）
 export func setUIFontScale(float s)                 { fnt.set_ui_font_scale(s) }

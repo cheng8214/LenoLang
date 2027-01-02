@@ -89,6 +89,15 @@ main() {
     check(thm.tokenColor("@accent2", lt) == #E0C95AFF, "token @accent2 跟随字段")
     check(thm.tokenColor("@txt_on_accent2", lt) == #1D1A08FF, "token @txt_on_accent2 跟随字段")
 
+    // ⑨ wrap_text / tooltip 折行宽度
+    var wf = SDL3.acquireFontAuto(13.0)
+    check(SDL3.wrapText(wf, "abc", 0.5).len() == 3, "wrapText 超宽逐字符折行")
+    check(SDL3.wrapText(wf, "abc", 1000.0).len() == 1, "wrapText 放得下不折行")
+    check(SDL3.wrapText(wf, "a\nb", 0.5).len() == 2, "wrapText 保留原有换行")
+    SDL3.setTipWrapWidth(300.0)
+    SDL3.setTipWrapWidth(0.0)
+    check(true, "setTipWrapWidth 可调用")
+
     if gFail > 0 {
         print("[RESULT] " + _str(gFail) + " FAILED\n")
         _exit(1)
