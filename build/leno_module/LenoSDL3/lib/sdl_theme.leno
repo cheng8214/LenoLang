@@ -123,6 +123,10 @@ export struct Theme {
     Color accent = #3C96EBFF          // 选中/开关/强调主色
     Color accentFocus = #64B4FFFF     // 聚焦边框（比 accent 更亮）
     Color accentBright = #50A0F5FF    // 更亮的强调色（tab 下划线等）
+    // ★ 2027-01-02 反哺：次级强调色（点缀/角标/第二高亮，如播放器进度、徽标）
+    //   默认同 accent ⇒ 老应用零变化；应用按主题改这两个字段即可，控件（如 NavIsland）自动跟随 ✓
+    Color accent2 = #3C96EBFF
+    Color txtOnAccent2 = #FFFFFFFF    // 次级强调色上的文字
 
     // === 边框/分隔 ===
     Color border = #5A5F6EFF          // 普通边框
@@ -194,6 +198,8 @@ export func tokenColor(string token, Theme t): Color {
         case "@txt_dim"        { return t.txtDim }
         case "@txt_header"     { return t.txtHeader }
         case "@accent"         { return t.accent }
+        case "@accent2"        { return t.accent2 }
+        case "@txt_on_accent2" { return t.txtOnAccent2 }
         case "@accent_focus"   { return t.accentFocus }
         case "@accent_bright"  { return t.accentBright }
         case "@border"         { return t.border }
@@ -245,6 +251,8 @@ export func lightTheme(): Theme {
     t.accent = #3C82DCFF
     t.accentFocus = #5096E6FF
     t.accentBright = #3C82DCFF
+    t.accent2 = t.accent
+    t.txtOnAccent2 = t.txtOnAccent
     // 边框/分隔
     t.border = #C8CDD4FF
     t.sep = #D2D6DCFF
@@ -289,6 +297,8 @@ export func midnightTheme(): Theme {
     t.accent = #32AADCFF
     t.accentFocus = #50C8FFFF
     t.accentBright = #46B4F0FF
+    t.accent2 = t.accent
+    t.txtOnAccent2 = t.txtOnAccent
     // 边框/分隔
     t.border = #3C4B6EFF
     t.sep = #2D3755FF

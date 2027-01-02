@@ -82,8 +82,8 @@ export struct NavIsland {
         r.fillRoundedRect(x, y, side, total_h(), radius)
         r.setColor(th.accent)
         r.fillRoundedRect(x + pad, y + pad + pos * itemH, side - pad * 2.0, itemH, itemRadius)
-        Color bBg = if badgeBg != 0 then badgeBg else th.accent
-        Color bFg = if badgeFg != 0 then badgeFg else th.txtOnAccent
+        Color bBg = if badgeBg != 0 then badgeBg else th.accent2
+        Color bFg = if badgeFg != 0 then badgeFg else th.txtOnAccent2
         for pages.len() to i {
             float iy = y + pad + _float(i) * itemH
             float near = _float(i) - pos

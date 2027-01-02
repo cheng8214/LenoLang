@@ -7,6 +7,7 @@
 //   ④ Edit border_on_focus 选项（默认闭）可正常构建
 import "SDL3" as SDL3
 import "../lib/sdl_nav_island.leno" as navi
+import "../lib/sdl_theme.leno" as thm
 use SDL3.(Canvas, ComboBox, Table, Edit, TabControl)
 
 int gFail = 0
@@ -78,6 +79,15 @@ main() {
 
     // ⑦ sdl_font.fit_text：放得下原样返回
     check(SDL3.fitText(SDL3.acquireFontAuto(13.0), "abc", 1000.0) == "abc", "fitText 放得下不截断")
+
+    // ⑧ Theme.accent2（次级强调色）与 token：默认同 accent，应用可覆盖
+    var lt = SDL3.lightTheme()
+    check(lt.accent2 == lt.accent, "lightTheme accent2 默认同 accent")
+    check(thm.tokenColor("@accent2", lt) == lt.accent, "token @accent2 解析")
+    lt.accent2 = #E0C95AFF
+    lt.txtOnAccent2 = #1D1A08FF
+    check(thm.tokenColor("@accent2", lt) == #E0C95AFF, "token @accent2 跟随字段")
+    check(thm.tokenColor("@txt_on_accent2", lt) == #1D1A08FF, "token @txt_on_accent2 跟随字段")
 
     if gFail > 0 {
         print("[RESULT] " + _str(gFail) + " FAILED\n")
