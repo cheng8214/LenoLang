@@ -1,0 +1,378 @@
+// Player.leno — LenoPlayer 媒体播放器门面
+//
+// 用法：
+//   import "Player" as pl
+//   var p = pl.open("D:/mv.mp4")            // 或 pl.openUrl(url, headers)
+//   if not p.ok { print(p.error()) }
+//   p.play()
+//   // 主循环里：
+//   if p.hasVideo() and p.frameSeq() != lastSeq {
+//       lastSeq = p.frameSeq()
+//       var n = p.copyFrame(buf, p.frameBytes())   // RGBA 字节 [R,G,B,A]，紧排
+//   }
+//   // 事件：p.pollEvent() == pl.Event.ENDED ...
+//
+// 线程模型：解码/音频输出都在模块内部线程；本门面方法线程安全、不阻塞
+// （copyFrame 只做一次内存拷贝），状态靠轮询 / pollEvent，不做跨线程回调。
+import ffi
+import "player_core.leno" as core
+use core.player_core
+
+export enum State {
+    STOPPED = 0
+    PLAYING = 1
+    PAUSED  = 2
+    ENDED   = 3
+}
+
+export enum Event {
+    NONE  = 0
+    ENDED = 1
+    ERROR = 2
+}
+
+export func version(): int {
+    return core.version()
+}
+
+// 以 C 侧默认参数打开本地文件
+export func open(string path): Player {
+    return openEx(path, "")
+}
+
+// 打开网络地址（MV 直链等）；headers 每项一行 "Key: Value"（如 "Referer: https://..."）
+export func openUrl(string url, Array[string] headers): Player {
+    return openEx(url, headers.join("\n"))
+}
+
+// 底层：headers 为 "\n" 分隔的多行请求头；留给需要自定义头的场景
+export func openEx(string path, string headers): Player {
+    try {
+        var l = core.lib()
+        if l == null {
+            return new Player(ok = false, openError = "无法加载 player_core 原生库")
+        }
+    } catch e {
+        return new Player(ok = false, openError = _str(e))
+    }
+    Ptr hp = null
+    try {
+        hp = core.lib().lp_open(path, headers)
+    } catch e {
+        return new Player(ok = false, openError = _str(e))
+    }
+    if hp == null {
+        var msg = _str(core.lib().lp_last_error())
+        if msg == "" { msg = "打开失败" }
+        return new Player(ok = false, openError = msg)
+    }
+    return new Player(h = hp, ok = true)
+}
+
+export struct Player {
+    Ptr h = null
+    bool ok = false
+    string openError = ""
+
+    func isOpen(): bool { return ok and h != null }
+
+    // 关闭并释放内部线程/设备；可重复调用
+    func close() {
+        if h != null {
+            core.lib().lp_close(h)
+            h = null
+        }
+        ok = false
+    }
+
+    // ---------- 播放控制 ----------
+    func play(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_play(h) == 1
+    }
+
+    func pause(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_pause(h) == 1
+    }
+
+    func stop(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_stop(h) == 1
+    }
+
+    // 跳转到 sec 秒（播放中/暂停中都可；暂停中跳转后画面在恢复播放时刷新）
+    func seek(float sec): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_seek(h, sec) == 1
+    }
+
+    // 播放状态：State 枚举（STOPPED / PLAYING / PAUSED / ENDED）
+    func state(): int {
+        if h == null { return State.STOPPED }
+        return core.lib().lp_state(h)
+    }
+
+    func isPlaying(): bool { return state() == State.PLAYING }
+    func isPaused(): bool { return state() == State.PAUSED }
+    func isEnded(): bool { return state() == State.ENDED }
+    func isStopped(): bool { return state() == State.STOPPED }
+
+    func setLoop(bool loop): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_set_loop(h, if loop then 1 else 0) == 1
+    }
+
+    func setVolume(float v): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_set_volume(h, v) == 1
+    }
+
+    func volume(): float {
+        if not isOpen() { return 0.0 }
+        return core.lib().lp_get_volume(h)
+    }
+
+    // 播放倍速（0.5 ~ 2.0，atempo 保持音高；切换时内部按当前位置重新定位）
+    func setRate(float rate): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_set_rate(h, rate) == 1
+    }
+
+    func rate(): float {
+        if not isOpen() { return 1.0 }
+        return core.lib().lp_get_rate(h)
+    }
+
+    // 媒体元数据（没有该字段时返回 ""）
+    func title(): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_meta_title(h))
+    }
+
+    func artist(): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_meta_artist(h))
+    }
+
+    func album(): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_meta_album(h))
+    }
+
+    // 显示旋转（顺时针 0 / 90 / 180 / 270；width()/height() 已按显示方向给出）
+    func rotation(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_rotation(h)
+    }
+
+    // ---------- 多音轨 ----------
+    func audioTrackCount(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_audio_track_count(h)
+    }
+
+    func audioTrack(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_audio_track(h)
+    }
+
+    func audioTrackName(int idx): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_audio_track_name(h, idx))
+    }
+
+    // 切换音轨（按当前位置重新定位）；失败返回 false
+    func setAudioTrack(int idx): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_set_audio_track(h, idx) == 1
+    }
+
+    func audioSampleRate(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_audio_sample_rate(h)
+    }
+
+    func audioChannels(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_audio_channels(h)
+    }
+
+    // ---------- 多视频轨 ----------
+    func videoTrackCount(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_video_track_count(h)
+    }
+
+    func videoTrack(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_video_track(h)
+    }
+
+    func videoTrackName(int idx): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_video_track_name(h, idx))
+    }
+
+    // 切换视频轨（按当前位置重新定位并刷新预览/画面）；失败返回 false
+    func setVideoTrack(int idx): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_set_video_track(h, idx) == 1
+    }
+
+    // ---------- 外挂字幕（SRT）----------
+    // 加载 SRT 文件，返回字幕条数；失败返回 -1（保留原有字幕）
+    func loadSubtitle(string path): int {
+        if not isOpen() { return -1 }
+        return core.lib().lp_subtitle_load(h, path)
+    }
+
+    func subtitleCount(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_subtitle_count(h)
+    }
+
+    // 取 sec 时刻显示的字幕文本（多行用 "\n" 连接），没有则 ""
+    func subtitleAt(float sec): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_subtitle_text_at(h, sec))
+    }
+
+    // 当前字幕的对齐（小键盘 1~9，ASS \anN；没有字幕时为 0）
+    func subtitleAlignAt(float sec): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_subtitle_align_at(h, sec)
+    }
+
+    // ASS 样式子集：\pos(x,y) 归一化 0~1（-1=未指定）、\fsN/PlayResY 高度比例（0=未指定）、
+    // 主色 0xRRGGBB（-1=未指定）、粗体 0/1
+    func subtitlePosXAt(float sec): float {
+        if not isOpen() { return -1.0 }
+        return core.lib().lp_subtitle_posx_at(h, sec)
+    }
+
+    func subtitlePosYAt(float sec): float {
+        if not isOpen() { return -1.0 }
+        return core.lib().lp_subtitle_posy_at(h, sec)
+    }
+
+    func subtitleFontScaleAt(float sec): float {
+        if not isOpen() { return 0.0 }
+        return core.lib().lp_subtitle_fsize_at(h, sec)
+    }
+
+    func subtitleColorAt(float sec): int {
+        if not isOpen() { return -1 }
+        return core.lib().lp_subtitle_color_at(h, sec)
+    }
+
+    func subtitleBoldAt(float sec): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_subtitle_bold_at(h, sec)
+    }
+
+    func clearSubtitle() {
+        if isOpen() { core.lib().lp_subtitle_clear(h) }
+    }
+
+    // 内嵌字幕轨（mov_text / subrip / ass / ssa / webvtt / text）；打开时自动加载第 0 条
+    func subtitleTrackCount(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_subtitle_track_count(h)
+    }
+
+    // 当前内嵌字幕轨索引；-1 = 无或正在用外挂字幕
+    func subtitleTrack(): int {
+        if not isOpen() { return -1 }
+        return core.lib().lp_subtitle_track(h)
+    }
+
+    func subtitleTrackName(int idx): string {
+        if not isOpen() { return "" }
+        return _str(core.lib().lp_subtitle_track_name(h, idx))
+    }
+
+    // 切换内嵌字幕轨：idx < 0 关闭订阅（清空字幕）；成功返回字幕条数（>=0），失败返回 -1
+    func setSubtitleTrack(int idx): int {
+        if not isOpen() { return -1 }
+        return core.lib().lp_set_subtitle_track(h, idx)
+    }
+
+    // ---------- 时间/流信息 ----------
+    func duration(): float {
+        if not isOpen() { return 0.0 }
+        return core.lib().lp_duration(h)
+    }
+
+    func position(): float {
+        if not isOpen() { return 0.0 }
+        return core.lib().lp_position(h)
+    }
+
+    func hasAudio(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_has_audio(h) == 1
+    }
+
+    func hasVideo(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_has_video(h) == 1
+    }
+
+    // 视频帧尺寸（编码尺寸）；无视频返回 0
+    func width(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_width(h)
+    }
+
+    func height(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_height(h)
+    }
+
+    // 一帧 RGBA 字节数 = width * height * 4
+    func frameBytes(): int {
+        return width() * height() * 4
+    }
+
+    // 正在等等待网络/解码数据（暂停或已到 EOF 时为 false）
+    func buffering(): bool {
+        if not isOpen() { return false }
+        return core.lib().lp_buffering(h) == 1
+    }
+
+    // ---------- 视频帧 ----------
+    // 帧序号：每发布一帧 +1；调用方据此判断要不要重新上传纹理
+    func frameSeq(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_frame_seq(h)
+    }
+
+    // 当前帧时间戳（秒，已对齐到片头 = 0）
+    func framePts(): float {
+        if not isOpen() { return 0.0 }
+        return core.lib().lp_frame_pts(h)
+    }
+
+    // 把最新一帧的 RGBA 像素（[R,G,B,A]，紧排）拷到 dst（容量 cap 字节）
+    // 返回拷贝字节数（= frameBytes()，失败/缓冲不够返回 0）
+    func copyFrame(Ptr dst, int cap): int {
+        if not isOpen() or dst == null or cap <= 0 { return 0 }
+        return core.lib().lp_frame_copy(h, dst, cap)
+    }
+
+    // 取一条事件（Event 枚举），没有返回 0；每次调用消费一条
+    func pollEvent(): int {
+        if not isOpen() { return 0 }
+        return core.lib().lp_poll_event(h)
+    }
+
+    // 错误信息（打开失败时来自 openError；播放期错误来自原生层）
+    func error(): string {
+        if h != null {
+            var e = _str(core.lib().lp_error(h))
+            if e != "" { return e }
+        }
+        return openError
+    }
+}

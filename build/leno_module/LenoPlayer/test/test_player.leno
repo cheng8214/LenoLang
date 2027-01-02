@@ -1,0 +1,465 @@
+// LenoPlayer 自测：打开/信息/元数据、播放/暂停/seek/循环/结束事件、倍速、旋转、预览帧、音视频帧输出
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build\leno_module\LenoPlayer\test\test_player.leno
+//
+// 夹具（test/fixtures，由 LenoPlayer/src/tools/mkfixtures.c + 拷入的 bk.mp3 生成）：
+//   sine_2s.wav       2 秒 44.1k 单声道 PCM
+//   tone_2s.flac      2 秒 FLAC（压缩音频）
+//   clip_3s.mp4       3 秒 160x120 10fps mpeg4 + aac（带 title/artist/album 元数据）
+//   portrait_rot90.mp4 80x120 编码 + display matrix 90° → 显示 120x80（四象限纯色验证旋转）
+//   song.mp3          真实 MP3（带内嵌封面流，验证封面不算视频轨）
+//
+// 没音频设备（无头环境）时内核自动退回墙钟，断言仍然成立。
+import "Player" as pl
+import dirs
+import ffi
+import maths
+import times
+use pl.Player
+
+func fail(string msg) {
+    print("[FAIL] " + msg + "\n")
+    _exit(1)
+}
+
+func check(bool cond, string tag) {
+    if not cond { fail(tag) }
+}
+
+func wait_pos(Player p, float minPos, int timeoutMs): bool {
+    var t0 = times.ms()
+    while _int(times.ms() - t0) < timeoutMs {
+        if p.position() >= minPos { return true }
+        sleep(15)
+    }
+    return p.position() >= minPos
+}
+
+func wait_state(Player p, int want, int timeoutMs): bool {
+    var t0 = times.ms()
+    while _int(times.ms() - t0) < timeoutMs {
+        if p.state() == want { return true }
+        sleep(15)
+    }
+    return p.state() == want
+}
+
+// 等待（预览）帧到达：previewSeq > minSeq 或 frameSeq 至少 1
+func wait_frame(Player p, int minSeq, int timeoutMs): bool {
+    var t0 = times.ms()
+    while _int(times.ms() - t0) < timeoutMs {
+        if p.frameSeq() > minSeq { return true }
+        sleep(10)
+    }
+    return p.frameSeq() > minSeq
+}
+
+func pix(Ptr buf, int w, int x, int y, int ch): int {
+    return ffi.read_byte(buf, (y * w + x) * 4 + ch)
+}
+
+main() {
+    check(pl.version() == 1, "version() == 1，实际 " + _str(pl.version()))
+    var fixDir = dirs.join(dirs.dirname(_script()), "fixtures")
+
+    // ==================== ① 打开不存在的文件 ====================
+    var p0 = pl.open(dirs.join(fixDir, "__no_such_file__.mp3"))
+    check(not p0.ok, "不存在的文件 ok=false")
+    check(not p0.isOpen(), "不存在的文件 isOpen=false")
+    check(p0.error() != "", "不存在的文件应带错误文本")
+
+    // ==================== ② WAV：信息 / 音量 ====================
+    var wav = dirs.join(fixDir, "sine_2s.wav")
+    var p = pl.open(wav)
+    if not p.ok { fail("打开 wav 失败: " + p.error()) }
+    check(p.hasAudio(), "wav hasAudio")
+    check(not p.hasVideo(), "wav hasVideo=false")
+    check(maths.abs(p.duration() - 2.0) < 0.25, "wav 时长≈2s 实际=" + _str(p.duration()))
+    check(p.isStopped(), "初始状态 STOPPED 实际=" + _str(p.state()))
+    check(p.position() == 0.0, "初始位置 0 实际=" + _str(p.position()))
+    check(p.frameBytes() == 0, "无视频 frameBytes=0")
+    check(p.copyFrame(null, 0) == 0, "无视频 copyFrame=0")
+    check(p.title() == "", "wav 无标题元数据")
+    check(p.rotation() == 0, "wav rotation=0")
+    check(maths.abs(p.rate() - 1.0) < 0.001, "默认倍速 1.0")
+
+    check(p.setVolume(0.5), "setVolume(0.5)")
+    check(maths.abs(p.volume() - 0.5) < 0.02, "volume≈0.5 实际=" + _str(p.volume()))
+    p.setVolume(2.0)
+    check(p.volume() <= 1.001, "音量上限夹到 1.0 实际=" + _str(p.volume()))
+    p.setVolume(-1.0)
+    check(p.volume() >= -0.001, "音量下限夹到 0.0 实际=" + _str(p.volume()))
+    p.setVolume(1.0)
+
+    // ==================== ③ WAV：播放 / 暂停 / seek / 结束 ====================
+    check(p.play(), "wav play")
+    check(p.isPlaying(), "wav isPlaying")
+    check(wait_pos(p, 0.12, 2500), "播放位置前进 实际=" + _str(p.position()))
+
+    check(p.pause(), "wav pause")
+    check(wait_state(p, pl.State.PAUSED, 500), "状态变 PAUSED")
+    sleep(90)
+    var pos1 = p.position()
+    sleep(280)
+    var pos2 = p.position()
+    check(maths.abs(pos2 - pos1) < 0.06, "暂停期间位置冻结 diff=" + _str(pos2 - pos1))
+
+    check(p.seek(1.0), "wav seek(1.0)")
+    sleep(60)
+    check(maths.abs(p.position() - 1.0) < 0.15, "seek 后位置≈1.0 实际=" + _str(p.position()))
+
+    check(p.play(), "wav 恢复播放")
+    check(wait_pos(p, 1.15, 2000), "恢复后位置继续前进 实际=" + _str(p.position()))
+
+    // 跳到结尾附近等结束事件
+    p.seek(1.86)
+    var ended = false
+    var t0 = times.ms()
+    while _int(times.ms() - t0) < 3000 {
+        var ev = p.pollEvent()
+        if ev == pl.Event.ENDED { ended = true; break }
+        if p.isEnded() { ended = true; break }
+        sleep(15)
+    }
+    check(ended, "播完收到 ENDED 事件/状态 实际 state=" + _str(p.state()))
+    check(p.isEnded(), "结束后状态 ENDED 实际=" + _str(p.state()))
+
+    // 结束后再 play：从头重播
+    check(p.play(), "ENDED 后再 play")
+    check(wait_state(p, pl.State.PLAYING, 500), "重播状态 PLAYING")
+    sleep(120)
+    check(p.position() < 1.0, "重播从头开始 实际=" + _str(p.position()))
+
+    check(p.stop(), "wav stop")
+    check(p.isStopped(), "stop 后 STOPPED")
+    sleep(50)
+    check(maths.abs(p.position()) < 0.1, "stop 后位置回 0 实际=" + _str(p.position()))
+    p.close()
+    check(not p.isOpen(), "close 后 isOpen=false")
+
+    // ==================== ④ 循环播放 ====================
+    var plp = pl.open(wav)
+    if not plp.ok { fail("循环用例打开 wav 失败: " + plp.error()) }
+    check(plp.setLoop(true), "setLoop(true)")
+    check(plp.play(), "loop play")
+    plp.seek(1.72)
+    var wrapped = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 3800 {
+        var st = plp.state()
+        if st == pl.State.ENDED { break }
+        if st == pl.State.PLAYING and plp.position() < 1.0 {
+            wrapped = true
+            break
+        }
+        sleep(20)
+    }
+    check(wrapped, "循环播放应回到开头继续 实际 state=" + _str(plp.state())
+                 + " pos=" + _str(plp.position()))
+    plp.close()
+
+    // ==================== ⑤ 倍速 ====================
+    if p.setRate(2.0) { fail("已关闭的 Player setRate 应返回 false") }
+    var pr = pl.open(wav)
+    if not pr.ok { fail("倍速用例打开 wav 失败: " + pr.error()) }
+    check(pr.setRate(9.0), "setRate(9.0) 应按上限 2.0 生效")
+    check(maths.abs(pr.rate() - 2.0) < 0.01, "rate 上限 2.0 实际=" + _str(pr.rate()))
+    check(pr.setRate(2.0), "setRate(2.0)")
+    check(pr.play(), "倍速 play")
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 600 { sleep(15) }
+    var posFast = pr.position()
+    check(posFast > 0.65 and posFast < 1.55, "2x 播放 600ms 后位置≈1.2 实际=" + _str(posFast))
+    var endFast = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2200 {
+        if pr.isEnded() or pr.pollEvent() == pl.Event.ENDED { endFast = true; break }
+        sleep(15)
+    }
+    check(endFast, "2x 播放应在 ~1s 内播完 实际 state=" + _str(pr.state()) + " pos=" + _str(pr.position()))
+    check(pr.setRate(1.0), "setRate(1.0) 复原")
+    check(maths.abs(pr.rate() - 1.0) < 0.01, "rate 复原 1.0")
+    pr.close()
+
+    // 2x 视频：位置推进速度和帧更新都应加快
+    var vr = pl.open(dirs.join(fixDir, "clip_3s.mp4"))
+    if not vr.ok { fail("倍速 mp4 打开失败: " + vr.error()) }
+    check(vr.setRate(2.0), "mp4 setRate(2.0)")
+    check(vr.play(), "mp4 倍速 play")
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 700 { sleep(15) }
+    var vpos = vr.position()
+    check(vpos > 0.8, "2x 视频 700ms 位置应 >0.8 实际=" + _str(vpos))
+    vr.close()
+
+    // ==================== ⑥ FLAC / MP3 兼容 ====================
+    var fl = pl.open(dirs.join(fixDir, "tone_2s.flac"))
+    if not fl.ok { fail("打开 flac 失败: " + fl.error()) }
+    check(fl.hasAudio(), "flac hasAudio")
+    check(maths.abs(fl.duration() - 2.0) < 0.25, "flac 时长≈2s 实际=" + _str(fl.duration()))
+    fl.close()
+
+    var mp = pl.open(dirs.join(fixDir, "song.mp3"))
+    if not mp.ok { fail("打开 mp3 失败: " + mp.error()) }
+    check(mp.hasAudio(), "mp3 hasAudio")
+    check(not mp.hasVideo(), "mp3 内嵌封面不算视频轨")
+    check(mp.duration() > 10.0, "mp3 时长 > 10s 实际=" + _str(mp.duration()))
+    mp.close()
+
+    // ==================== ⑦ MP4：打开预览 / 帧 / 暂停 seek 预览 / 播完 / 元数据 ====================
+    var v = pl.open(dirs.join(fixDir, "clip_3s.mp4"))
+    if not v.ok { fail("打开 mp4 失败: " + v.error()) }
+    check(v.hasVideo(), "mp4 hasVideo")
+    check(v.hasAudio(), "mp4 hasAudio")
+    check(v.width() == 160 and v.height() == 120, "mp4 尺寸 160x120 实际="
+          + _str(v.width()) + "x" + _str(v.height()))
+    check(maths.abs(v.duration() - 3.0) < 0.35, "mp4 时长≈3s 实际=" + _str(v.duration()))
+    check(v.title() == "Leno 演示片", "mp4 title 元数据 实际=[" + v.title() + "]")
+    check(v.artist() == "LenoPlayer", "mp4 artist 元数据 实际=[" + v.artist() + "]")
+    check(v.album() == "测试夹具", "mp4 album 元数据 实际=[" + v.album() + "]")
+    check(v.rotation() == 0, "mp4 rotation=0")
+
+    var fbytes = v.frameBytes()
+    check(fbytes == 160 * 120 * 4, "frameBytes=160*120*4 实际=" + _str(fbytes))
+    var buf = ffi.malloc(fbytes)
+    if buf == null { fail("malloc 帧缓冲失败") }
+
+    // 打开后未点播放也应自动解出首帧预览
+    check(wait_frame(v, 0, 2500), "打开后应自动解出预览首帧 seq=" + _str(v.frameSeq()))
+    check(wait_state(v, pl.State.STOPPED, 200), "预览后状态仍为 STOPPED")
+    check(v.copyFrame(buf, fbytes) == fbytes, "预览首帧可拷贝")
+    check(ffi.read_byte(buf, 3) == 255, "首帧 alpha=255 实际=" + _str(ffi.read_byte(buf, 3)))
+    var nonzero = 0
+    for 0 : 199 to i {
+        if ffi.read_byte(buf, i) != 0 { nonzero = nonzero + 1 }
+    }
+    check(nonzero > 20, "首帧像素非全空 非零字节=" + _str(nonzero))
+
+    check(v.play(), "mp4 play")
+    // 播放中帧持续更新
+    var seq1 = v.frameSeq()
+    var seq2 = seq1
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 1800 {
+        seq2 = v.frameSeq()
+        if seq2 >= seq1 + 2 { break }
+        sleep(20)
+    }
+    check(seq2 >= seq1 + 2, "帧持续更新 " + _str(seq1) + "→" + _str(seq2))
+    check(v.position() > 0.1, "视频播放位置前进 实际=" + _str(v.position()))
+
+    // 暂停时 seek：应更新位置并且画面预览帧跟上（无需恢复播放）
+    check(v.pause(), "mp4 pause")
+    check(wait_state(v, pl.State.PAUSED, 500), "mp4 PAUSED")
+    sleep(80)
+    var seqBeforeSeek = v.frameSeq()
+    check(v.seek(2.0), "mp4 暂停 seek(2.0)")
+    sleep(100)
+    check(maths.abs(v.position() - 2.0) < 0.2, "暂停 seek 位置≈2.0 实际=" + _str(v.position()))
+    var fpts = v.framePts()
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2500 {
+        fpts = v.framePts()
+        if fpts >= 1.88 and v.frameSeq() > seqBeforeSeek { break }
+        sleep(20)
+    }
+    check(fpts >= 1.88, "暂停 seek 后预览帧 pts 跟上 实际=" + _str(fpts))
+    check(v.frameSeq() > seqBeforeSeek, "暂停 seek 后预览帧序号增长")
+    check(wait_state(v, pl.State.PAUSED, 200), "预览后仍 PAUSED")
+
+    check(v.play(), "mp4 恢复播放")
+    var vend = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 3000 {
+        if v.isEnded() or v.pollEvent() == pl.Event.ENDED { vend = true; break }
+        sleep(15)
+    }
+    check(vend, "mp4 播完 ENDED 实际 state=" + _str(v.state()))
+    v.close()
+    ffi.free(buf)
+
+    // ==================== ⑧ 旋转：display matrix 90° ====================
+    var rot = pl.open(dirs.join(fixDir, "portrait_rot90.mp4"))
+    if not rot.ok { fail("打开旋转夹具失败: " + rot.error()) }
+    check(rot.rotation() == 90, "rotation=90 实际=" + _str(rot.rotation()))
+    check(rot.width() == 120 and rot.height() == 80, "旋转后显示尺寸应为 120x80 实际="
+          + _str(rot.width()) + "x" + _str(rot.height()))
+    check(wait_frame(rot, 0, 2500), "旋转视频应解出预览帧")
+    var rbuf = ffi.malloc(rot.frameBytes())
+    if rbuf == null { fail("malloc 旋转帧缓冲失败") }
+    check(rot.copyFrame(rbuf, rot.frameBytes()) == rot.frameBytes(), "旋转帧拷贝")
+    var rw = rot.width()
+    // 存储 TL 红 / TR 绿 / BL 蓝 / BR 白 → 顺时针 90° 后：显示 TL 蓝 / TR 红 / BL 白 / BR 绿
+    var tlR = pix(rbuf, rw, 25, 15, 0); var tlG = pix(rbuf, rw, 25, 15, 1); var tlB = pix(rbuf, rw, 25, 15, 2)
+    var trR = pix(rbuf, rw, 95, 15, 0); var trG = pix(rbuf, rw, 95, 15, 1); var trB = pix(rbuf, rw, 95, 15, 2)
+    var blR = pix(rbuf, rw, 25, 65, 0); var blG = pix(rbuf, rw, 25, 65, 1); var blB = pix(rbuf, rw, 25, 65, 2)
+    var brR = pix(rbuf, rw, 95, 65, 0); var brG = pix(rbuf, rw, 95, 65, 1); var brB = pix(rbuf, rw, 95, 65, 2)
+    check(tlB > tlR + 40, "显示左上应偏蓝 实际 RGB=" + _str(tlR) + "," + _str(tlG) + "," + _str(tlB))
+    check(trR > trB + 40, "显示右上应偏红 实际 RGB=" + _str(trR) + "," + _str(trG) + "," + _str(trB))
+    check(blR > 170 and blG > 170 and blB > 170, "显示左下应偏白 实际 RGB="
+          + _str(blR) + "," + _str(blG) + "," + _str(blB))
+    check(brG > brR + 30 and brG > brB + 30, "显示右下应偏绿 实际 RGB="
+          + _str(brR) + "," + _str(brG) + "," + _str(brB))
+    rot.close()
+    ffi.free(rbuf)
+
+    // ==================== ⑨ 多音轨切换 ====================
+    var ma = pl.open(dirs.join(fixDir, "multi_audio.mp4"))
+    if not ma.ok { fail("打开多音轨夹具失败: " + ma.error()) }
+    check(ma.hasAudio(), "多音轨 hasAudio")
+    check(ma.audioTrackCount() == 2, "音轨数=2 实际=" + _str(ma.audioTrackCount()))
+    check(ma.audioTrack() == 0, "默认音轨 0 实际=" + _str(ma.audioTrack()))
+    check(ma.audioSampleRate() == 44100, "音轨0采样率 44100 实际=" + _str(ma.audioSampleRate()))
+    check(ma.audioChannels() == 1, "音轨0声道 1 实际=" + _str(ma.audioChannels()))
+    var name0 = ma.audioTrackName(0)
+    var name1 = ma.audioTrackName(1)
+    check(name0 != "" and name1 != "", "音轨名非空: [" + name0 + "] [" + name1 + "]")
+    check(ma.play(), "多音轨 play")
+    check(wait_pos(ma, 0.1, 2500), "多音轨播放位置前进 实际=" + _str(ma.position()))
+    var posBefore = ma.position()
+    check(ma.setAudioTrack(1), "setAudioTrack(1)")
+    var switched = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2500 {
+        if ma.audioTrack() == 1 and ma.audioSampleRate() == 22050 { switched = true; break }
+        sleep(20)
+    }
+    check(switched, "切到音轨1(22050Hz) 实际 track=" + _str(ma.audioTrack()) + " sr=" + _str(ma.audioSampleRate()))
+    check(maths.abs(ma.position() - posBefore) < 0.7, "切轨后位置基本保持 前=" + _str(posBefore) + " 后=" + _str(ma.position()))
+    check(wait_pos(ma, posBefore + 0.12, 2000), "切轨后继续播放 实际=" + _str(ma.position()))
+    check(ma.setAudioTrack(0), "切回音轨0")
+    switched = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2500 {
+        if ma.audioTrack() == 0 and ma.audioSampleRate() == 44100 { switched = true; break }
+        sleep(20)
+    }
+    check(switched, "切回音轨0(44100Hz)")
+    check(not ma.setAudioTrack(9), "非法音轨索引返回 false")
+    ma.close()
+
+    // ==================== ⑩ 外挂字幕 SRT ====================
+    var sp = pl.open(wav)
+    if not sp.ok { fail("字幕用例打开 wav 失败") }
+    var srt = dirs.join(fixDir, "sample.srt")
+    var nsub = sp.loadSubtitle(srt)
+    check(nsub == 3, "SRT 条数=3 实际=" + _str(nsub))
+    check(sp.subtitleCount() == 3, "subtitleCount=3")
+    check(sp.subtitleAt(0.1) == "", "0.1s 无字幕 实际=[" + sp.subtitleAt(0.1) + "]")
+    check(sp.subtitleAt(0.5) == "第一句字幕：你好 LenoPlayer", "0.5s 字幕 实际=[" + sp.subtitleAt(0.5) + "]")
+    check(sp.subtitleAt(1.5) == "第二句 带格式标签", "1.5s 字幕去标签 实际=[" + sp.subtitleAt(1.5) + "]")
+    check(sp.subtitleAt(2.5) == "第三句\n第二行文本", "2.5s 多行字幕 实际=[" + sp.subtitleAt(2.5) + "]")
+    check(sp.subtitleAt(9.0) == "", "9s 无字幕")
+    check(sp.subtitleAlignAt(0.5) == 2, "0.5s 字幕对齐默认 2 实际=" + _str(sp.subtitleAlignAt(0.5)))
+    check(sp.subtitleAlignAt(1.5) == 8, "1.5s {\\an8} 对齐=8 实际=" + _str(sp.subtitleAlignAt(1.5)))
+    check(sp.subtitleAlignAt(2.5) == 2, "2.5s 对齐=2 实际=" + _str(sp.subtitleAlignAt(2.5)))
+    check(sp.subtitleAlignAt(9.0) == 0, "9s 无字幕对齐=0")
+    // ASS 样式子集：第二句带 \pos(192,72)\c&H00FF00&\fs28\b1（默认脚本分辨率 384x288）
+    check(maths.abs(sp.subtitlePosXAt(1.5) - 0.5) < 0.01, "\\pos x=0.5 实际=" + _str(sp.subtitlePosXAt(1.5)))
+    check(maths.abs(sp.subtitlePosYAt(1.5) - 0.25) < 0.01, "\\pos y=0.25 实际=" + _str(sp.subtitlePosYAt(1.5)))
+    check(sp.subtitleColorAt(1.5) == 65280, "\\c&H00FF00& → 0x00FF00 实际=" + _str(sp.subtitleColorAt(1.5)))
+    check(maths.abs(sp.subtitleFontScaleAt(1.5) - 28.0 / 288.0) < 0.004, "\\fs28 → 28/288 实际=" + _str(sp.subtitleFontScaleAt(1.5)))
+    check(sp.subtitleBoldAt(1.5) == 1, "\\b1 粗体 实际=" + _str(sp.subtitleBoldAt(1.5)))
+    check(sp.subtitlePosXAt(0.5) < 0.0 and sp.subtitlePosYAt(0.5) < 0.0, "无 \\pos 返回 -1")
+    check(sp.subtitleColorAt(0.5) == -1, "无颜色返回 -1 实际=" + _str(sp.subtitleColorAt(0.5)))
+    check(sp.subtitleFontScaleAt(0.5) == 0.0, "无字号返回 0")
+    check(sp.subtitleBoldAt(0.5) == 0, "无粗体返回 0")
+    check(sp.subtitlePosXAt(9.0) < 0.0, "无字幕时段 \\pos 返回 -1")
+    check(sp.loadSubtitle(dirs.join(fixDir, "__no_such__.srt")) == -1, "加载不存在的字幕返回 -1")
+    check(sp.subtitleCount() == 3, "加载失败保留原字幕")
+    sp.clearSubtitle()
+    check(sp.subtitleCount() == 0, "clearSubtitle 后 0 条")
+    check(sp.subtitleAt(0.5) == "", "清空后无字幕")
+    sp.close()
+
+    // ==================== ⑪ 内嵌字幕轨（mp4 mov_text）====================
+    var em = pl.open(dirs.join(fixDir, "embedded_sub.mp4"))
+    if not em.ok { fail("打开内嵌字幕夹具失败: " + em.error()) }
+    check(em.subtitleTrackCount() == 1, "内嵌字幕轨数=1 实际=" + _str(em.subtitleTrackCount()))
+    check(em.subtitleTrack() == 0, "默认选中内嵌字幕轨 0 实际=" + _str(em.subtitleTrack()))
+    var sname = em.subtitleTrackName(0)
+    check(sname != "", "内嵌字幕轨名非空 实际=[" + sname + "]")
+    check(em.subtitleCount() == 2, "内嵌字幕条数=2 实际=" + _str(em.subtitleCount()))
+    check(em.subtitleAt(0.1) == "", "内嵌 0.1s 无字幕")
+    check(em.subtitleAt(0.5) == "内嵌字幕第一句", "内嵌 0.5s 字幕 实际=[" + em.subtitleAt(0.5) + "]")
+    check(em.subtitleAt(1.7) == "内嵌字幕第二句\n第二行", "内嵌 1.7s 两行字幕 实际=[" + em.subtitleAt(1.7) + "]")
+    check(em.subtitleAlignAt(0.5) == 2, "内嵌 0.5s 对齐=2 实际=" + _str(em.subtitleAlignAt(0.5)))
+    check(em.subtitleAlignAt(1.7) == 2, "mov_text 不带样式对齐默认=2 实际=" + _str(em.subtitleAlignAt(1.7)))
+    check(em.subtitleAt(2.5) == "", "内嵌 2.5s 无字幕")
+    // 外挂字幕覆盖内嵌
+    check(em.loadSubtitle(srt) == 3, "外挂覆盖内嵌")
+    check(em.subtitleTrack() == -1, "外挂后 subtitleTrack=-1")
+    check(em.subtitleAt(0.5) == "第一句字幕：你好 LenoPlayer", "外挂覆盖生效")
+    // 再切回内嵌轨 0
+    check(em.setSubtitleTrack(0) == 2, "切回内嵌轨0 返回 2 条")
+    check(em.subtitleTrack() == 0, "subtitleTrack 回 0")
+    check(em.subtitleAt(0.5) == "内嵌字幕第一句", "切回内嵌生效")
+    check(em.setSubtitleTrack(-1) == 1, "关闭字幕返回 1")
+    check(em.subtitleCount() == 0, "关闭后字幕 0 条")
+    check(em.subtitleTrack() == -1, "关闭后 track=-1")
+    check(em.setSubtitleTrack(9) == -1, "非法字幕轨返回 -1")
+    // 内嵌字幕 + 视频播放仍正常
+    check(em.play(), "内嵌字幕视频 play")
+    check(wait_pos(em, 0.15, 2500), "内嵌字幕视频位置前进")
+    em.close()
+
+    // ==================== ⑪b 内嵌 ASS 字幕（mkv）+ 对齐 ====================
+    var mk = pl.open(dirs.join(fixDir, "embedded_sub.mkv"))
+    if not mk.ok { fail("打开 MKV 字幕夹具失败: " + mk.error()) }
+    check(mk.hasVideo(), "mkv hasVideo")
+    check(mk.subtitleTrackCount() == 1, "mkv 内嵌字幕轨数=1 实际=" + _str(mk.subtitleTrackCount()))
+    check(mk.subtitleCount() == 2, "mkv 内嵌字幕条数=2 实际=" + _str(mk.subtitleCount()))
+    check(mk.subtitleAt(0.5) == "MKV 内嵌字幕一", "mkv 0.5s 字幕 实际=[" + mk.subtitleAt(0.5) + "]")
+    check(mk.subtitleAt(1.7) == "MKV 顶部字幕\n第二行", "mkv 1.7s 字幕 实际=[" + mk.subtitleAt(1.7) + "]")
+    check(mk.subtitleAlignAt(0.5) == 2, "mkv cue1 对齐=2 实际=" + _str(mk.subtitleAlignAt(0.5)))
+    check(mk.subtitleAlignAt(1.7) == 8, "mkv {\\an8} 对齐=8 实际=" + _str(mk.subtitleAlignAt(1.7)))
+    // MKV ASS 第二句：\pos(192,36)\fs24\c&H0000FF&（PlayRes 384x288）
+    check(maths.abs(mk.subtitlePosXAt(1.7) - 0.5) < 0.01, "mkv \\pos x=0.5 实际=" + _str(mk.subtitlePosXAt(1.7)))
+    check(maths.abs(mk.subtitlePosYAt(1.7) - 0.125) < 0.01, "mkv \\pos y=0.125 实际=" + _str(mk.subtitlePosYAt(1.7)))
+    check(mk.subtitleColorAt(1.7) == 16711680, "mkv \\c&H0000FF& → 0xFF0000 实际=" + _str(mk.subtitleColorAt(1.7)))
+    check(maths.abs(mk.subtitleFontScaleAt(1.7) - 24.0 / 288.0) < 0.004, "mkv \\fs24 → 24/288 实际=" + _str(mk.subtitleFontScaleAt(1.7)))
+    check(mk.subtitlePosXAt(0.5) < 0.0 and mk.subtitleColorAt(0.5) == -1, "mkv cue1 无样式返回默认")
+    check(mk.play(), "mkv play")
+    check(wait_pos(mk, 0.15, 2500), "mkv 播放位置前进")
+    mk.close()
+
+    // ==================== ⑫ 多视频轨切换 ====================
+    var mvr = pl.open(dirs.join(fixDir, "multi_video.mp4"))
+    if not mvr.ok { fail("打开多视频轨夹具失败: " + mvr.error()) }
+    check(mvr.hasVideo(), "多视频轨 hasVideo")
+    check(mvr.videoTrackCount() == 2, "视频轨数=2 实际=" + _str(mvr.videoTrackCount()))
+    check(mvr.videoTrack() == 0, "默认视频轨 0 实际=" + _str(mvr.videoTrack()))
+    check(mvr.width() == 160 and mvr.height() == 120, "轨0 尺寸 160x120 实际="
+          + _str(mvr.width()) + "x" + _str(mvr.height()))
+    check(mvr.videoTrackName(0) != "" and mvr.videoTrackName(1) != "", "视频轨名非空")
+    check(wait_frame(mvr, 0, 2500), "多视频轨应出预览首帧")
+    var seqBeforeTrack = mvr.frameSeq()
+    check(mvr.setVideoTrack(1), "setVideoTrack(1)")
+    var vsw = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2500 {
+        if mvr.videoTrack() == 1 and mvr.width() == 80 and mvr.height() == 60 { vsw = true; break }
+        sleep(20)
+    }
+    check(vsw, "切到视频轨1(80x60) 实际 track=" + _str(mvr.videoTrack()) + " "
+          + _str(mvr.width()) + "x" + _str(mvr.height()))
+    var mvbuf = ffi.malloc(80 * 60 * 4)
+    check(wait_frame(mvr, seqBeforeTrack, 2500), "切换视频轨后应有新预览帧")
+    check(mvr.copyFrame(mvbuf, 80 * 60 * 4) == 80 * 60 * 4, "切换后帧尺寸 80x60")
+    check(mvr.play(), "多视频轨 play")
+    check(wait_pos(mvr, 0.15, 2500), "切换视频轨后播放位置前进 实际=" + _str(mvr.position()))
+    check(mvr.setVideoTrack(0), "切回视频轨 0")
+    var vsw0 = false
+    t0 = times.ms()
+    while _int(times.ms() - t0) < 2500 {
+        if mvr.videoTrack() == 0 and mvr.width() == 160 and mvr.height() == 120 { vsw0 = true; break }
+        sleep(20)
+    }
+    check(vsw0, "切回视频轨0(160x120)")
+    check(not mvr.setVideoTrack(9), "非法视频轨索引返回 false")
+    ffi.free(mvbuf)
+    mvr.close()
+
+    print("[OK] LenoPlayer 全部用例通过\n")
+}

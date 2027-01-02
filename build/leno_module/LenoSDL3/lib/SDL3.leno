@@ -563,6 +563,7 @@ export const SPLIT_VERTICAL   = spl.Splitter.VERTICAL
 export const PIXELFORMAT_RGBA8888 = core.PIXELFORMAT_RGBA8888
 export const PIXELFORMAT_ARGB8888 = core.PIXELFORMAT_ARGB8888
 export const PIXELFORMAT_BGRA8888 = core.PIXELFORMAT_BGRA8888
+export const PIXELFORMAT_ABGR8888 = core.PIXELFORMAT_ABGR8888
 export const SDL_FRect_SIZE  = core.SDL_FRect_SIZE
 export const SDL_Rect_SIZE   = core.SDL_Rect_SIZE
 export const SDL_FPoint_SIZE = core.SDL_FPoint_SIZE
@@ -786,6 +787,9 @@ export func _dbgTexIdxCount(): int { return r._dbgTexIdxCount() }
 export func createEvent(): Event                { return evt.createEvent() }
 export func createFont(string p, float s): Font { return fnt.createFont(p, s) }
 export func createFontAuto(float s): Font    { return fnt.createFontAuto(s) }
+// ★ 2027-01-02：补可选字形 style（0 正常 / 1 粗体 / 2 斜体 / 3 粗+斜）—— MVPlayer 字幕 \b1 粗体要用；
+//   下层 sdl_font.createFontAuto 早就有该参数，只是门面漏传（默认 0，向后兼容 ✓）
+export func createFontAutoStyled(float s, int style): Font { return fnt.createFontAuto(s, style) }
 // 引用计数版字体获取/释放：acquire 时 +1，release 时 -1，归零才真正关闭并从池摘除，
 // 避免共享字体被任一持有方直接 close 误关。控件内部统一使用此组 API。
 export func acquireFont(string p, float s): Font    { return fnt.acquireFont(p, s) }

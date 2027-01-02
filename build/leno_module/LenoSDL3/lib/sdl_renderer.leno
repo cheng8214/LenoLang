@@ -1541,6 +1541,12 @@ const BX_TEX    = 4   // 批处理文字纹理
         return _lib.SDL_CreateTexture(handle, format, access, w, h)
     }
 
+    // 销毁 createTexture 建出来的纹理（2027-01-02 补：此前只能自己声 clib 调 SDL_DestroyTexture，
+    //   LenoPlayer 视频帧尺寸变化时要重建纹理，顺手补成 Renderer 的正式方法，传 null 忽略）
+    func destroyTexture(Ptr[u8] texture) {
+        if texture != null { _lib.SDL_DestroyTexture(texture) }
+    }
+
     // 更新纹理像素数据
     // pixels 用**通用 Ptr**：像素缓冲现在是 `Ptr[i32]`（一个像素一个 u32），
     //   SDL 侧只关心地址 ⇒ 让调用方两种类型都能传（Ptr[u8] / Ptr[i32]）。

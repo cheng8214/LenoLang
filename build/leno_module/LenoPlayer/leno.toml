@@ -1,0 +1,18 @@
+[package]
+name = "LenoPlayer"
+version = "0.1.0"
+description = "Leno 媒体播放器模块：FFmpeg 解封装/解码（音频+视频）+ miniaudio 音频输出，本地文件 / HTTP(S) 流"
+authors = ""
+license = "LGPL-2.1-or-later"
+
+[modules]
+root = "lib"
+
+# 原生层：player_core（把 FFmpeg 8.0 静态库 + miniaudio 编进一个动态库，Linux 版含 openssl 静态 TLS）
+# 源码与 FFmpeg 构建脚本：LenoMoudleSrc/LenoPlayer/src（FFmpeg 走 LGPL 构建：--disable-gpl）
+#
+# win / linux 已产出（release 版：去调试符号，win ~11MB、linux ~12MB）；mac 待构建后补
+#   mac = "lib/mac/player_core.dylib"
+[native-libs.player_core]
+win   = "lib/win/player_core.dll"
+linux = "lib/linux/player_core.so"

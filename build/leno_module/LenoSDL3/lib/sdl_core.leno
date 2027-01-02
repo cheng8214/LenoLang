@@ -550,6 +550,10 @@ export enum ScaleMode { NEAREST = 0; LINEAR = 1; BEST = 2 }
 export const PIXELFORMAT_RGBA8888 = 373694468  // SDL_PIXELFORMAT_RGBA8888 = 0x16462004
 export const PIXELFORMAT_ARGB8888 = 372645892  // SDL_PIXELFORMAT_ARGB8888 = 0x16362004
 export const PIXELFORMAT_BGRA8888 = 377888772  // SDL_PIXELFORMAT_BGRA8888 = 0x16862004
+// ★ 2027-01-02：补 ABGR8888 = 0x16762004。小端下它在内存里的字节序正好是 [R,G,B,A]
+//   —— LenoPlayer 解码出的 RGBA 帧（swscale AV_PIX_FMT_RGBA）可直接 updateTexture 上传，
+//   不用再在 Leno 侧逐字节倒腾（RGBA8888 的内存字节序是 [A,B,G,R]，对不上）。
+export const PIXELFORMAT_ABGR8888 = 376840196  // SDL_PIXELFORMAT_ABGR8888 = 0x16762004
 
 export const SDL_FRect_SIZE  = 16
 export const SDL_Rect_SIZE   = 16

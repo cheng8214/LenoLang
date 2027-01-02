@@ -1,0 +1,134 @@
+// player_core.leno — LenoPlayer 原生内核绑定（player_core.dll / .so / .dylib）与库加载
+//
+// 作用：声明 C 侧 `lp_*` 函数并负责按平台找库；具体播放器 API 在 Player.leno。
+// 加载顺序与 LenoMusic/music_core 保持一致（模块目录 / 全局缓存 / CWD / lib / 脚本目录 / exe 目录）。
+import ffi
+import dirs
+import files
+
+clib player_core {
+    i32 lp_version()
+    str8 lp_last_error()
+    Ptr lp_open(str8 path, str8 headers)
+    void lp_close(Ptr h)
+    i32 lp_play(Ptr h)
+    i32 lp_pause(Ptr h)
+    i32 lp_stop(Ptr h)
+    i32 lp_seek(Ptr h, f64 sec)
+    i32 lp_state(Ptr h)
+    i32 lp_set_loop(Ptr h, i32 loop)
+    i32 lp_set_volume(Ptr h, f64 vol)
+    f64 lp_get_volume(Ptr h)
+    i32 lp_set_rate(Ptr h, f64 rate)
+    f64 lp_get_rate(Ptr h)
+    str8 lp_meta_title(Ptr h)
+    str8 lp_meta_artist(Ptr h)
+    str8 lp_meta_album(Ptr h)
+    i32 lp_rotation(Ptr h)
+    i32 lp_audio_track_count(Ptr h)
+    i32 lp_audio_track(Ptr h)
+    str8 lp_audio_track_name(Ptr h, i32 idx)
+    i32 lp_set_audio_track(Ptr h, i32 idx)
+    i32 lp_audio_sample_rate(Ptr h)
+    i32 lp_audio_channels(Ptr h)
+    i32 lp_video_track_count(Ptr h)
+    i32 lp_video_track(Ptr h)
+    str8 lp_video_track_name(Ptr h, i32 idx)
+    i32 lp_set_video_track(Ptr h, i32 idx)
+    i32 lp_subtitle_load(Ptr h, str8 path)
+    i32 lp_subtitle_count(Ptr h)
+    str8 lp_subtitle_text_at(Ptr h, f64 sec)
+    i32 lp_subtitle_align_at(Ptr h, f64 sec)
+    f64 lp_subtitle_posx_at(Ptr h, f64 sec)
+    f64 lp_subtitle_posy_at(Ptr h, f64 sec)
+    f64 lp_subtitle_fsize_at(Ptr h, f64 sec)
+    i32 lp_subtitle_color_at(Ptr h, f64 sec)
+    i32 lp_subtitle_bold_at(Ptr h, f64 sec)
+    void lp_subtitle_clear(Ptr h)
+    i32 lp_subtitle_track_count(Ptr h)
+    i32 lp_subtitle_track(Ptr h)
+    str8 lp_subtitle_track_name(Ptr h, i32 idx)
+    i32 lp_set_subtitle_track(Ptr h, i32 idx)
+    f64 lp_position(Ptr h)
+    f64 lp_duration(Ptr h)
+    i32 lp_has_audio(Ptr h)
+    i32 lp_has_video(Ptr h)
+    i32 lp_width(Ptr h)
+    i32 lp_height(Ptr h)
+    i32 lp_buffering(Ptr h)
+    i64 lp_frame_seq(Ptr h)
+    f64 lp_frame_pts(Ptr h)
+    i32 lp_frame_copy(Ptr h, Ptr dst, i32 cap)
+    i32 lp_poll_event(Ptr h)
+    str8 lp_error(Ptr h)
+}
+
+// ==================== 库加载 ====================
+var g_path = ""
+var g_ok = false
+player_core g_lib = null
+
+export func rel_path(): string {
+    if _os() == "windows" { return "win/player_core.dll" }
+    if _os() == "macos"   { return "mac/player_core.dylib" }
+    return "linux/player_core.so"
+}
+
+export func bare_name(): string {
+    if _os() == "windows" { return "player_core.dll" }
+    if _os() == "macos"   { return "player_core.dylib" }
+    return "player_core.so"
+}
+
+func find_dll() {
+    var rel = rel_path()
+    var bare = bare_name()
+
+    Array[string] roots = []
+    roots.add(dirs.join(_homedir(), ".leno", "pkgs", "LenoPlayer", "lib"))
+    roots.add("")
+    roots.add("lib")
+    roots.add(dirs.join("..", "..", "lib"))
+    var scr = dirs.script_dir()
+    if scr != null {
+        roots.add(scr)
+        roots.add(dirs.join(scr, "..", "..", "lib"))
+    }
+    for roots to base {
+        var p = rel
+        if base != "" { p = dirs.join(base, rel) }
+        if files.exists(p) { g_path = p; return }
+        var q = bare
+        if base != "" { q = dirs.join(base, bare) }
+        if files.exists(q) { g_path = q; return }
+    }
+    // 兜底交给 ffi.load 按模块目录解析（能命中 lib/win/player_core.dll 这类相对路径）
+    g_path = rel
+}
+
+export func lib(): player_core {
+    if g_lib == null {
+        if not g_ok { find_dll(); g_ok = true }
+        g_lib = ffi.load(g_path)
+    }
+    return g_lib
+}
+
+export func init(string dll): bool {
+    if g_ok { return true }
+    g_path = dll
+    g_ok = true
+    return true
+}
+
+export func uninit() {
+    g_lib = null
+    g_path = ""
+    g_ok = false
+}
+
+export func version(): int {
+    var l = lib()
+    if l == null { return 0 }
+    return l.lp_version()
+}

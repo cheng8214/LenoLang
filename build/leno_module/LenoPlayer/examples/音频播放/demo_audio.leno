@@ -1,0 +1,50 @@
+// demo_audio.leno — LenoPlayer 纯音频播放示例（控制台）
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build\leno_module\LenoPlayer\examples\音频播放\demo_audio.leno
+// 或指定文件：
+//   set LENO_PLAYER_FILE=D:\Music\晴天.flac && build\leno.exe ...\demo_audio.leno
+import "Player" as pl
+import dirs
+import times
+use pl.Player
+
+main() {
+    var fixDir = dirs.join(dirs.dirname(_script()), "..", "..", "test", "fixtures")
+    var path = _env_or("LENO_PLAYER_FILE", dirs.join(fixDir, "sine_2s.wav"))
+    var p = pl.open(path)
+    if not p.ok {
+        print("打开失败: " + p.error())
+        return
+    }
+    print("文件: " + path)
+    print("时长: " + _str(p.duration()) + "s  音频=" + _str(p.hasAudio())
+          + "  视频=" + _str(p.hasVideo()) + "  尺寸=" + _str(p.width()) + "x" + _str(p.height()))
+
+    p.setVolume(0.8)
+    p.play()
+    print("开始播放（音量 " + _str(p.volume()) + "）")
+    for 0 : 5 to i {
+        sleep(250)
+        print("  t=" + _str(_int(times.ms())) + "ms  position=" + _str(p.position())
+              + "s  state=" + _str(p.state()) + "  buffering=" + _str(p.buffering()))
+    }
+
+    p.pause()
+    var pos1 = p.position()
+    sleep(300)
+    print("暂停: " + _str(pos1) + "s → 300ms 后 " + _str(p.position()) + "s（应几乎不变）")
+
+    p.seek(1.0)
+    sleep(80)
+    print("seek(1.0) 后 position=" + _str(p.position()) + "s")
+    p.play()
+    while p.isPlaying() {
+        if p.pollEvent() == pl.Event.ENDED { break }
+        sleep(30)
+    }
+    print("播放结束: state=" + _str(p.state()) + " position=" + _str(p.position()) + "s")
+
+    p.stop()
+    p.close()
+}

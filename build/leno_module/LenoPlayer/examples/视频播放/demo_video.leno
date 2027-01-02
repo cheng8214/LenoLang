@@ -1,0 +1,121 @@
+// demo_video.leno — LenoPlayer + LenoSDL3 视频播放示例（480×360 画面 + 底部进度条）
+//
+// 跑法（仓库根目录）：
+//   build\leno.exe build\leno_module\LenoPlayer\examples\视频播放\demo_video.leno
+// 指定文件：set LENO_PLAYER_FILE=D:\mv\xxx.mp4
+// 键位：空格 暂停/继续，←/→ 跳 5 秒，ESC 退出。
+// 自测：set LENO_DEMO_AUTO=1 ⇒ 播约 2 秒（或播完）自动退出并打印帧数。
+//
+// 纹理格式必须用 PIXELFORMAT_ABGR8888：LenoPlayer 输出的是 [R,G,B,A] 字节序，
+// 小端下它正对应 SDL_PIXELFORMAT_ABGR8888（见 LenoSDL3/lib/sdl_core.leno 的常量注释）。
+import "Player" as pl
+import "SDL3" as SDL3
+import dirs
+import ffi
+import maths
+use pl.Player
+use SDL3.Event
+use SDL3.Renderer
+use SDL3.Scancode
+use SDL3.TextureAccess
+
+var GP = new Player()
+var GTex = null as Ptr[u8]
+var GBuf = null as Ptr
+var GSeq = 0
+var GFrames = 0
+var GVideoW = 0
+var GVideoH = 0
+
+const float VIEW_X = 80.0
+const float VIEW_Y = 36.0
+const float VIEW_W = 480.0
+const float VIEW_H = 360.0
+
+func onEvent(Event ev): bool {
+    if ev.isQuit() or ev.isWindowClose() { return false }
+    if ev.isKeyDown() {
+        var sc = ev.scancode()
+        if sc == Scancode.ESCAPE { return false }
+        if sc == Scancode.SPACE {
+            if GP.isPlaying() { GP.pause() } else { GP.play() }
+            SDL3.requestRedraw()
+        }
+        if sc == Scancode.LEFT { GP.seek(maths.max(GP.position() - 5.0, 0.0)) }
+        if sc == Scancode.RIGHT { GP.seek(GP.position() + 5.0) }
+    }
+    return true
+}
+
+func onRender(Renderer r) {
+    r.setColor(#0E1016FF)
+    r.clear()
+
+    // 有新帧才上传纹理（frameSeq 变了才拷贝/上传，避免每帧白拷贝 480×360）
+    if GP.hasVideo() and GP.width() > 0 {
+        int seq = GP.frameSeq()
+        if seq != GSeq {
+            int vw = GP.width()
+            int vh = GP.height()
+            if GTex == null or vw != GVideoW or vh != GVideoH {
+                if GTex != null { r.destroyTexture(GTex) }
+                if GBuf != null { ffi.free(GBuf) }
+                GVideoW = vw
+                GVideoH = vh
+                GTex = r.createTexture(SDL3.PIXELFORMAT_ABGR8888, TextureAccess.STREAMING, vw, vh)
+                GBuf = ffi.malloc(vw * vh * 4)
+            }
+            if GTex != null and GBuf != null and GP.copyFrame(GBuf, vw * vh * 4) == vw * vh * 4 {
+                r.updateTexture(GTex, null, GBuf, vw * 4)
+                GSeq = seq
+            }
+        }
+    }
+
+    if GTex != null {
+        r.drawTextureAt(GTex, VIEW_X, VIEW_Y, VIEW_W, VIEW_H)
+    }
+
+    // 进度条
+    float dur = GP.duration()
+    float pos = GP.position()
+    float ratio = if dur > 0.0 then maths.saturate(pos / dur) else 0.0
+    r.setColor(#2A2E3AFF)
+    r.fillRect(VIEW_X, VIEW_Y + VIEW_H + 14.0, VIEW_W, 6.0)
+    r.setColor(#50DCFFFF)
+    r.fillRect(VIEW_X, VIEW_Y + VIEW_H + 14.0, VIEW_W * ratio, 6.0)
+
+    GFrames = GFrames + 1
+    SDL3.requestRedraw()
+    if _env_or("LENO_DEMO_AUTO", "") != "" {
+        if GFrames >= 60 or GP.isEnded() { SDL3.requestExit() }
+    }
+}
+
+main() {
+    var fixDir = dirs.join(dirs.dirname(_script()), "..", "..", "test", "fixtures")
+    var path = _env_or("LENO_PLAYER_FILE", dirs.join(fixDir, "clip_3s.mp4"))
+    GP = pl.open(path)
+    if not GP.ok {
+        print("打开失败: " + GP.error())
+        return
+    }
+    print("文件: " + path + "  时长=" + _str(GP.duration()) + "s  "
+          + _str(GP.width()) + "x" + _str(GP.height()) + "  audio=" + _str(GP.hasAudio()))
+
+    var win = SDL3.createWindow({title: "LenoPlayer 视频演示（空格 暂停 / ←→ 跳转 / ESC 退出）", w: 640, h: 440})
+    if not win.ok {
+        print("建窗失败（无显示器？）: " + SDL3.getError())
+        GP.close()
+        return
+    }
+    win.setPosition(0, 0)
+    win.addTimer(16, func() {
+        SDL3.requestRedraw()
+    })
+    GP.play()
+    win.run(onEvent, onRender)
+    print("结束：画了 " + _str(GFrames) + " 帧，state=" + _str(GP.state()) + " pos=" + _str(GP.position()))
+    GP.close()
+    if GBuf != null { ffi.free(GBuf); GBuf = null }
+}
