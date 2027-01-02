@@ -110,7 +110,7 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
     float _usSpeed = 12.0        // 每秒收敛比例（12 ⇒ ~150ms 到位；调小更飘）
     pri Color actColor = #3C96EBFF     // 激活标签
     pri Color txtColor = #78808CFF     // 文字色（非激活）
-    pri Color actTxtColor = #EBEBF5FF  // 激活文字色
+    pri Color actTxtColor = #FFFFFFFF  // 激活文字色（强调底上的字 ⇒ 默认 txtOnAccent，深强调色也看得清 ✓）
     pri Color accColor = #50A0F5FF     // 激活标签下划线
     pri Color brdColor = #5A5F6EFF     // 边框色
     pri int cursor = SystemCursor.POINTER
@@ -171,7 +171,7 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
         tabColor = th.bgAlt
         actColor = th.accent
         txtColor = th.txtDim
-        actTxtColor = th.txt
+        actTxtColor = th.txtOnAccent
         accColor = th.accentBright
         brdColor = th.border
         x    = opts.get("x", 0)
@@ -1119,7 +1119,7 @@ export struct TabControl impl Widget, HitTest, Themeable, Tickable, Visible {
         tabColor = t.bgAlt
         actColor = t.accent
         txtColor = t.txtDim
-        actTxtColor = t.txt
+        actTxtColor = t.txtOnAccent
         accColor = t.accentBright
         brdColor = t.border
         for _pageLayouts.len() to pi { lay.applyThemeChild(_pageLayouts[pi], t) }

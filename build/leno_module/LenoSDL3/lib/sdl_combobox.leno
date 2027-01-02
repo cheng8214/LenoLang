@@ -312,6 +312,11 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         visible = v
         if not v { close() }   // ★ 契约 ③：隐藏宿主必须收起弹层
     }
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：运行时改底色/边框色；显式指定后 applyTheme 不再冲掉
+    func set_bg_color(Color c)     { bgColor = c; bgSet = true; core.markFrameRedraw() }
+    func set_border_color(Color c) { bdrColor = c; bdrSet = true; core.markFrameRedraw() }
+    func get_bg_color(): Color { return bgColor }
+    func get_border_color(): Color { return bdrColor }
     func is_visible(): bool           { return visible }
     func set_font_size(float s)       { _fontSize = s; if _font != null and _font.ok { fnt.releaseFont(_font) }; _font = null }
     func get_x(): float               { return x }

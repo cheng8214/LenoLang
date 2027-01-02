@@ -199,6 +199,7 @@ Array[ControlSpec] _SPECS = [
         _k("bg_color", "color", "", "背景色", "widget"),
         _k("border", "bool", "true", "边框", "widget"),
         _k("border_color", "color", "", "边框色", "widget"),
+        _k("border_on_focus", "bool", "false", "仅聚焦时显示边框", "widget"),
         _k("draw_bg", "bool", "true", "绘制背景", "widget"),
         _k("enabled", "bool", "true", "启用", "widget"),
         _k("focus_color", "color", "", "聚焦色", "widget"),

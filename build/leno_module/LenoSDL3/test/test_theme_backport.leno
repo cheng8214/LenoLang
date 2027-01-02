@@ -1,0 +1,65 @@
+// test_theme_backport.leno —— 2027-01-02 从 LenoMusic 新界面反哺的主题/配色口径回归
+//
+// 覆盖：
+//   ① Canvas 显式指定的 bg_color / border_color 在 applyTheme 下保持（透明容器不再被刷回实心底）
+//   ② ComboBox set_bg_color / set_border_color 显式指定后 applyTheme 不覆盖
+//   ③ Table set_bg_color / set_sep_color 显式指定后 applyTheme 不覆盖
+//   ④ Edit border_on_focus 选项（默认闭）可正常构建
+import "SDL3" as SDL3
+use SDL3.(Canvas, ComboBox, Table, Edit)
+
+int gFail = 0
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() {
+        print("[FAIL] initVideo: " + SDL3.getError() + "\n")
+        _exit(1)
+    }
+    var win = SDL3.createWindow({title: "theme backport test", w: 420, h: 300})
+    if not win.ok {
+        print("[FAIL] createWindow: " + SDL3.getError() + "\n")
+        _exit(1)
+    }
+
+    // ① Canvas：显式指定后保持；没指定则跟随主题
+    Canvas c1 = SDL3.createCanvas({x: 0, y: 0, w: 10, h: 10, bg_color: #00000000, border_color: #112233FF})
+    c1.applyTheme(SDL3.lightTheme())
+    check(c1.get_bg_color() == #00000000, "Canvas 显式透明底色 applyTheme 后保持")
+    check(c1.get_border_color() == #112233FF, "Canvas 显式边框色 applyTheme 后保持")
+    c1.set_bg_color(#445566FF)
+    c1.applyTheme(SDL3.darkTheme())
+    check(c1.get_bg_color() == #445566FF, "Canvas set_bg_color 后 applyTheme 保持")
+    Canvas c2 = SDL3.createCanvas({x: 0, y: 0, w: 10, h: 10})
+    c2.applyTheme(SDL3.lightTheme())
+    check(c2.get_bg_color() == SDL3.lightTheme().bgInput, "Canvas 未指定底色时随 applyTheme 更新")
+
+    // ② ComboBox：setter 后 applyTheme 不覆盖
+    ComboBox cb = SDL3.createComboBox({items: ["a", "b"]})
+    cb.set_bg_color(#123456FF)
+    cb.set_border_color(#654321FF)
+    cb.applyTheme(SDL3.lightTheme())
+    check(cb.get_bg_color() == #123456FF, "ComboBox set_bg_color 后 applyTheme 保持")
+    check(cb.get_border_color() == #654321FF, "ComboBox set_border_color 后 applyTheme 保持")
+
+    // ③ Table：setter 后 applyTheme 不覆盖
+    Table t = SDL3.createTable({headers: ["a"], rows: [["x"]]})
+    t.set_bg_color(#F0F0F0FF)
+    t.set_sep_color(#00000000)
+    t.applyTheme(SDL3.darkTheme())
+    check(t.get_bg_color() == #F0F0F0FF, "Table set_bg_color 后 applyTheme 保持")
+    check(t.get_sep_color() == #00000000, "Table set_sep_color 后 applyTheme 保持")
+
+    // ④ Edit：border_on_focus 选项（默认 false）可正常构建
+    Edit ed = SDL3.createEdit({border_on_focus: true})
+    check(ed.get_w() > 0.0, "Edit border_on_focus 选项可构建")
+
+    if gFail > 0 {
+        print("[RESULT] " + _str(gFail) + " FAILED\n")
+        _exit(1)
+    }
+    print("[RESULT] 全部通过 ✓\n")
+}

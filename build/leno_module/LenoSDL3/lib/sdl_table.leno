@@ -113,6 +113,14 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
     pri Color hovColor = #464E5CFF
     pri Color zebColor = #2C2E36FF
     pri Color txtColor = #EBEBF5FF, sepColor = #464A54FF, sbColor = #787D8CFF
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：opts / setter 显式指定的颜色在 applyTheme 里保持不动
+    //   （原来一律被主题重置 ⇒ 应用想"去网格线 / 表头融进底色"只能每次换主题再套一份改过的主题 ✗）
+    pri bool bgPinned = false
+    pri bool hdrPinned = false
+    pri bool selPinned = false
+    pri bool hovPinned = false
+    pri bool txtPinned = false
+    pri bool sepPinned = false
     // ---- 滚动条观感（与 ScrollView / VirtualGrid 同名同义）----
     //   bar_auto_hide：鼠标不在表内时只留 3px 提示条，移进来才展开 ✓
     //   bar_hover_color：悬停/拖动时的深色（0 = 按 sbColor 自动加深 28）
@@ -480,7 +488,7 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         txtColor = th.txt
         hdrTxtColor = th.txtHeader
         // 正文色可显式指定（浅色页面 + 深色默认主题时必须有这一项，否则白字看不见 ✗）
-        if opts.get("text_color") is Color => tc { txtColor = tc }
+        if opts.get("text_color") is Color => tc { txtColor = tc; txtPinned = true }
         // ★ 复选框列跟随主题（原来 chkColor 是**硬编码**的绿色，既不走主题、又与 CheckBox 观感不一致
         //   ⇒ 2026-10-07 统一到 accent ✓）；勾线跟描边同色 —— 理由见字段声明处那句 ⚠
         chkColor = th.accent
@@ -546,12 +554,12 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         recompute_cols()
 
         // 颜色：opts 未传则保持默认值
-        if opts.get("bg_color") is Color => t { bgColor = t }
-        if opts.get("header_color") is Color => t { hdrColor = t }
-        if opts.get("sel_color") is Color => t { selColor = t }
+        if opts.get("bg_color") is Color => t { bgColor = t; bgPinned = true }
+        if opts.get("header_color") is Color => t { hdrColor = t; hdrPinned = true }
+        if opts.get("sel_color") is Color => t { selColor = t; selPinned = true }
         // hover 行原来只能用主题色（`th.bgHover`）⇒ 应用想调淡一点都做不到 ✗
-        if opts.get("hover_color") is Color => t { hovColor = t }
-        if opts.get("sep_color") is Color => t { sepColor = t }
+        if opts.get("hover_color") is Color => t { hovColor = t; hovPinned = true }
+        if opts.get("sep_color") is Color => t { sepColor = t; sepPinned = true }
         _drawBorder = opts.get("border", true)                       // 外框开关（默认开 ✓）
         solidSel = opts.get("solid_sel", true)                       // 选中行是否强制不透明
         if opts.get("border_color") is Color => t { bdrColor = t }
@@ -1261,6 +1269,14 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
         colWPrefixValid = false; totalWValid = false; invalidate_sb(); invalidate_fitted()
     }
     func set_enabled(bool e) { enabled = e }
+    // ★ 2027-01-02 反哺：运行时改色 setter（显式指定后在 applyTheme 里保持不动 ✓）
+    func set_bg_color(Color c)     { bgColor = c; bgPinned = true; core.markFrameRedraw() }
+    func set_header_color(Color c) { hdrColor = c; hdrPinned = true; core.markFrameRedraw() }
+    func set_sep_color(Color c)    { sepColor = c; sepPinned = true; core.markFrameRedraw() }
+    func set_sel_color(Color c)    { selColor = c; selPinned = true; core.markFrameRedraw() }
+    func set_hover_color(Color c)  { hovColor = c; hovPinned = true; core.markFrameRedraw() }
+    func get_bg_color(): Color     { return bgColor }
+    func get_sep_color(): Color    { return sepColor }
     func set_visible(bool v) { visible = v }
     func set_resizable(bool r) { _resizable = r }
     func is_visible(): bool { return visible }
@@ -3045,14 +3061,14 @@ export struct Table impl Widget, HitTest, KeyNav, Themeable, Tickable, Visible {
 
 // ==================== 运行时主题切换 ====================
 func applyTheme(Theme t) {
-bgColor = t.bg
-hdrColor = t.bgHeader
-selColor = t.bgSel
-hovColor = t.bgHover
+if not bgPinned { bgColor = t.bg }
+if not hdrPinned { hdrColor = t.bgHeader }
+if not selPinned { selColor = t.bgSel }
+if not hovPinned { hovColor = t.bgHover }
 zebColor = t.bgZebra
-txtColor = t.txt
+if not txtPinned { txtColor = t.txt }
 hdrTxtColor = t.txtHeader
-sepColor = t.sep
+if not sepPinned { sepColor = t.sep }
 sbColor = t.sb
 emptyColor = t.txtDim
 chkBoxColor = t.border

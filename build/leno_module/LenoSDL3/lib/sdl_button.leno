@@ -553,13 +553,12 @@ export struct Button impl Widget, HitTest, Themeable, Visible {
             }
         }
         if not enabled {
-            int er = theme.colorR(bgColor) / 2
-            int eg = theme.colorG(bgColor) / 2
-            int eb = theme.colorB(bgColor) / 2
-            // ★ 2026-10-27：**保留原 alpha** —— `packColor(r,g,b)` 默认 a=255，
-            //   而这里的按钮多是半透明白（#FFFFFFAA）⇒ 禁用后 RGB 减半 + 变成不透明
-            //   = 一块**实心深灰**压在界面上，圆角处还露出一圈（看着像"方框套圆"✗）
-            bgC = theme.packColor(er, eg, eb, theme.colorA(bgColor))
+            // ★ 2027-01-02 反哺（LenoMusic 新界面）：禁用态改为**向主题背景褪色**（同 CheckBox/Card）。
+            //   原来 RGB 各通道减半：在浅色主题下反而把浅底变成实心深块，比可点的按钮还显眼 ✗
+            //   （与 sdl_theme.mixbg 的注释口径一致；alpha 保留原值，半透明按钮仍是半透明）
+            Theme th = theme.getTheme()
+            bgC = theme.mixbg(bgColor, th.bg, 55)
+            txtC = theme.mixbg(txtColor, th.bg, 45)
         }
 
         // 背景/阴影/边框（showBackground=false 时全部跳过，只显示图标）

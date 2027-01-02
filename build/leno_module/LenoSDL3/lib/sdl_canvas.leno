@@ -41,6 +41,11 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
     float x = 0.0, y = 0.0, w = 400.0, h = 300.0
     pri Color bgColor = #1E1E26FF         // 画布背景色（深色，适合绘图）
     pri Color borderColor = #5A5F6EFF     // 边框色
+    // ★ 2027-01-02 反哺（LenoMusic 新界面）：显式指定过背景/边框色 ⇒ applyTheme 不覆盖。
+    //   应用常把画布当透明容器（bg_color: #00000000 / set_bg_color），原行为在换主题时
+    //   会被重置回 t.bgInput 的实心底 ⇒ 控件底下冒出白块，只能每次换完再手动清一遍。
+    pri bool bgSet = false
+    pri bool borderSet = false
     pri float borderWidth = 1.0           // 边框宽度
     float _pad = 0.0                  // 内边距（画布内容区与边框的间距）
     bool _drawBorder = true           // 是否绘制边框
@@ -108,8 +113,8 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
         _clip = opts.get("clip", true)
         enabled = opts.get("enabled", true)
         visible = opts.get("visible", true)
-        if opts.get("bg_color") is Color => t { bgColor = t }
-        if opts.get("border_color") is Color => t { borderColor = t }
+        if opts.get("bg_color") is Color => t { bgColor = t; bgSet = true }
+        if opts.get("border_color") is Color => t { borderColor = t; borderSet = true }
         cursor = opts.get("cursor", SystemCursor.CROSSHAIR)
         focusable = opts.get("focusable", true)
         drawFocus = opts.get("focus_border", true)
@@ -154,8 +159,10 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
     func set_keep_focus(bool b) { keepFocus = b }
 
     // ==================== 设置方法 ====================
-    func set_bg_color(Color c) { bgColor = c }
-    func set_border_color(Color c) { borderColor = c }
+    func set_bg_color(Color c) { bgColor = c; bgSet = true }
+    func set_border_color(Color c) { borderColor = c; borderSet = true }
+    func get_bg_color(): Color { return bgColor }
+    func get_border_color(): Color { return borderColor }
     func set_border_width(float bw) { borderWidth = bw }
     func set_pad(float p) { _pad = p }
     func set_draw_border(bool b) { _drawBorder = b }
@@ -359,8 +366,9 @@ export struct Canvas impl Widget, HitTest, Themeable, Visible {
 
     // ==================== 主题 ====================
     func applyTheme(Theme t) {
-        bgColor = t.bgInput
-        borderColor = t.border
+        // 显式指定过的配色保持不动（与 ComboBox 的 bgSet/bdrSet 同口径 ✓）
+        if not bgSet { bgColor = t.bgInput }
+        if not borderSet { borderColor = t.border }
     }
 
     // ==================== 窗口句柄 ====================
