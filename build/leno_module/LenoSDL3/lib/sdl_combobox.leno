@@ -76,6 +76,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     // 当作"搜索框/自动补全"用时不需要下拉箭头和外框（视觉上应该是一个普通输入框 ✓）
     pri bool showArrow = true
     pri bool showBorder = true
+    // ★ 2027-01-02 反哺（二）：原生箭头样式 —— 默认 "default"（填充三角），"round"（圆角底 + 折线）
+    pri string arrowStyle = "default"
     // ★ 2027-01-02 反哺（LenoMusic 新界面）：原生样式 —— 默认 "dropdown" 老观感/交互/弹层零变化
     pri string style = "dropdown"   // dropdown（默认）/ segmented（分段按钮，不弹下拉）
     pri Array[float] segXs = []
@@ -268,6 +270,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         padX = opts.get("pad_x", 4.0)
         showArrow = opts.get("show_arrow", true)
         showBorder = opts.get("border", true)
+        arrowStyle = opts.get("arrow_style", "default")
+        if arrowStyle != "round" { arrowStyle = "default" }
         style = opts.get("style", "dropdown")
         if style != "segmented" { style = "dropdown" }
         segHover = -1
@@ -314,6 +318,12 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     func add_item(string s)           { items.add(s) }
     func clear()                      { items = []; itemImages = []; sel = -1; open = false; scroll = 0.0; phys.kill(); hover = -1 }
     func get_style(): string { return style }
+    func get_arrow_style(): string { return arrowStyle }
+    func set_arrow_style(string s) {
+        if s != "round" { s = "default" }
+        arrowStyle = s
+        core.markFrameRedraw()
+    }
     func set_style(string s) {
         if s != "segmented" { s = "dropdown" }
         style = s
@@ -458,7 +468,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
     }
     pri func edit_width(): float {
         float iconExtra = if iconPath != "" then iconSize + iconGap else 0.0
-        float rightPad = if showArrow then 20.0 else padX
+        float rightPad = if showArrow then arrow_w() else padX
         float ew = w - padX - iconExtra - rightPad
         if ew < 40.0 { ew = 40.0 }
         return ew
@@ -496,7 +506,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
         if not focused { return }
         Theme th = theme.getTheme()
         r.setColor(th.accentFocus)
-        r.drawRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0)
+        if style == "segmented" { r.drawRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 10.0) }
+        else { r.drawRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0) }
     }
     func on_enter(func(string):void cb) { onEnter = cb }
     func set_editable(bool e) { editable = e }
@@ -637,6 +648,8 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                 if open { close(); core.markFrameRedraw(); ev.consumeDismiss() }
             }
             eif _sc == core.Scancode.DOWN or _sc == core.Scancode.UP or _sc == core.Scancode.HOME or _sc == core.Scancode.END { nudge_sel(_sc) }
+            eif style == "segmented" and _sc == core.Scancode.RIGHT { nudge_sel(core.Scancode.DOWN) }
+            eif style == "segmented" and _sc == core.Scancode.LEFT { nudge_sel(core.Scancode.UP) }
         }
 
         // ★ 2027-01-02 反哺：segmented 样式 —— 点哪段选哪段，不弹下拉层
@@ -693,7 +706,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                 }
             }
             // 点击箭头区域：展开/收起下拉（没箭头时整块都是输入区 ✓）
-            if showArrow and ev.isMouseButtonDown() and contains(mx, my) and mx >= x + w - 20.0 {
+            if showArrow and ev.isMouseButtonDown() and contains(mx, my) and mx >= x + w - arrow_w() {
                 // ★ 2026-10-13：改走 `open_list()` / `close()` —— 与键盘**同一个入口** ✓（不抄第二份 ⇒ 不会漂 ✓）
                 if not open { open_list() } else { close() }
                 edit.blur()
@@ -784,7 +797,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if not open {
                 if contains(mx, my) {
                     // ★ 可编辑模式：点击文本区域聚焦 Edit（不展开弹层）
-                    if editable and edit != null and mx < x + w - 20.0 {
+                    if editable and edit != null and mx < x + w - arrow_w() {
                         edit.set_pos(x + padX, y + 1); edit.set_size(w - padX - 20.0, h - 2)
                         edit.focus(); return
                     }
@@ -809,6 +822,39 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                 }
             }
         }
+    }
+
+    // 箭头区占宽（默认 20 / 圆角样式 30）—— 文字裁剪与点击判定共用
+    pri func arrow_w(): float { return if arrowStyle == "round" then 30.0 else 20.0 }
+    pri func draw_arrow(Renderer r) {
+        if not showArrow { return }
+        Theme t = theme.getTheme()
+        if arrowStyle == "round" {
+            Color bg = t.bgHover
+            if not enabled { bg = theme.mixbg(bg, t.bg, 55) }
+            r.setColor(bg)
+            r.fillRoundedRect(x + w - 30.0, y + 2.0, 28.0, h - 4.0, 8.0)
+            float cx = x + w - 17.0
+            float cy = y + h * 0.5
+            Color chv = if enabled then t.txtDim else theme.mixbg(t.txtDim, t.bg, 55)
+            r.setColor(chv)
+            for 0 : 3 to k {
+                float d = _float(k) * 0.4
+                r.drawLine(cx - 4.0, cy - 2.0 + d, cx, cy + 2.0 + d)
+                r.drawLine(cx, cy + 2.0 + d, cx + 4.0, cy - 2.0 + d)
+            }
+            return
+        }
+        // 下拉箭头（向下填充三角）—— 取色**跟文字色**，别跟边框色 ✓
+        //   ★ 颜色取**文字色**（2026-10-09 修）：原来用 `brighten(bdrColor, 60)`，浅色主题下
+        //     border=#C8CDD4 提亮 60 会**饱和成纯白** ⇒ 与浅底几乎同色、根本看不见 ✗
+        //     文字色按定义就"与底有对比"（深色主题下自动变成浅箭头 ✓）⇒ 必可见 ✓
+        float aw = 10.0, ax = x + w - aw - 8.0, ay = y + h / 2.0
+        Color arrowC = txtColor
+        if not enabled { arrowC = theme.darken(txtColor, 60) }
+        arrowC = theme.withAlpha(arrowC, 200)
+        r.setColor(arrowC)
+        r.drawTriangleC(ax + aw / 2.0, ay, aw / 2.0, 180.0, arrowC)
     }
 
     // ==================== 渲染 ====================
@@ -837,19 +883,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
                 }
             }
             edit.render(r)
-            if showArrow {
-                // 下拉箭头
-                //   ★ 颜色取**文字色**（2026-10-09 修）：原来用 `brighten(bdrColor, 60)`，浅色主题下
-                //     border=#C8CDD4 提亮 60 会**饱和成纯白** ⇒ 与浅底几乎同色、根本看不见 ✗
-                //     文字色按定义就"与底有对比"（深色主题下自动变成浅箭头 ✓）⇒ 必可见 ✓
-                //     （与 SpinBox 的 `btnColor = txtHeader` 同一口径 ✓）
-                float aw = 10.0, ax = x + w - aw - 8.0, ay = y + h / 2.0
-                Color arrowC = txtColor
-                if not enabled { arrowC = theme.darken(txtColor, 60) }   // 禁用与文字同步变暗 ✓
-                arrowC = theme.withAlpha(arrowC, 200)                    // 比文字略柔，不抢眼 ✓
-                r.setColor(arrowC)
-                r.drawTriangleC(ax + aw / 2.0, ay, aw / 2.0, 180.0, arrowC)
-            }
+            draw_arrow(r)
             if showBorder {
                 r.setColor(bdrColor)
                 r.drawRoundedRect(x, y, w, h, boxRadius)
@@ -884,7 +918,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             if not enabled { tcC = theme.darken(tcC, 60) }
             float ty = r.snapY(y + (h - th) / 2.0)
             // ★ 2026-12-21 反哺：选中文字裁到框内（箭头左侧），见 fit_text 的注释
-            float textRight = x + w - 20.0
+            float textRight = x + w - arrow_w()
             string shown = fit_text(t, textRight - textX)
             SDL_Rect tclip = SDL_Rect.malloc()
             tclip.x = _int(x + 1.0); tclip.y = _int(y)
@@ -896,13 +930,7 @@ export struct ComboBox impl Widget, HitTest, KeyNav, Themeable, Tickable, Visibl
             tclip.free()
         }
 
-        // 下拉箭头（向下填充三角）—— 取色同上面那处：**跟文字色**，别跟边框色 ✓（见上方注释）
-        float aw = 10.0, ax = x + w - aw - 8.0, ay = y + h / 2.0
-        Color arrowC = txtColor
-        if not enabled { arrowC = theme.darken(txtColor, 60) }
-        arrowC = theme.withAlpha(arrowC, 200)
-        r.setColor(arrowC)
-        r.drawTriangleC(ax + aw / 2.0, ay, aw / 2.0, 180.0, arrowC)
+        draw_arrow(r)
 
         // 边框
         r.setColor(bdrColor)

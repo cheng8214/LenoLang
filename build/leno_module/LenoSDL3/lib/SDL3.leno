@@ -186,7 +186,7 @@ export func createListBox(Dict opts): ListBox     { return lb.createListBox(opts
           "font_size:num", "font_style:int", "h:num", "hover_color:color", "icon", "icon_gap:float", "icon_size:float",
           "image_gap", "image_size", "item_h:num", "item_images", "items:Array", "placeholder:string",
           "placeholder_color:color", "pad_x:num", "popup_h:num", "show_arrow:bool", "radius:num", "scroll_color:color",
-          "bar_auto_hide:bool", "bar_hover_color:color", "sel_color:color", "selected", "style:string", "text_color:color", "tip:string",
+          "bar_auto_hide:bool", "bar_hover_color:color", "arrow_style:string", "sel_color:color", "selected", "style:string", "text_color:color", "tip:string",
           "visible:bool", "w:num", "x:num", "y:num"])
 export func createComboBox(Dict opts): ComboBox  { return cbb.createComboBox(opts) }
 @optkeys(["bg_color:color", "border:bool", "border_alpha:int", "border_color:color", "clip:bool", "enabled:bool", "h:num", "radius:num",

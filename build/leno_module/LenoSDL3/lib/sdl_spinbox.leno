@@ -143,6 +143,14 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
                                 font_size: opts.get("font_size", 15),
                                 placeholder: opts.get("placeholder", "")})
         edit.on_change(() => try_apply_text())   // 箭头函数：单表达式回调（2026-11-02）
+        // ★ 2027-01-02 反哺：stepper 样式键盘可达 —— 焦点落在内嵌 Edit 上时方向键调值（@optkeys/默认样式不变）
+        if style == "stepper" {
+            edit.on_key(func(int sc, int mods): bool {
+                if sc == core.Scancode.UP or sc == core.Scancode.RIGHT { set_value(value + step_delta()); return true }
+                if sc == core.Scancode.DOWN or sc == core.Scancode.LEFT { set_value(value - step_delta()); return true }
+                return false
+            })
+        }
 
         // 颜色：opts 未传则保持默认值
         if opts.get("bg_color") is Color => t { bgColor = t }
@@ -237,6 +245,12 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
         }
         // ★ 2027-01-02 反哺：stepper 样式 —— 左减右加、按住连走、滚轮也能调
         if style == "stepper" {
+            // 键盘可达：焦点落在内嵌 Edit 上时，方向键调值（Tab 焦点链照旧经由 Edit 进来）
+            if edit != null and edit.is_focused() and ev.isKeyDown() {
+                int _sc = ev.scancode()
+                if _sc == core.Scancode.UP or _sc == core.Scancode.RIGHT { set_value(value + step_delta()); return }
+                if _sc == core.Scancode.DOWN or _sc == core.Scancode.LEFT { set_value(value - step_delta()); return }
+            }
             var[float, float](smx, smy) = ev.mousePos()
             bool inside = contains(smx, smy)
             if ev.isMouseMotion() {
@@ -261,7 +275,7 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
                     stepDir = d
                     stepNext = _int(times.ms()) + 400
                     core.markFrameRedraw()
-                }
+                } eif inside { edit?.focus() }   // 点中间：聚焦后方向键也能调
                 return
             }
             if ev.isMouseWheel() {
@@ -367,6 +381,10 @@ export struct SpinBox impl Widget, HitTest, Focusable, Themeable, Visible {
             Color tc = if enabled then t.txt else theme.mixbg(t.txt, t.bg, 45)
             var[float, float](_tw, th) = _font.measureString("汉")
             r.drawTextCentered(_font, shown, x + h, w - h * 2.0, cy - th * 0.5, tc)
+        }
+        if edit != null and edit.is_focused() {
+            r.setColor(t.accentFocus)
+            r.drawRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 12.0)
         }
     }
 

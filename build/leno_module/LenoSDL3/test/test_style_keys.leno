@@ -1,0 +1,55 @@
+// test_style_keys.leno —— 原生控件样式的键盘可达性（2027-01-02 反哺）
+// ① CheckBox(style: switch) 进焦点链，Space 切换 checked
+// ② ComboBox(style: segmented) 方向键切换选中段
+// ③ SpinBox(style: stepper) 焦点经内嵌 Edit 进链，方向键调整数值
+import "SDL3" as SDL3
+use SDL3.(Event, Renderer, Window, CheckBox, ComboBox, SpinBox, Scancode)
+
+int gFail = 0
+int gWid = 0
+CheckBox gCk
+ComboBox gCb
+SpinBox gSp
+
+func check(bool cond, string what) {
+    if cond { print("[PASS] " + what + "\n") }
+    else { gFail = gFail + 1; print("[FAIL] " + what + "\n") }
+}
+
+main() {
+    if not SDL3.initVideo() { print("[FAIL] initVideo\n"); return }
+    var win = SDL3.createWindow({title: "style keys", w: 360, h: 240})
+    if not win.ok { print("[FAIL] createWindow\n"); return }
+    gWid = win.getID()
+    gCk = win.addCheckBox({x: 20, y: 20, w: 280, h: 44, text: "开关", style: "switch"})
+    gCb = win.addComboBox({x: 20, y: 80, w: 220, h: 36, items: ["A", "B", "C"], selected: 0, style: "segmented"})
+    gSp = win.addSpinBox({x: 20, y: 130, w: 132, h: 36, min: 0, max: 10, step: 1, value: 5, style: "stepper"})
+    win.addTimerOnce(150, func() {
+        win.focus_next()
+        check(gCk.is_focused(), "① CheckBox(switch) 可聚焦")
+        SDL3.testKeyDown(gWid, Scancode.SPACE)
+    })
+    win.addTimerOnce(350, func() {
+        check(gCk.is_checked(), "① Space 切换 switch 勾选")
+        win.focus_next()
+        check(gCb.is_focused(), "② ComboBox(segmented) 可聚焦")
+        SDL3.testKeyDown(gWid, Scancode.RIGHT)
+    })
+    win.addTimerOnce(550, func() {
+        check(gCb.get_selected() == 1, "② 方向键切换分段选中")
+        win.focus_next()
+        check(win.has_focus(), "③ SpinBox(stepper) 内嵌焦点可达")
+        SDL3.testKeyDown(gWid, Scancode.RIGHT)
+    })
+    win.addTimerOnce(750, func() {
+        check(gSp.get_value() == 6.0, "③ 方向键 +1")
+        SDL3.testKeyDown(gWid, Scancode.DOWN)
+    })
+    win.addTimerOnce(950, func() {
+        check(gSp.get_value() == 5.0, "③ 方向键 -1")
+        if gFail > 0 { print("[RESULT] " + _str(gFail) + " FAILED\n"); _exit(1) }
+        print("[RESULT] 全部通过 ✓\n")
+        _exit(0)
+    })
+    win.run(func(Event ev): bool { return true }, func(Renderer r) { r.clearColor(#141821FF) })
+}

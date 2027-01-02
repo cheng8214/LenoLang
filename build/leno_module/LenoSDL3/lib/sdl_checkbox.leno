@@ -158,7 +158,9 @@ export struct CheckBox impl Widget, HitTest, Themeable, Visible {
         if not focused { return }
         Theme th = theme.getTheme()
         r.setColor(th.accentFocus)
-        r.drawRect(x - 2.0, y - 2.0, get_w() + 4.0, get_h() + 4.0)
+        if style == "chip" { r.drawRoundedRect(x - 2.0, y - 2.0, get_w() + 4.0, get_h() + 4.0, (get_h() + 4.0) * 0.5) }
+        eif style == "switch" { r.drawRoundedRect(x - 2.0, y - 2.0, get_w() + 4.0, get_h() + 4.0, 12.0) }
+        else { r.drawRect(x - 2.0, y - 2.0, get_w() + 4.0, get_h() + 4.0) }
     }
 
     func contains(float mx, float my): bool {

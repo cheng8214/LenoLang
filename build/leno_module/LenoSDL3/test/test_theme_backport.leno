@@ -129,6 +129,12 @@ main() {
     check(not cbs.isOpen(), "ComboBox segmented activate 不弹下拉")
     ComboBox cbx = SDL3.createComboBox({style: "bogus"})
     check(cbx.get_style() == "dropdown", "ComboBox 未知 style 回落默认")
+    ComboBox cba = SDL3.createComboBox({items: ["a", "b"], arrow_style: "round"})
+    check(cba.get_arrow_style() == "round", "ComboBox arrow_style=round")
+    cba.set_arrow_style("bogus")
+    check(cba.get_arrow_style() == "default", "ComboBox 未知 arrow_style 回落默认")
+    cba.set_arrow_style("round")
+    check(cba.get_arrow_style() == "round", "ComboBox set_arrow_style")
 
     SpinBox sp0 = SDL3.createSpinBox({min: 1, max: 16, value: 4})
     check(sp0.get_style() == "default", "SpinBox 默认样式 default")
@@ -145,7 +151,7 @@ main() {
         var vck = ui.byId.get("ckA", null)
         if vck is CheckBox => c { check(c.get_style() == "switch" and c.is_visible(), ".ui CheckBox style=switch 生效") }
         var vcb = ui.byId.get("cbA", null)
-        if vcb is ComboBox => c { check(c.get_style() == "segmented", ".ui ComboBox style=segmented 生效") }
+        if vcb is ComboBox => c { check(c.get_style() == "segmented" and c.get_arrow_style() == "round", ".ui ComboBox style/arrow_style 生效") }
         var vsp = ui.byId.get("spA", null)
         if vsp is SpinBox => s0 { check(s0.get_style() == "stepper", ".ui SpinBox style=stepper 生效") }
         var vbtn = ui.byId.get("btnA", null)

@@ -388,6 +388,7 @@ Array[ControlSpec] _SPECS = [
         _k("sel_color", "color", "", "选中色", "widget"),
         _k("selected", "int", "-1", "选中项", "widget"),
         _es("style", "dropdown", "样式", "widget", ["dropdown", "segmented"], ["下拉框", "分段按钮"]),
+        _es("arrow_style", "default", "箭头样式", "widget", ["default", "round"], ["默认三角", "圆角折线"]),
         _k("text_color", "color", "", "文字色", "widget"),
         _k("tip", "string", "", "悬停提示", "widget"),
         _k("visible", "bool", "true", "可见", "widget"),
